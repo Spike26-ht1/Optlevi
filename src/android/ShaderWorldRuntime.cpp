@@ -1670,6 +1670,58 @@ bool translateTerrainQuad(std::string const& canonicalName,mesh::State const& st
     return mesh::translateQuad(vertices,center,id,output,error);
 }
 
+bool captureGeometryTextures(unsigned nativeProgram,
+    std::vector<NativeSamplerMapping> const& mappings,GeometryDraw& draw,std::string& error){
+    OwnedGpuScope owned;
+    if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
+       eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!captureRequested()||
+       !nativeProgram||!glIsProgram(nativeProgram)||mappings.empty()||mappings.size()>16){
+        error="Invalid native texture capture context or mapping";return false;
+    }
+    GLint current=0,linked=0,count=0,units=0,active=0;
+    glGetIntegerv(GL_CURRENT_PROGRAM,&current);
+    glGetProgramiv(nativeProgram,GL_LINK_STATUS,&linked);
+    glGetProgramiv(nativeProgram,GL_ACTIVE_UNIFORMS,&count);
+    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS,&units);
+    glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
+    if(GLuint(current)!=nativeProgram||!linked||count<0||count>1024||units<=0){
+        error="Native sampler program not current and linked";return false;
+    }
+    struct Restore {GLenum active;~Restore(){glActiveTexture(active);}} restore{GLenum(active)};
+    auto textures=draw.textures2D;auto samplers=draw.samplers2D;
+    for(auto const& map:mappings){
+        if(map.nativeName.empty()||map.javaName.empty()||map.nativeName.size()>127||map.javaName.size()>127||
+           std::any_of(textures.begin(),textures.end(),[&](auto const& x){return x.first==map.javaName;})||
+           std::any_of(samplers.begin(),samplers.end(),[&](auto const& x){return x.first==map.javaName;})){
+            error="Duplicate or invalid native sampler mapping";return false;
+        }
+        bool found=false;
+        for(GLint i=0;i<count;++i){
+            GLchar name[256]{};GLsizei len=0;GLint size=0;GLenum type=0;
+            glGetActiveUniform(nativeProgram,GLuint(i),sizeof(name),&len,&size,&type,name);
+            if(map.nativeName!=name)continue;
+            if(size!=1||type!=GL_SAMPLER_2D)break;
+            GLint loc=glGetUniformLocation(nativeProgram,name),unit=-1;
+            if(loc<0)break;
+            glGetUniformiv(nativeProgram,loc,&unit);
+            if(unit<0||unit>=units)break;
+            glActiveTexture(GL_TEXTURE0+unit);
+            GLint object=0,sampler=0;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D,&object);
+            glGetIntegerv(GL_SAMPLER_BINDING,&sampler);
+            if(!object||!glIsTexture(GLuint(object))||(sampler&&!glIsSampler(GLuint(sampler))))break;
+            textures.emplace_back(map.javaName,GLuint(object));
+            samplers.emplace_back(map.javaName,GLuint(sampler));found=true;break;
+        }
+        if(!found){error="Missing or unsupported native sampler: "+map.nativeName;return false;}
+    }
+    if(textures.size()>16||samplers.size()>16||glGetError()!=GL_NO_ERROR){
+        error="Native texture capture exceeded budget or GLES error";return false;
+    }
+    draw.textures2D=std::move(textures);draw.samplers2D=std::move(samplers);
+    error.clear();return true;
+}
+
 bool drawGeometry(GeometryDraw const& draw,std::string& error){
     OwnedGpuScope owned;
     if(draw.terrainMesh){
@@ -1711,7 +1763,7 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
        (draw.indexType&&draw.indexType!=GL_UNSIGNED_SHORT&&draw.indexType!=GL_UNSIGNED_INT)){
         error="Invalid native geometry draw";return false;
     }
-    if(draw.uniforms.size()>128||draw.textures2D.size()>16){
+    if(draw.uniforms.size()>128||draw.textures2D.size()>16||draw.samplers2D.size()>16){
         error="Native geometry binding budget exceeded";return false;
     }
     if(!g.shadow&&!beginJavaFrame(draw.width,draw.height,error))return false;
@@ -1780,7 +1832,7 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
     glDrawBuffers(GLsizei(routes.size()),routes.data());changed=true;
     if(glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)
         return finish(false,"Incomplete geometry framebuffer");
-    struct Input { GLint loc; GLuint texture; GLenum type; };
+    struct Input { GLint loc; GLuint texture; GLenum type; GLuint sampler; };
     std::vector<Input> inputs;
     std::vector<std::pair<WorldBinding,WorldUniform>> values;
     GLint count=0;glGetProgramiv(g.program,GL_ACTIVE_UNIFORMS,&count);
@@ -1815,7 +1867,12 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
             if(!object||!glIsTexture(object)||inputs.size()>=kBuffers||
                std::find(attachedTextures.begin(),attachedTextures.end(),object)!=attachedTextures.end())
                 return finish(false,"Missing or feedback geometry texture "+std::string(name));
-            inputs.push_back({loc,object,type});
+            auto sampler=std::find_if(draw.samplers2D.begin(),draw.samplers2D.end(),[&](auto const& x){return x.first==name;});
+            GLuint nativeSampler=sampler==draw.samplers2D.end()?0:sampler->second;
+            if(sampler!=draw.samplers2D.end()&&(tex==draw.textures2D.end()||!tex->second||
+               type!=GL_SAMPLER_2D||(nativeSampler&&!glIsSampler(nativeSampler))))
+                return finish(false,"Invalid borrowed geometry sampler "+std::string(name));
+            inputs.push_back({loc,object,type,nativeSampler});
         }else{
             // Internal ABI uniform: supplied every draw, including zero,
             // so the previous chunk's translation cannot leak.
@@ -1873,7 +1930,7 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
     for(unsigned i=0;i<inputs.size();++i){
         auto const& t=inputs[i];
         glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,t.texture);
-        glBindSampler(i,t.type==GL_SAMPLER_2D_SHADOW?compare:0);glUniform1i(t.loc,GLint(i));
+        glBindSampler(i,t.type==GL_SAMPLER_2D_SHADOW?compare:t.sampler);glUniform1i(t.loc,GLint(i));
     }
     for(auto const& v:values)uploadWorldUniform(v.first,v.second);
     bool bound=glGetError()==GL_NO_ERROR;

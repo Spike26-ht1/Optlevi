@@ -166,7 +166,14 @@ struct GeometryDraw {
     // Main geometry may use the verified frame camera instead of repeating
     // legacy matrix bindings per draw. Shadow geometry keeps light matrices.
     bool useFrameCamera=false;
+    // Native sampler objects are borrowed alongside textures, for this draw.
+    std::vector<std::pair<std::string,unsigned>> samplers2D;
 };
+// Explicit semantic mapping, verified by the native adapter. Never infer
+// normals/specular or lightmap meaning from a texture object or unit number.
+struct NativeSamplerMapping {std::string nativeName,javaName;};
+bool captureGeometryTextures(unsigned nativeProgram,
+    std::vector<NativeSamplerMapping> const& mappings,GeometryDraw& draw,std::string& error);
 // Actual world viewport (not shadow-map dimensions). Call before shadow
 // draws if their programs need viewport built-ins.
 bool beginJavaFrame(int width,int height,std::string& error);

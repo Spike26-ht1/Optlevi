@@ -715,6 +715,29 @@ void main(){optDisabledOutput=vec4(1.0);}
     glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
     require(std::abs(int(actual[0])-153)<=2&&std::abs(int(actual[1])-51)<=2&&
         std::abs(int(actual[2])-102)<=2,"Mapped terrain batch output wrong");
+    // Resolve a real linked sampler using its actual unit, not a hardcoded slot.
+    GeometryHandle textureProbe;
+    require(acquireGeometryProgram("gbuffers_terrain",textureProbe,captureError),"Texture probe program missing");
+    GLint oldProgram=0,oldActive=0;
+    glGetIntegerv(GL_CURRENT_PROGRAM,&oldProgram);glGetIntegerv(GL_ACTIVE_TEXTURE,&oldActive);
+    GLuint nativeTexture=0,nativeSampler=0;
+    glGenTextures(1,&nativeTexture);glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_2D,nativeTexture);
+    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,1,1);
+    glGenSamplers(1,&nativeSampler);glBindSampler(3,nativeSampler);
+    glUseProgram(textureProbe.program);glUniform1i(glGetUniformLocation(textureProbe.program,"noisetex"),3);
+    glActiveTexture(GL_TEXTURE1);
+    GeometryDraw captured;
+    require(captureGeometryTextures(textureProbe.program,{{"noisetex","optGeometryAtlas"}},captured,captureError),
+        "Native sampler capture failed");
+    require(captured.textures2D.size()==1&&captured.textures2D[0].second==nativeTexture&&
+        captured.samplers2D[0].second==nativeSampler,"Native texture or sampler identity wrong");
+    GLint activeAfter=0;glGetIntegerv(GL_ACTIVE_TEXTURE,&activeAfter);
+    require(activeAfter==GL_TEXTURE1,"Native texture capture leaked active unit");
+    require(!captureGeometryTextures(textureProbe.program,{{"missing","lightmap"}},captured,captureError)&&
+        captured.textures2D.size()==1,"Failed native sampler capture modified bindings");
+    glActiveTexture(GL_TEXTURE3);glBindSampler(3,0);glBindTexture(GL_TEXTURE_2D,0);
+    glDeleteSamplers(1,&nativeSampler);glDeleteTextures(1,&nativeTexture);
+    glUseProgram(GLuint(oldProgram));glActiveTexture(GLenum(oldActive));
     // Persistent GPU mesh cache: hit without CPU input, replacement and
     // stale-token rejection. The same draw ABI is used by world and shadow.
     std::uint64_t token=0,hit=0,newToken=0;

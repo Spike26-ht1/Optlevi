@@ -38,3 +38,7 @@ The translated geometry vertex ABI now adds the verified per-draw `GeometryDraw:
 ## Coherent camera and chunk origin
 
 `publishJavaCamera` accepts a verified Java-coordinate double-precision absolute eye, affine camera-relative view and actual GLES perspective projection. It publishes the current model-view/projection, inverses, near/far and camera position together. `GeometryDraw::useFrameCamera` supplies legacy vertex matrices for main geometry; shadows retain light-space matrices. `chunkWorldOrigin` subtracts the current eye in double precision before the float GPU offset, avoiding chunk mesh rebuilds during camera movement and precision loss near the world border. Manual offsets and absolute origins cannot be mixed. An independent camera uniform update invalidates the coherent snapshot; swap expires it. The native provider still has to verify the coordinate convention and supply the actual values.
+
+## Native material textures
+
+`captureGeometryTextures` resolves explicitly verified sampler-name mappings on the currently linked native program and reads its actual texture units and sampler objects. It restores the active unit and commits the draw bindings only after all mappings succeed. Borrowed texture and sampler names are valid only while the native provider guarantees their lifetime; do not store them in the persistent mesh cache. Java geometry preserves the borrowed sampler object for ordinary 2D sampling. Normal/specular maps and texture-coordinate semantics still require actual provider data; no fallback textures are fabricated.
