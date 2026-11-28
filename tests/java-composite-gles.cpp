@@ -745,6 +745,27 @@ void main(){optDisabledOutput=vec4(1.0);}
         "Terrain cache revision upload failed");
     cached.terrainMesh=newToken;
     require(drawGeometry(cached,captureError),"Revised mesh draw failed");
+    // Verified frame camera + absolute chunk origin, preserving sub-block
+    // motion at large world coordinates. Same GPU mesh and no matrix copy
+    // from the adapter for each main draw.
+    modmenu::android::shaderbridge::camera::Matrix eyeView{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    modmenu::android::shaderbridge::camera::Matrix eyeProjection{1,0,0,0,0,1,0,0,0,0,-1.5f,-1,0,0,-2.5f,0};
+    require(publishJavaCamera({30000000.25,64,30000000.5},eyeView,eyeProjection,captureError),
+        "Verified Java camera rejected");
+    auto cameraDraw=cached;cameraDraw.uniforms.clear();cameraDraw.useFrameCamera=true;
+    cameraDraw.chunkWorldOrigin=modmenu::android::shaderbridge::camera::Vec{30000000.25,64,29999998.5};
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    require(drawGeometry(cameraDraw,captureError),"Frame camera mesh draw failed");
+    glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(std::abs(int(actual[0])-153)<=2,"Verified camera mesh projection wrong");
+    cameraDraw.chunkWorldOrigin=modmenu::android::shaderbridge::camera::Vec{30000008.25,64,29999998.5};
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    require(drawGeometry(cameraDraw,captureError),"Large-coordinate chunk draw failed");
+    glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(actual[0]<=2,"Absolute chunk origin not applied");
+    WorldUniform replacement;replacement.name="cameraPosition";replacement.glType=GL_FLOAT_VEC3;
+    require(publishWorldUniforms({replacement},captureError),"Independent camera update failed");
+    require(!drawGeometry(cameraDraw,captureError),"Invalidated atomic camera accepted");
     require(releaseTerrainMesh(newToken)&&!releaseTerrainMesh(newToken),
         "Terrain cache release failed");
     require(!drawGeometry(cached,captureError),"Released mesh accepted");

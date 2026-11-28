@@ -96,6 +96,7 @@ struct DepthFrame {
     std::array<DepthSnapshot,6> images{}; // scene 0..2, shadow 3..4, native terrain 5
     std::array<SceneColorSnapshot,kBuffers+2> colors{}; // scene and shadow
     std::vector<WorldUniform> uniforms,derived,previousCamera,customValues,shadowValues;
+    std::optional<shaderbridge::camera::FrameCamera> javaCamera;
     custom::Smooth smoothPrevious,smoothNext;
     std::chrono::steady_clock::time_point previousTime{},frameTime{};
 };
@@ -183,6 +184,7 @@ struct ConsumeDepthFrame {
         }
         for(auto& d:depthFrame.images)d.fresh=false;
         for(auto& d:depthFrame.colors)d.fresh=false;
+        depthFrame.javaCamera.reset();
         depthFrame.uniforms.clear();depthFrame.derived.clear();depthFrame.customValues.clear();depthFrame.shadowValues.clear();
         if(rendered){depthFrame.smoothPrevious=std::move(depthFrame.smoothNext);depthFrame.previousTime=depthFrame.frameTime;}
         else {depthFrame.smoothPrevious.clear();depthFrame.previousTime={};}
@@ -321,6 +323,7 @@ bool computeShadowCamera(shaderbridge::camera::ShadowCamera& camera,int& resolut
     if(!sun||sun->glType!=GL_FLOAT||!position||position->glType!=GL_FLOAT_VEC3)return false;
     auto const& settings=*selectedSource.front().shadowSettings;
     shaderbridge::camera::Vec eye{position->floats[0],position->floats[1],position->floats[2]};
+    if(depthFrame.javaCamera)eye=depthFrame.javaCamera->eye;
     if(!shaderbridge::camera::shadowCamera(settings,sun->floats[0],eye,camera))return false;
     resolution=settings.resolution;return true;
 }
@@ -1333,8 +1336,41 @@ bool publishWorldUniforms(std::vector<WorldUniform> const& values,std::string& e
         }else next.push_back(v);
         if(next.size()>128){error="Too many world uniforms in frame";return false;}
     }
+    // An independent camera update cannot leave a previously validated
+    // atomic camera snapshot available for chunk transforms.
+    for(auto const& v:values)if(v.name=="cameraPosition"||v.name=="gbufferModelView"||
+        v.name=="gbufferProjection"||v.name=="gbufferModelViewInverse"||
+        v.name=="gbufferProjectionInverse"||v.name=="near"||v.name=="far")
+        depthFrame.javaCamera.reset();
     depthFrame.uniforms=std::move(next);deriveCamera();refreshCustomUniforms();
     return true;
+}
+
+bool publishJavaCamera(shaderbridge::camera::Vec const& eye,
+    shaderbridge::camera::Matrix const& view,shaderbridge::camera::Matrix const& projection,
+    std::string& error){
+    shaderbridge::camera::FrameCamera f;
+    if(!shaderbridge::camera::frameCamera(eye,view,projection,f)){
+        error="Invalid verified Java camera matrices or position";return false;
+    }
+    if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
+       eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!captureRequested()){
+        error="Java camera requires selected render context";return false;
+    }
+    std::vector<WorldUniform> values;
+    auto matrix=[&](char const* name,shaderbridge::camera::Matrix const& m){
+        WorldUniform u;u.name=name;u.glType=GL_FLOAT_MAT4;u.floats=m;values.push_back(u);
+    };
+    matrix("gbufferModelView",f.view);matrix("gbufferModelViewInverse",f.viewInverse);
+    matrix("gbufferProjection",f.projection);matrix("gbufferProjectionInverse",f.projectionInverse);
+    WorldUniform pos;pos.name="cameraPosition";pos.glType=GL_FLOAT_VEC3;
+    for(unsigned i=0;i<3;++i)pos.floats[i]=float(eye[i]);
+    values.push_back(pos);
+    for(auto const& clip:std::array<std::pair<char const*,float>,2>{{{"near",f.nearClip},{"far",f.farClip}}}){
+        WorldUniform u;u.name=clip.first;u.glType=GL_FLOAT;u.floats[0]=clip.second;values.push_back(u);
+    }
+    if(!publishWorldUniforms(values,error))return false;
+    depthFrame.javaCamera=f;refreshCustomUniforms();error.clear();return true;
 }
 
 bool captureProgramUniforms(unsigned program,std::vector<UniformMapping> const& mappings,
@@ -1651,8 +1687,18 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
     }
     GeometryHandle g;
     if(!acquireGeometryProgram(draw.program,g,error))return false;
+    auto offset=draw.terrainOffset;
+    if(draw.chunkWorldOrigin){
+        if(offset!=mesh::V3{}||!depthFrame.javaCamera||
+           !shaderbridge::camera::chunkOffset(*draw.chunkWorldOrigin,depthFrame.javaCamera->eye,offset)){
+            error="Missing verified camera or conflicting chunk origin";return false;
+        }
+    }
+    if(draw.useFrameCamera&&!g.shadow&&!depthFrame.javaCamera){
+        error="Missing current-frame verified Java camera";return false;
+    }
     bool shifted=false;
-    for(float x:draw.terrainOffset){
+    for(float x:offset){
         if(!std::isfinite(x)){error="Nonfinite terrain draw offset";return false;}
         shifted|=x!=0;
     }
@@ -1775,9 +1821,24 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
             // so the previous chunk's translation cannot leak.
             if(std::string_view(name)=="optTerrainOffset"){
                 if(type!=GL_FLOAT_VEC3)return finish(false,"Invalid terrain offset uniform type");
-                WorldUniform offset;offset.name=name;offset.glType=GL_FLOAT_VEC3;
-                std::copy(draw.terrainOffset.begin(),draw.terrainOffset.end(),offset.floats.begin());
-                values.push_back({{name,type,loc},offset});continue;
+                WorldUniform u;u.name=name;u.glType=GL_FLOAT_VEC3;
+                std::copy(offset.begin(),offset.end(),u.floats.begin());
+                values.push_back({{name,type,loc},u});continue;
+            }
+            if(draw.useFrameCamera&&!g.shadow){
+                auto const& cam=*depthFrame.javaCamera;
+                WorldUniform u;u.name=name;u.glType=GL_FLOAT_MAT4;
+                bool matched=true;
+                if(u.name=="optModelView")u.floats=cam.view;
+                else if(u.name=="optProjection")u.floats=cam.projection;
+                else if(u.name=="optModelViewProjection")u.floats=cam.mvp;
+                else if(u.name=="optNormalMatrix"){
+                    u.glType=GL_FLOAT_MAT3;std::copy(cam.normal.begin(),cam.normal.end(),u.floats.begin());
+                }else matched=false;
+                if(matched){
+                    if(type!=u.glType)return finish(false,"Verified camera geometry ABI mismatch");
+                    values.push_back({{name,type,loc},u});continue;
+                }
             }
             auto builtin=frameBuiltin(name);
             auto value=builtin?&*builtin:named(draw.uniforms,name);

@@ -97,6 +97,41 @@ inline bool directProjection(Matrix const& m,Projection& output){
     if(!invert(m,p.inverse))return false;
     output=p;return true;
 }
+// A verified camera-relative view may include camera bobbing and roll.
+// Reject projective/singular view transforms rather than assuming identity.
+struct FrameCamera {
+    Vec eye{};
+    Matrix view{},viewInverse{},projection{},projectionInverse{},mvp{};
+    std::array<float,9> normal{};
+    float nearClip=0,farClip=0;
+};
+inline bool frameCamera(Vec const& eye,Matrix const& view,Matrix const& projection,FrameCamera& output){
+    for(double x:eye)if(!std::isfinite(x)||std::abs(x)>1e9)return false;
+    for(float x:view)if(!std::isfinite(x))return false;
+    if(std::abs(view[3])>1e-5f||std::abs(view[7])>1e-5f||
+       std::abs(view[11])>1e-5f||std::abs(view[15]-1)>1e-5f)return false;
+    Projection p;
+    FrameCamera f;f.eye=eye;f.view=view;
+    if(!directProjection(projection,p)||!invert(view,f.viewInverse))return false;
+    f.projection=p.matrix;f.projectionInverse=p.inverse;f.nearClip=p.nearClip;f.farClip=p.farClip;
+    f.mvp=multiply(f.projection,f.view);
+    for(float x:f.mvp)if(!std::isfinite(x))return false;
+    for(unsigned c=0;c<3;++c)for(unsigned r=0;r<3;++r)
+        f.normal[c*3+r]=f.viewInverse[r*4+c];
+    output=f;return true;
+}
+// Subtract in double precision BEFORE converting to GPU floats. Both
+// positions must already be in the same verified Java world convention.
+inline bool chunkOffset(Vec const& origin,Vec const& eye,std::array<float,3>& output){
+    std::array<float,3> result{};
+    for(unsigned i=0;i<3;++i){
+        if(!std::isfinite(origin[i])||!std::isfinite(eye[i]))return false;
+        double x=origin[i]-eye[i];
+        if(!std::isfinite(x)||std::abs(x)>1048576)return false;
+        result[i]=float(x);
+    }
+    output=result;return true;
+}
 inline double dot(Vec a,Vec b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
 inline Vec scale(Vec a,double s){for(double& x:a)x*=s;return a;}
 inline Vec cross(Vec a,Vec b){return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};}

@@ -60,6 +60,15 @@ int main(){
     assert(std::abs(projection.nearClip-1.0f)<0.0001f&&std::abs(projection.farClip-5.0f)<0.0001f);
     auto identity=camera::multiply(projection.matrix,projection.inverse);
     for(unsigned i=0;i<16;++i)assert(std::abs(identity[i]-(i%5==0?1.0f:0.0f))<0.001f);
+    camera::FrameCamera f;
+    camera::Matrix view{2,0,0,0,0,1,0,0,0,0,1,0,0.125f,0,0,1};
+    assert(camera::frameCamera({30000000.25,64,-30000000.5},view,nativeP,f));
+    assert(std::abs(f.normal[0]-0.5f)<1e-6f&&f.mvp==camera::multiply(nativeP,view));
+    std::array<float,3> offset{};
+    assert(camera::chunkOffset({30000001,64,-30000000},{30000000.25,64,-30000000.5},offset));
+    assert((offset==std::array<float,3>{0.75f,0,0.5f}));
+    assert(!camera::chunkOffset({30000000,0,0},{0,0,0},offset));
+    auto badView=view;badView[15]=0;assert(!camera::frameCamera(f.eye,badView,nativeP,f));
     nativeP[11]=1;assert(!camera::directProjection(nativeP,projection));
     std::uint64_t start=0;
     assert(meshsample::attributeRange(12,20,3,4,100,start)&&start==72);

@@ -122,6 +122,12 @@ struct UniformMapping {
 // GLES program's actual uniform values using explicit semantic mappings.
 // All values expire at the next swap; missing data is never defaulted.
 bool publishWorldUniforms(std::vector<WorldUniform> const& values,std::string& error);
+// The adapter supplies verified Java-coordinate absolute eye and actual
+// camera-relative model-view/projection, together, on the render thread.
+// Publishes coherent geometry and composite matrices for this frame only.
+bool publishJavaCamera(shaderbridge::camera::Vec const& eye,
+    shaderbridge::camera::Matrix const& view,shaderbridge::camera::Matrix const& projection,
+    std::string& error);
 bool captureProgramUniforms(unsigned program,std::vector<UniformMapping> const& mappings,
                             std::string& error);
 // Called after all opaque snapshots and uniforms have been captured, before
@@ -154,6 +160,12 @@ struct GeometryDraw {
     // Verified local-to-camera-relative translation, in Java block units.
     // Zero for meshes already in camera-relative space. Per-draw, not cached.
     mesh::V3 terrainOffset{};
+    // Optional absolute chunk origin: runtime subtracts the verified
+    // double-precision eye on every draw (mutually exclusive with offset).
+    std::optional<shaderbridge::camera::Vec> chunkWorldOrigin;
+    // Main geometry may use the verified frame camera instead of repeating
+    // legacy matrix bindings per draw. Shadow geometry keeps light matrices.
+    bool useFrameCamera=false;
 };
 // Actual world viewport (not shadow-map dimensions). Call before shadow
 // draws if their programs need viewport built-ins.
