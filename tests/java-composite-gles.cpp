@@ -567,15 +567,15 @@ void main(){color=vec4(texture(colortex0,texcoord).rgb*lateSceneValue,1.0);}
         "Native packed atlas high-edge wrapped");
     require(std::abs(mesh::atlasUV(32768.0f/65535.0f)-1.0f/32768.0f)<0.000001f,
         "Native packed atlas sign-bit reconstruction failed");
-    auto light=mesh::lightmapCenters(float(0x1234)/65535.0f);
-    require(std::abs(light[0]-3.5f/16.0f)<0.000001f&&
-        std::abs(light[1]-4.5f/16.0f)<0.000001f,
+    auto unpackedLevels=mesh::lightmapCenters(float(0x1234)/65535.0f);
+    require(std::abs(unpackedLevels[0]-3.5f/16.0f)<0.000001f&&
+        std::abs(unpackedLevels[1]-4.5f/16.0f)<0.000001f,
         "Native packed light nibble reconstruction failed");
     auto mappedLight=face;
     mappedLight[0].packedLight=float(0x1234)/65535.0f;
     require(mesh::translateQuad(mappedLight,{0.5f,0.5f,0.5f},20000,mapped,captureError)&&
-        std::abs(mapped[0].uv1[0]-light[0])<0.000001f&&
-        std::abs(mapped[0].uv1[1]-light[1])<0.000001f,
+        std::abs(mapped[0].uv1[0]-unpackedLevels[0])<0.000001f&&
+        std::abs(mapped[0].uv1[1]-unpackedLevels[1])<0.000001f,
         "Packed light level did not reach Java geometry mapping");
     require(mapped[0].normal[2]>0.999f&&mapped[0].tangent[0]>0.999f&&mapped[0].entity[0]==20000&&
         mapped[0].midBlock[0]==32&&std::abs(mapped[0].midUV[0]-0.3f)<0.001f,"Translated terrain attributes wrong");
