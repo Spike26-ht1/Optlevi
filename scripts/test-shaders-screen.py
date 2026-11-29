@@ -55,8 +55,8 @@ assert 'optReadZipShader' in gl
 assert 'optTranslateFinal' in gl
 assert "Full Java shader loader" not in ui
 assert "shaderworld::requestPipeline(" in ui
-assert "Activate NativeFX (Balanced)" in ui
-assert "OptLevi-NativeFX-1.0.zip" in ui
+assert "Activate NativeFX (Mobile)" in ui
+assert "OptLevi-NativeFX-1.1.zip" in ui
 assert "shaderworld::requestDisable()" in ui
 assert 'optEnds(name,".zip")' in catalog and "optInspectZip" in catalog
 assert "reloadMaterial(" not in ui and "glDrawArrays" not in ui

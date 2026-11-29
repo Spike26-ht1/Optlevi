@@ -4,7 +4,7 @@ from pathlib import Path
 from zipfile import ZipFile,ZipInfo,ZIP_DEFLATED
 root=Path(__file__).resolve().parents[1]
 pack=root/"shaderpacks/OptLevi-NativeFX"
-out=root/"build/nativefx/OptLevi-NativeFX-1.0.zip"
+out=root/"build/nativefx/OptLevi-NativeFX-1.1.zip"
 out.parent.mkdir(parents=True,exist_ok=True)
 with ZipFile(out,"w") as z:
     for path in sorted((pack/"shaders").rglob("*")):

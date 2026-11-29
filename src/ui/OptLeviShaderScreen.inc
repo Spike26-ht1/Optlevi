@@ -25,7 +25,8 @@ static void ofPruneRetiredShaderpacks(){
     // User-imported ZIPs are left unchanged.
     auto dir=ofShaderpacksPath();
     for(auto const* name:{"OptLevi-Lab-Lite-0.1.zip","OptLevi-Lab-World-0.1.zip",
-                          "OptLevi-Lab-WorldFX-0.2.zip","OptLevi-Lab-Terrain-0.1.zip"}){
+                          "OptLevi-Lab-WorldFX-0.2.zip","OptLevi-Lab-Terrain-0.1.zip",
+                          "OptLevi-NativeFX-1.0.zip"}){
         std::error_code ec;
         auto old=dir/name;
         if(std::filesystem::is_regular_file(old,ec)&&!std::filesystem::is_symlink(old,ec))
@@ -126,20 +127,20 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
 
     // One-click first-party pack: the actual Java parser and world renderer
     // are used, not the independent synthetic GLES thumbnail preview.
-    if(ofButton("##nativefx","Activate NativeFX (Balanced)",
+    if(ofButton("##nativefx","Activate NativeFX (Mobile)",
                 {left,barY+line+4*u},{w,30*u},u)){
-        std::string file="OptLevi-NativeFX-1.0.zip";
+        std::string file="OptLevi-NativeFX-1.1.zip";
         auto target=ofShaderpacksPath()/file;
         OptPackInfo pack;pack.path=target;pack.folder=false;
         std::vector<modmenu::android::shaderworld::Pass> passes;
         std::string error;
         if(std::filesystem::is_regular_file(target)&&
-           optBuildJavaPipeline(pack,passes,error,"BALANCED")){
+           optBuildJavaPipeline(pack,passes,error,"MOBILE")){
             modmenu::android::shaderworld::requestPipeline(std::move(passes),file+" [BALANCED]");
             gOptShadersSelection=file;gOptSavedSelection=file;
-            gOptProfile="BALANCED";gOptSavedProfile="BALANCED";
+            gOptProfile="MOBILE";gOptSavedProfile="MOBILE";
             gOptProfilePack.clear();gOptPreviewEnabled=gOptSavedEnabled=true;
-            gOptImportStatus="NativeFX requested: color and bloom on actual rendered frame (HUD included)";
+            gOptImportStatus="NativeFX Mobile active: restrained colors, single-pass GLES (HUD included)";
         }else{
             gOptImportStatus=error.empty()?
                 "Bundled NativeFX missing from mod shaderpacks folder":error;
@@ -203,6 +204,7 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
     if(gOptProfilePack!=gOptShadersSelection){
         gOptProfilePack=gOptShadersSelection;gOptProfileNames.clear();gOptProfile.clear();
         if(gOptShadersSelection==gOptSavedSelection)gOptProfile=gOptSavedProfile;
+        if(gOptShadersSelection=="OptLevi-NativeFX-1.1.zip"&&gOptProfile.empty())gOptProfile="MOBILE";
         if(picked!=gOptShaderFiles.end()){
             std::string error;
             if(!optReadJavaProfiles(*picked,gOptProfileNames,error))gOptImportStatus=error;

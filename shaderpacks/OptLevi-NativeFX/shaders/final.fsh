@@ -17,7 +17,7 @@ void main(){
                  texture2D(colortex0,uv-vec2(pixel.x,0.0)).rgb+
                  texture2D(colortex0,uv+vec2(0.0,pixel.y)).rgb+
                  texture2D(colortex0,uv-vec2(0.0,pixel.y)).rgb)*0.25;
-    c=clamp(c+0.24*(c-nearby),0.0,1.0);
+    c=clamp(c+0.12*(c-nearby),0.0,1.0);
 #endif
     c=fxGrade(c);
 #ifdef FX_BLOOM

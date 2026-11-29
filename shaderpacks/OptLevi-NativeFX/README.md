@@ -1,11 +1,17 @@
-# OptLevi NativeFX 1.0 — mobile visual shader
+# OptLevi NativeFX 1.1 — mobile color grading
 
-Single bundled experimental shader designed for the currently working Android GLES3 composite runtime.
+The shipped first-party shader operates over actual frame color via the
+verified GLES3 backbuffer path. It does **not** fabricate shadow maps,
+animated vertex geometry, or world-space lighting.
 
-- MOBILE: one pass, noticeable cool shadow/warm highlight grade, contrast, color and vignette.
-- BALANCED: half-resolution 7-tap bloom plus local 5-tap detail and color grade.
-- CINEMATIC: stronger but bounded color, bloom and contrast.
+- MOBILE: one fullscreen pass, near-neutral filmic grade, fastest.
+- BALANCED: one fullscreen pass, distinct cooler shadows and warmer bright
+  areas; no costly multi-pass bloom.
+- CINEMATIC: three passes, half-resolution bloom and restrained sharpening.
+  Best for higher-performance devices.
 
-Uses the actual frame rendered by Bedrock, captured at the EGL swap. The capture may contain the HUD, so the effect is not separated by world geometry. There is no synthetic depth, shadows, block identity, normal maps or BSL compatibility claim. The pre-HUD native provider remains under development.
-
-This is the only first-party shader bundled with OptLevi; user-imported shader ZIPs are not deleted.
+Exposure is intentionally lowered compared with NativeFX 1.0 after user
+screenshots on the PowerVR Rogue GE8322 showed clipping and FPS reductions.
+The postprocess can also affect the game HUD because the swap boundary is
+after UI rendering. True world shadows/water waves/foliage motion require a
+verified native material or world-phase provider, not RGB-only grading.

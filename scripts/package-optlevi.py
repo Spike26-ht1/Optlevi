@@ -25,8 +25,8 @@ ATLAS_HEADER = ROOT / "src/ui/OptLeviBedrockAtlas.inc"
 ATLAS_IN_PACK = "OptLevi/assets/ui/bedrock26_atlas.png"
 FONT = ROOT / "build/font/monocraft.ttf"
 FONT_LICENSE = ROOT / "build/font/OFL.txt"
-NATIVE_FX = ROOT / "build/nativefx/OptLevi-NativeFX-1.0.zip"
-NATIVE_FX_PATH = "OptLevi/shaderpacks/OptLevi-NativeFX-1.0.zip"
+NATIVE_FX = ROOT / "build/nativefx/OptLevi-NativeFX-1.1.zip"
+NATIVE_FX_PATH = "OptLevi/shaderpacks/OptLevi-NativeFX-1.1.zip"
 
 def load_embedded_atlas():
     code = ATLAS_HEADER.read_text(encoding="utf-8")

@@ -228,7 +228,7 @@ jobs:
       - name: Upload OptLevi NativeFX shader
         uses: actions/upload-artifact@v4
         with:
-          name: OptLevi-NativeFX-1.0
+          name: OptLevi-NativeFX-1.1
           path: build/nativefx/*.zip
           if-no-files-found: error
           retention-days: 14

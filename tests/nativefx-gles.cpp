@@ -25,7 +25,7 @@ int main(int argc,char** argv){
     EGLSurface surface=eglCreatePbufferSurface(display,config,surfaceAttrs);
     EGLContext ctx=eglCreateContext(display,config,EGL_NO_CONTEXT,contextAttrs);
     check(eglMakeCurrent(display,surface,surface,ctx),"EGL current");
-    std::filesystem::path zip=std::filesystem::path(argv[1])/"OptLevi-NativeFX-1.0.zip";
+    std::filesystem::path zip=std::filesystem::path(argv[1])/"OptLevi-NativeFX-1.1.zip";
     check(std::filesystem::is_regular_file(zip),"Missing packed NativeFX ZIP");
     std::string error;
     auto run=[&](std::string const& profile){
@@ -33,6 +33,7 @@ int main(int argc,char** argv){
         std::vector<Pass> passes;
         check(optBuildJavaPipeline(pack,passes,error,profile),profile+" import: "+error);
         check(passes.size()==3,profile+" pass graph incomplete");
+        check((profile=="CINEMATIC")==(passes.front().enabledProbe.size()>0),"Missing profile graph probe");
         check(passes[0].geometryPrograms.empty(),profile+" fabricated world geometry");
         requestPipeline(std::move(passes),"NativeFX "+profile);
         clearFrame();beforeSwap(32,32);
