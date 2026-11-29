@@ -80,3 +80,27 @@ code is unloaded, after the render thread has been quiesced. A callback
 does not prove block identity, a valid shadow phase or a pre-HUD boundary.
 Future Bedrock-version-specific adapters must verify those semantics before
 calling `optlevi_get_world_api_v1` for world geometry.
+
+## 26.66 geometry-census diagnostic build
+
+The actual device evidence has GLS3 instanced indexed terrain draws using
+half4 positions, normalized ubyte4 color and ushort2 UV/light, with per-program
+attribute locations. The GDC 2026 RenderDragon presentation confirms that
+each 16×16×16 subchunk may own one vertex-buffer range and multiple index
+ranges for separate terrain layers; this makes a draw-call-to-block-ID guess
+unsafe. Evidence must be collected per program/buffer/material/frame phase.
+
+`ShaderGeometrySurvey.h` is a fixed-storage, read-only native GLES draw
+census. It counts accepted draws and samples the first 24 plus each 256th,
+up to 96 samples per frame. Samples include real program, FBO, VAO, EBO,
+index offsets, count/instances and depth/blend/cull/scissor/stencil flags.
+The renderer log reports a bounded histogram by state signature; flag bit
+6 is merely a terrain-uniform signature, not semantic proof. Draws are not
+replayed and no glReadPixels or framebuffer mutation is performed. Survey
+resets per frame/context; automatic MediaStore export exposes the evidence
+alongside the existing geometry attribute and transform diagnostics.
+
+A useful device report must show a normal world frame, water, foliage and
+day-night illumination, preferably in a single session, to compare actual
+program, FBO and index-buffer transitions. The census is a discovery tool,
+not automatic 26.66 hook registration or geometry mapping.

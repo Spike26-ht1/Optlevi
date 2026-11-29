@@ -1,5 +1,6 @@
 #include "ShaderDiagnostics.h"
 #include "ShaderHookTrace.h"
+#include "ShaderGeometrySurvey.h"
 #include "ShaderCameraMath.h"
 #include "ShaderNativeMeshSample.h"
 #include <cassert>
@@ -100,5 +101,25 @@ int main(){
     assert(trace.full()&&trace.report().find("omitted events=")!=std::string::npos);
     trace.omit();
     trace.reset();assert(trace.report().empty());
+    GeometrySurvey survey;
+    for(unsigned i=0;i<10000;++i){
+        if(survey.shouldSample()){
+            GpuDrawSample g{};
+            g.program=i<1024?11:22;g.framebuffer=i<1024?0:8;
+            g.vao=1;g.elementBuffer=5;g.mode=4;
+            g.count=i<1024?6:36;g.instances=1;
+            g.flags=1u|2u|128u;
+            g.indexOffset=std::uint64_t(i)*2;
+            survey.observe(g);
+        }
+    }
+    auto census=survey.report();
+    assert(survey.drawCount()==10000&&survey.sampleCount()<=96);
+    assert(census.find("program=11")!=std::string::npos);
+    assert(census.find("program=22")!=std::string::npos);
+    assert(census.find("schedule=first24+every256")!=std::string::npos);
+    survey.reset();
+    assert(survey.drawCount()==0&&survey.sampleCount()==0);
+
     std::cout<<"Bounded concurrent diagnostic journal, log persistence and hook trace: OK\n";
 }

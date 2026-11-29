@@ -4,6 +4,7 @@
 #include "ShaderCameraMath.h"
 #include "ShaderDiagnostics.h"
 #include "ShaderHookTrace.h"
+#include "ShaderGeometrySurvey.h"
 #include "ShaderNativeMeshSample.h"
 
 #include <EGL/egl.h>
@@ -103,6 +104,7 @@ struct Frame {
     unsigned seenCount=0,markerCount=0,captureCount=0,terrainCount=0;
     std::string details;
     HookTrace trace;
+    GeometrySurvey geometrySurvey;
     // Saved across frames until EGL context/surface replacement.
     std::string firstTerrainLayout;
     std::string firstMeshSample;
@@ -709,6 +711,36 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                 frame.trace.add({TraceKind::Draw,unsigned(p),unsigned(fbo),evidence.mode,evidence.variant});
             }else frame.trace.omit();
             captureBeforeDraw(evidence);
+            // Read GL state only on an explicitly bounded subset of draws.
+            // This census provides evidence for provider development, NEVER
+            // block identities or a guessed opaque/HUD boundary.
+            if(frame.geometrySurvey.shouldSample()){
+                GLint p=0,fbo=0,vao=0,ebo=0;
+                GLboolean depthWrite=GL_FALSE;
+                glGetIntegerv(GL_CURRENT_PROGRAM,&p);
+                glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
+                glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);
+                glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&ebo);
+                glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);
+                GpuDrawSample sample;
+                sample.program=unsigned(std::max(0,p));
+                sample.framebuffer=unsigned(std::max(0,fbo));
+                sample.vao=unsigned(std::max(0,vao));
+                sample.elementBuffer=unsigned(std::max(0,ebo));
+                sample.mode=evidence.mode;
+                sample.count=evidence.count;
+                sample.instances=evidence.instances;
+                sample.indexOffset=evidence.indexOffset;
+                sample.flags=(glIsEnabled(GL_DEPTH_TEST)?1u:0u)|
+                    (depthWrite?2u:0u)|(glIsEnabled(GL_BLEND)?4u:0u)|
+                    (glIsEnabled(GL_CULL_FACE)?8u:0u)|
+                    (glIsEnabled(GL_SCISSOR_TEST)?16u:0u)|
+                    (glIsEnabled(GL_STENCIL_TEST)?32u:0u)|
+                    (std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),
+                        sample.program)!=frame.terrainPrograms.end()?64u:0u)|
+                    (evidence.indexed?128u:0u);
+                frame.geometrySurvey.observe(sample);
+            }
             if(auto observer=nativeDrawObserver.load(std::memory_order_acquire)){
                 GLint p=0,fbo=0;
                 glGetIntegerv(GL_CURRENT_PROGRAM,&p);
@@ -969,6 +1001,7 @@ PresentGuard::PresentGuard(){
             "\nWorld resources captured: "+std::to_string(frame.captureCount)+
             "\nTerrain candidate programs (unverified): "+std::to_string(frame.terrainPrograms.size());
         current+=coverageReport();
+        current+="\n"+frame.geometrySurvey.report();
         if(!frame.markerCount)current+="\nNo verified OptLevi phase-marker material was observed.";
         if(!frame.firstTerrainLayout.empty())current+="\n"+frame.firstTerrainLayout;
         if(!frame.transformEvidence.empty())current+="\n"+frame.transformEvidence;
@@ -1000,6 +1033,7 @@ PresentGuard::PresentGuard(){
     frame.details.clear();frame.deferredSamplers.clear();frame.terrainPrograms.clear();
     frame.terrainCandidate=false;frame.terrainEffectReport.clear();
     frame.programSignatures.clear();frame.drawEvidence.clear();frame.trace.reset();
+    frame.geometrySurvey.reset();
     frame.transformEvidence.clear();frame.transformSamples=0;
 }
 PresentGuard::~PresentGuard(){frame.inPresent=false;}

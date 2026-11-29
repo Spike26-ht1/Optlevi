@@ -1,0 +1,100 @@
+#pragma once
+// Bounded, sampling-only evidence about *actual* GLES draws. It never infers
+// block identities or Minecraft phases, replays geometry, or mutates GL state.
+// An extra 24 initial and <=72 periodic GL samples per frame bound overhead.
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <string>
+namespace modmenu::android::shaderbridge {
+struct GpuDrawSample {
+    std::uint32_t program=0,framebuffer=0,vao=0,elementBuffer=0,mode=0;
+    // depthTest, depthWrite, blend, cull, scissor, stencil, terrainSignature,
+    // indexed. Flags reflect observed GLES state, not semantic phases.
+    std::uint32_t flags=0;
+    std::int32_t count=0,instances=1;
+    std::uint64_t indexOffset=0;
+};
+class GeometrySurvey {
+    static constexpr unsigned maxGroups_=24,maxSamples_=96;
+    struct Group {
+        GpuDrawSample sample{};
+        std::uint64_t firstDraw=0,lastDraw=0;
+        unsigned samples=0;
+        int minCount=0,maxCount=0,maxInstances=0;
+        std::uint32_t lastElementBuffer=0;
+        std::uint64_t lastIndexOffset=0;
+    };
+    std::array<Group,maxGroups_> groups_{};
+    std::uint64_t draws_=0;
+    unsigned sampled_=0,groupsUsed_=0,omitted_=0;
+public:
+    // Called on every accepted native draw, without GL calls or allocations.
+    bool shouldSample(){
+        if(draws_<UINT64_MAX)++draws_;
+        if(sampled_>=maxSamples_)return false;
+        return draws_<=24||(draws_%256==0);
+    }
+    void observe(GpuDrawSample const& sample){
+        if(sampled_>=maxSamples_)return;
+        ++sampled_;
+        for(unsigned i=0;i<groupsUsed_;++i){
+            auto& g=groups_[i];
+            if(g.sample.program==sample.program&&
+               g.sample.framebuffer==sample.framebuffer&&
+               g.sample.mode==sample.mode&&g.sample.flags==sample.flags){
+                ++g.samples;g.lastDraw=draws_;
+                g.minCount=std::min(g.minCount,sample.count);
+                g.maxCount=std::max(g.maxCount,sample.count);
+                g.maxInstances=std::max(g.maxInstances,sample.instances);
+                g.lastElementBuffer=sample.elementBuffer;
+                g.lastIndexOffset=sample.indexOffset;
+                return;
+            }
+        }
+        if(groupsUsed_>=maxGroups_){++omitted_;return;}
+        auto& g=groups_[groupsUsed_++];
+        g.sample=sample;g.samples=1;
+        g.firstDraw=g.lastDraw=draws_;
+        g.minCount=g.maxCount=sample.count;
+        g.maxInstances=sample.instances;
+        g.lastElementBuffer=sample.elementBuffer;
+        g.lastIndexOffset=sample.indexOffset;
+    }
+    std::uint64_t drawCount() const{return draws_;}
+    unsigned sampleCount() const{return sampled_;}
+    void reset(){draws_=0;sampled_=groupsUsed_=omitted_=0;groups_={};}
+    std::string report() const {
+        std::string out="Native GPU geometry census (sampled, unclassified; no block or phase guarantee):";
+        out+="\n  outerDraws="+std::to_string(draws_)+
+             " samples="+std::to_string(sampled_)+
+             " groups="+std::to_string(groupsUsed_)+
+             " droppedGroups="+std::to_string(omitted_)+
+             " schedule=first24+every256 cap96";
+        std::array<unsigned,maxGroups_> order{};
+        for(unsigned i=0;i<groupsUsed_;++i)order[i]=i;
+        std::sort(order.begin(),order.begin()+groupsUsed_,[&](unsigned a,unsigned b){
+            if(groups_[a].samples!=groups_[b].samples)return groups_[a].samples>groups_[b].samples;
+            return groups_[a].firstDraw<groups_[b].firstDraw;
+        });
+        for(unsigned rank=0;rank<std::min(groupsUsed_,12u);++rank){
+            auto const& g=groups_[order[rank]];
+            auto const& x=g.sample;
+            out+="\n  group="+std::to_string(rank+1)+
+                 " program="+std::to_string(x.program)+
+                 " FBO="+std::to_string(x.framebuffer)+
+                 " VAO="+std::to_string(x.vao)+
+                 " EBO="+std::to_string(x.elementBuffer)+
+                 " mode="+std::to_string(x.mode)+
+                 " flags="+std::to_string(x.flags)+
+                 " samples="+std::to_string(g.samples)+
+                 " drawRange="+std::to_string(g.firstDraw)+"-"+std::to_string(g.lastDraw)+
+                 " countRange="+std::to_string(g.minCount)+"-"+std::to_string(g.maxCount)+
+                 " maxInstances="+std::to_string(g.maxInstances)+
+                 " indexOffset="+std::to_string(x.indexOffset)+"-"+std::to_string(g.lastIndexOffset)+
+                 " EBOlast="+std::to_string(g.lastElementBuffer);
+        }
+        return out;
+    }
+};
+}
