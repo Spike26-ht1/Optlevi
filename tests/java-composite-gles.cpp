@@ -1,6 +1,7 @@
 // Original synthetic fixture: exercise actual GLES3 rendering and readback,
 // not just source-string checks. This does not run Minecraft or BSL.
 #include "ShaderWorldRuntime.h"
+#include "OptLeviWorldProvider.h"
 #include "ShaderCameraMath.h"
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -1025,8 +1026,11 @@ void main(){optRouteTarget0=tint;}
     auto worldTranslucent=worldOpaque;worldTranslucent.geometry.first=6;
     worldScene.opaque={worldOpaque};worldScene.hand={worldHand};worldScene.translucent={worldTranslucent};
     // Exercise provider transaction through all five explicit phases.
+    auto provider=optlevi_get_world_api_v1();
+    require(provider&&provider->abi_version==1&&provider->struct_size==sizeof(OptLeviWorldApiV1),
+        "Provider ABI discovery failed");
     std::uint64_t frameToken=0;
-    require(beginNativeWorldFrame(32,32,worldScene.fogClear,frameToken,captureError),
+    require(provider->begin_frame(32,32,worldScene.fogClear.data(),&frameToken),
         "Native frame begin failed");
     require(sealNativeWorldPhase(frameToken,NativeWorldPhase::ShadowOpaque,captureError)&&
         sealNativeWorldPhase(frameToken,NativeWorldPhase::ShadowTranslucent,captureError),
@@ -1102,7 +1106,8 @@ void main(){optRouteTarget0=tint;}
         "Previous frame token accepted");
     require(!submitNativeWorldBatch(incomplete,NativeWorldPhase::Opaque,worldOpaque,captureError),
         "Out-of-order native batch accepted");
-    require(!finishNativeWorldFrame(incomplete,0,captureError),"Incomplete world frame presented");
+    require(!provider->finish_frame(incomplete,0),"Incomplete world frame presented");
+    require(provider->last_error()[0]!=0,"Missing provider error diagnostic");
     clearScene();beforeSwap(32,32);actual=pixel();
     require(!status().active&&std::abs(int(actual[0])-51)<=2&&
         std::abs(int(actual[1])-102)<=2,"Incomplete transaction changed vanilla");

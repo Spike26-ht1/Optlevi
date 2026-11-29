@@ -1,4 +1,5 @@
 #include "ShaderWorldRuntime.h"
+#include "OptLeviWorldProvider.h"
 #include "ShaderDiagnostics.h"
 #include "ShaderNativeMeshSample.h"
 #include <cstddef>
@@ -3012,3 +3013,135 @@ void beforeSwap(int width,int height) {
 }
 void stop(){requestDisable();}
 } // namespace modmenu::android::shaderworld
+
+namespace modmenu::android::shaderworld {
+namespace {
+thread_local std::string providerError;
+template<class F> int providerCall(F&& f){
+    providerError.clear();
+    try{return f()?1:0;}catch(...){providerError="Native provider allocation or runtime exception";return 0;}
+}
+bool providerReject(char const* error){providerError=error;return false;}
+bool providerString(char const* in,std::size_t max,std::string& out){
+    if(!in)return false;
+    std::size_t n=0;while(n<=max&&in[n])++n;
+    if(!n||n>max)return false;
+    out.assign(in,n);return true;
+}
+bool providerUniforms(OptLeviUniformV1 const* in,unsigned count,std::vector<WorldUniform>& out){
+    if(count>128||(count&&!in))return false;
+    for(unsigned i=0;i<count;++i){
+        WorldUniform v;
+        if(!providerString(in[i].name,127,v.name)||!uniformComponents(in[i].gl_type))return false;
+        v.glType=in[i].gl_type;
+        std::copy_n(in[i].floats,16,v.floats.begin());
+        std::copy_n(in[i].ints,4,v.ints.begin());out.push_back(std::move(v));
+    }
+    return true;
+}
+int abiBegin(int32_t width,int32_t height,float const* fog,uint64_t* token){
+    return providerCall([&]{
+        if(!fog||!token)return providerReject("Missing frame output or fog");
+        std::array<float,4> color{};std::copy_n(fog,4,color.begin());
+        return beginNativeWorldFrame(width,height,color,*token,providerError);
+    });
+}
+int abiCamera(double const* eye,float const* view,float const* projection){
+    return providerCall([&]{
+        if(!eye||!view||!projection)return providerReject("Missing camera input");
+        shaderbridge::camera::Vec e{};shaderbridge::camera::Matrix v{},p{};
+        std::copy_n(eye,3,e.begin());std::copy_n(view,16,v.begin());std::copy_n(projection,16,p.begin());
+        return publishJavaCamera(e,v,p,providerError);
+    });
+}
+int abiUniforms(OptLeviUniformV1 const* input,uint32_t count){
+    return providerCall([&]{
+        std::vector<WorldUniform> values;
+        if(!providerUniforms(input,count,values))return providerReject("Invalid provider uniforms");
+        return publishWorldUniforms(values,providerError);
+    });
+}
+int abiSubmit(uint64_t token,uint32_t phase,OptLeviPackedDrawV1 const* in){
+    int ok=providerCall([&]{
+        if(!in||in->struct_size!=sizeof(OptLeviPackedDrawV1)||phase>4||
+           in->face_count>16384||(in->face_count&&!in->faces)||
+           in->sampler_count>16||(in->sampler_count&&!in->samplers)||
+           in->has_chunk_origin>1||in->index_offset>UINTPTR_MAX)
+            return providerReject("Invalid packed provider ABI payload");
+        // Bound aggregate metadata size, not only face count.
+        std::size_t metadataBytes=0;
+        std::vector<TerrainFaceMetadata> faces;faces.reserve(in->face_count);
+        for(unsigned i=0;i<in->face_count;++i){
+            auto const& src=in->faces[i];TerrainFaceMetadata f;
+            if(!providerString(src.block,256,f.canonicalName)||src.property_count>32||
+               (src.property_count&&!src.properties))return providerReject("Invalid provider face metadata");
+            metadataBytes+=f.canonicalName.size();
+            std::copy_n(src.center,3,f.center.begin());
+            for(unsigned j=0;j<src.property_count;++j){
+                std::string name,value;
+                if(!providerString(src.properties[j].name,127,name)||
+                   !providerString(src.properties[j].value,127,value)||
+                   std::any_of(f.states.begin(),f.states.end(),[&](auto const& x){return x.first==name;}))
+                    return providerReject("Invalid or duplicate block property");
+                metadataBytes+=name.size()+value.size();f.states.emplace_back(std::move(name),std::move(value));
+            }
+            if(metadataBytes>4*1024*1024)return providerReject("Provider metadata budget exceeded");
+            faces.push_back(std::move(f));
+        }
+        std::vector<NativeSamplerMapping> mappings;
+        for(unsigned i=0;i<in->sampler_count;++i){
+            NativeSamplerMapping m;
+            if(!providerString(in->samplers[i].native_name,127,m.nativeName)||
+               !providerString(in->samplers[i].java_name,127,m.javaName))
+                return providerReject("Invalid provider sampler mapping");
+            mappings.push_back(std::move(m));
+        }
+        PackedTerrainSource source;
+        source.position=in->position;source.color=in->color;source.uv=in->uv;source.light=in->light;
+        source.lightComponent=in->light_component;source.indexType=in->index_type;
+        source.indexOffset=std::uintptr_t(in->index_offset);source.baseVertex=in->base_vertex;
+        std::copy_n(in->scale,3,source.scale.begin());std::copy_n(in->translation,3,source.translation.begin());
+        GeometryDraw prototype;
+        if(!providerString(in->java_program,64,prototype.program)||
+           !providerUniforms(in->uniforms,in->uniform_count,prototype.uniforms))
+            return providerReject("Invalid provider program or uniforms");
+        prototype.useFrameCamera=true;
+        std::copy_n(in->terrain_offset,3,prototype.terrainOffset.begin());
+        if(in->has_chunk_origin){
+            shaderbridge::camera::Vec origin{};std::copy_n(in->chunk_origin,3,origin.begin());
+            prototype.chunkWorldOrigin=origin;
+        }
+        return submitBoundPackedTerrainBatch(token,NativeWorldPhase(phase),in->native_program,
+            in->index_count,source,in->batch_key,in->revision,faces,mappings,prototype,providerError);
+    });
+    if(!ok)abortNativeWorldFrame(token);
+    return ok;
+}
+int abiSeal(uint64_t token,uint32_t phase){
+    return providerCall([&]{
+        return sealNativeWorldPhase(token,NativeWorldPhase(phase),providerError);
+    });
+}
+int abiFinish(uint64_t token,uint32_t fbo){
+    int ok=providerCall([&]{return finishNativeWorldFrame(token,fbo,providerError);});
+    if(!ok)abortNativeWorldFrame(token);
+    return ok;
+}
+int abiAbort(uint64_t token){return providerCall([&]{return abortNativeWorldFrame(token)||providerReject("No active provider frame");});}
+int abiRelease(uint64_t key,uint64_t revision){
+    return providerCall([&]{
+        if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
+           eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface)return providerReject("Invalid release context");
+        auto it=std::find_if(terrainMeshes.begin(),terrainMeshes.end(),
+            [&](auto const& m){return m.key==key&&m.revision==revision;});
+        return (it!=terrainMeshes.end()&&releaseTerrainMesh(it->token))||providerReject("Unknown provider batch revision");
+    });
+}
+char const* abiError(){return providerError.c_str();}
+const OptLeviWorldApiV1 providerApi{1,sizeof(OptLeviWorldApiV1),abiBegin,abiCamera,abiUniforms,
+    abiSubmit,abiSeal,abiFinish,abiAbort,abiRelease,abiError};
+}
+}
+extern "C" const OptLeviWorldApiV1* optlevi_get_world_api_v1(void){
+    return &modmenu::android::shaderworld::providerApi;
+}
