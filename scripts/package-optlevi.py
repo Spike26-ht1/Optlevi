@@ -63,7 +63,7 @@ def package(native=NATIVE, resource=UI, output=OUTPUT, reference=None, high_res_
         manifest["icon"] = "icon.png"
         manifest["overwrite_folders"] = ["resources/minecraft_resource_packs"]
         # Keep actual override entries synchronized with the files stored in the ZIP.
-        manifest["overwrite_files"] = ["icon.png", "shaderpacks/OptLevi-NativeFX-1.0.zip"]
+        manifest["overwrite_files"] = ["icon.png", "shaderpacks/OptLevi-NativeFX-1.1.zip"]
         if reference_font:
             manifest["overwrite_files"].append("resources/minecraft.ttf")
         icon = reference_icon or n.read("OptLevi/icon.png")
@@ -115,6 +115,7 @@ def package(native=NATIVE, resource=UI, output=OUTPUT, reference=None, high_res_
         actual = json.loads(z.read("OptLevi/manifest.json"))
         assert actual["overwrite_folders"] == ["resources/minecraft_resource_packs"]
         assert actual["entry"] == "libOptLevi.so"
+        assert actual["overwrite_files"][:2] == ["icon.png", "shaderpacks/OptLevi-NativeFX-1.1.zip"]
         assert z.read(PREFIX + "pack_icon.png") == z.read("OptLevi/icon.png")
     print("Validated OptLevi package:", output)
     print("Embedded icon:", f"{w}x{h}")

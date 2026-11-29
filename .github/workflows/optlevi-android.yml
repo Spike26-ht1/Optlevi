@@ -333,6 +333,7 @@ jobs:
               assert manifest["entry"] == "libOptLevi.so"
               assert manifest["overwrite_folders"] == ["resources/minecraft_resource_packs"]
               assert manifest["icon"] == "icon.png"
+              assert manifest["overwrite_files"][:2] == ["icon.png", "shaderpacks/OptLevi-NativeFX-1.1.zip"]
               for path in ["manifest.json", "ui/start_screen.json", "ui/pause_screen.json", "ui/_ui_defs.json", "pack_icon.png"]:
                   assert prefix + path in z.namelist(), path
               assert z.read("OptLevi/icon.png") == original
