@@ -1,6 +1,7 @@
 #include "ShaderDiagnostics.h"
 #include "ShaderHookTrace.h"
 #include "ShaderGeometrySurvey.h"
+#include "ShaderWorldThreadCorrelation.h"
 #include "ShaderBedrockBuildProbe.h"
 #include "ShaderCameraMath.h"
 #include "ShaderNativeMeshSample.h"
@@ -170,6 +171,22 @@ int main(){
     assert(executable.report().find("NOT world geometry")!=std::string::npos);
     assert(Evidence{}.verifiedRenderLevelAddress==0);
     assert(Evidence{Status::ExactBuild}.verifiedRenderLevelAddress==0);
+    // Verify bounded thread-correlation telemetry without exposing thread IDs.
+    WorldThreadCorrelation threadProbe;
+    threadProbe.onAcceptedDrawSample(); // no Level observer yet
+    threadProbe.onLevelEntry(false);    // same thread, no EGL context
+    threadProbe.onAcceptedDrawSample();
+    std::thread separateDraw([&]{threadProbe.onAcceptedDrawSample();});
+    separateDraw.join();
+    std::thread secondLevel([&]{
+        threadProbe.onLevelEntry(true);
+        threadProbe.onAcceptedDrawSample();
+    });
+    secondLevel.join();
+    auto crossThread=threadProbe.report();
+    assert(crossThread.find("callbackWithEglContext=1 callbackWithoutEglContext=1")!=std::string::npos);
+    assert(crossThread.find("acceptedDrawSamplesSameLevelThread=2 differentThread=1 beforeLevelCallback=1")!=std::string::npos);
+    assert(crossThread.find("thread IDs")!=std::string::npos);
     // The observer must not mistake executable range membership for a
     // callback signature: only the exact-build probe supplies an address.
     std::cout<<"Bounded concurrent diagnostic journal, log persistence and hook trace: OK\n";

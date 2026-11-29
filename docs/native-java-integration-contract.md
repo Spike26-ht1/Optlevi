@@ -148,3 +148,22 @@ The log now distinguishes two kinds of evidence.
 
 Neither source by itself supplies block IDs, verified mesher material layers,
 shadow phases, or world-save geometry. No geometry is exported or replayed.
+
+## RenderLevel / GLES thread correlation (2026-11-29)
+
+The user-provided latest(1).log confirms the exact Minecraft 1.26.66.1 ELF
+Build ID, 4,799 RenderLevel hook entries and 0 accepted GLES draws during
+those synchronous callback scopes. A retained world frame still captured
+3 candidate terrain programs, two GL texture resources and 205 indexed
+triangle draws (132,884 submitted triangle instances), all outside the
+RenderLevel callback. That is GPU submission evidence, not unique blocks.
+
+The new WorldThreadCorrelation diagnostic counts whether the *native*
+RenderLevel callback has an EGL context current and whether sampled GLES draws
+run on either of the first two observed RenderLevel threads. If
+callbackWithoutEglContext is high and acceptedDrawSamplesDifferentThread is
+high, deferred/cross-thread command submission is a likely explanation for the
+zero scoped draws. If the threads match but the synchronous scope is zero,
+command execution may happen after RenderLevel returns. Neither hypothesis is
+proven until device data is collected. No native IDs, pointers or scene
+contents are logged and sampling is bounded to the existing GLES census.

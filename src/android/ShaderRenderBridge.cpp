@@ -5,6 +5,7 @@
 #include "ShaderDiagnostics.h"
 #include "ShaderHookTrace.h"
 #include "ShaderGeometrySurvey.h"
+#include "ShaderWorldThreadCorrelation.h"
 #include "ShaderBedrockBuildProbe.h"
 #include "ShaderNativeMeshSample.h"
 
@@ -54,6 +55,7 @@ using RenderLevelFn=void (*)(void*,void*,void*);
 std::atomic<RenderLevelFn> renderLevelOriginal{nullptr};
 void* renderLevelTarget=nullptr;
 std::atomic<unsigned> renderLevelCalls{0},renderLevelDraws{0};
+WorldThreadCorrelation worldThreadCorrelation;
 thread_local unsigned renderLevelDepth=0;
 enum class LevelHookState { Pending, Installed, Failed, Unsupported };
 LevelHookState levelHookState=LevelHookState::Pending;
@@ -61,6 +63,7 @@ void renderLevelObserver(void* renderer,void* screen,void* frameInfo){
     ++renderLevelDepth;
     struct Guard{~Guard(){--renderLevelDepth;}} guard;
     renderLevelCalls.fetch_add(1,std::memory_order_relaxed);
+    worldThreadCorrelation.onLevelEntry(eglGetCurrentContext()!=EGL_NO_CONTEXT);
     // Exact 1.26.66.1 prototype derived from the supplied Immersive Storms
     // source. Forward once, preserving vanilla and its original arguments.
     if(auto original=renderLevelOriginal.load(std::memory_order_acquire))
@@ -751,6 +754,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             if(frame.geometrySurvey.shouldSample(
                 evidence.mode,evidence.count,evidence.instances,
                 evidence.indexed,renderLevelDepth>0)){
+                worldThreadCorrelation.onAcceptedDrawSample();
                 GLint p=0,fbo=0,vao=0,ebo=0;
                 GLboolean depthWrite=GL_FALSE;
                 glGetIntegerv(GL_CURRENT_PROGRAM,&p);
@@ -1099,6 +1103,7 @@ PresentGuard::PresentGuard(){
         current+=coverageReport();
         current+="\n"+latestBuildEvidence;
         current+="\n"+renderLevelReport();
+        current+="\n"+worldThreadCorrelation.report();
         current+="\n"+frame.geometrySurvey.report();
         if(!frame.markerCount)current+="\nNo verified OptLevi phase-marker material was observed.";
         if(!frame.firstTerrainLayout.empty())current+="\n"+frame.firstTerrainLayout;
