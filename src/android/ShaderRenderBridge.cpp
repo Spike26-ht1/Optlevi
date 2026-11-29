@@ -51,7 +51,7 @@ std::atomic<unsigned> providerDraws{0};
 // are dereferenced; it NEVER masquerades as the verified opaque boundary.
 std::mutex installMu;
 using RenderLevelFn=void (*)(void*,void*,void*);
-RenderLevelFn renderLevelOriginal=nullptr;
+std::atomic<RenderLevelFn> renderLevelOriginal{nullptr};
 void* renderLevelTarget=nullptr;
 std::atomic<unsigned> renderLevelCalls{0},renderLevelDraws{0};
 thread_local unsigned renderLevelDepth=0;
@@ -63,7 +63,8 @@ void renderLevelObserver(void* renderer,void* screen,void* frameInfo){
     renderLevelCalls.fetch_add(1,std::memory_order_relaxed);
     // Exact 1.26.66.1 prototype derived from the supplied Immersive Storms
     // source. Forward once, preserving vanilla and its original arguments.
-    renderLevelOriginal(renderer,screen,frameInfo);
+    if(auto original=renderLevelOriginal.load(std::memory_order_acquire))
+        original(renderer,screen,frameInfo);
 }
 std::string renderLevelReport(){
     std::lock_guard lock(installMu);
@@ -976,7 +977,11 @@ bool installRenderLevelObserver(bedrockbuild::Evidence const& evidence){
     if(evidence.status!=bedrockbuild::Status::ExactBuild||
        !evidence.renderLevel||!evidence.verifiedRenderLevelAddress){
         std::lock_guard lock(installMu);
-        if(levelHookState==LevelHookState::Pending)levelHookState=LevelHookState::Unsupported;
+        // On early EGL callbacks the game module may not yet be loaded.
+        // Only a *known different* binary permanently disables private hooks.
+        if(evidence.status==bedrockbuild::Status::DifferentBuild&&
+           levelHookState==LevelHookState::Pending)
+            levelHookState=LevelHookState::Unsupported;
         return false;
     }
     std::lock_guard lock(installMu);
@@ -985,7 +990,7 @@ bool installRenderLevelObserver(bedrockbuild::Evidence const& evidence){
     void* trampoline=nullptr;
     const int rc=pl::memory::hook(target,reinterpret_cast<void*>(renderLevelObserver),&trampoline);
     if(rc==0&&trampoline){
-        renderLevelOriginal=reinterpret_cast<RenderLevelFn>(trampoline);
+        renderLevelOriginal.store(reinterpret_cast<RenderLevelFn>(trampoline),std::memory_order_release);
         renderLevelTarget=target;
         levelHookState=LevelHookState::Installed;
         shaderdiagnostics::record("World hook","RenderLevel entry observed on exact 1.26.66.1; no phase inference");
@@ -1048,7 +1053,7 @@ void uninstallRenderLevelObserver(){
     if(!renderLevelTarget)return;
     if(pl::memory::unhook(renderLevelTarget,reinterpret_cast<void*>(renderLevelObserver))){
         renderLevelTarget=nullptr;
-        renderLevelOriginal=nullptr;
+        renderLevelOriginal.store(nullptr,std::memory_order_release);
         levelHookState=LevelHookState::Pending;
         shaderdiagnostics::record("World hook","RenderLevel observer uninstalled");
     }else{
