@@ -56,6 +56,10 @@ on:
       - "scripts/build-nativefx.py"
       - "scripts/test-nativefx.py"
       - "tests/nativefx-gles.cpp"
+      - "src/shaders/**"
+      - "scripts/build-nativeworld-dev.py"
+      - "scripts/test-nativeworld-dev.py"
+      - "tests/nativeworld-gles.cpp"
       - ".github/workflows/optlevi-android.yml"
       - "native-template/**"
       - ".gitmodules"
@@ -232,6 +236,9 @@ jobs:
           path: build/nativefx/*.zip
           if-no-files-found: error
           retention-days: 14
+
+      - name: Execute NativeWorld shadow / water / leaf geometry fixture
+        run: python3 scripts/test-nativeworld-dev.py
 
       - name: Install opt-in Java final-pass world GPU test
         run: |
