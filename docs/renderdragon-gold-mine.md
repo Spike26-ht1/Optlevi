@@ -117,3 +117,24 @@ functions' calling conventions or semantic phases: this build deliberately
 performs no private function hooking, dereferencing game objects, or
 shadow-map replay. Device logs must confirm a matching Build ID before
 considering a separately gated, observation-only RenderLevel hook.
+
+### Newb material-side uniforms vs. native geometry
+
+The uploaded `Materials/Newb/common/material.json` explicitly overrides
+17 named uniforms to `BUILTIN_Minecraft*` values, including
+`CameraPosition`, `LastCameraPosition`, `CameraFacingDirection`,
+`SunDirection`, `TimeOfDay`, `ElapsedFrameTime`, `WeatherID` and
+`BiomeID`. These are evidence of a **custom RenderDragon material route**
+for environment/camera data, **not** proof that stock compiled RenderChunk
+programs expose those uniforms. Material-ID availability is not established
+by that override list.
+
+The Newb `RenderChunk/vertex.sc` consumes
+`a_position/a_color0/a_texcoord0/a_texcoord1`, matching the observed
+20-byte chunk layout. Its `Actor/vertex.sc` also consumes `a_normal`
+and `a_indices`: entity geometry cannot be passed through the chunk
+converter without an explicit, separately verified attribute mapping.
+Newb water/plant classification is based partly on the packed vertex
+color and local geometry, not on stable Bedrock block IDs, so it cannot
+substitute for the block-property mapping required by a general Java
+shader loader.
