@@ -5,6 +5,7 @@
 #include "ShaderDiagnostics.h"
 #include "ShaderHookTrace.h"
 #include "ShaderGeometrySurvey.h"
+#include "ShaderBedrockBuildProbe.h"
 #include "ShaderNativeMeshSample.h"
 
 #include <EGL/egl.h>
@@ -115,6 +116,8 @@ struct Frame {
 };
 thread_local Frame frame;
 thread_local unsigned drawNesting=0;
+thread_local unsigned buildProbeFrames=0;
+thread_local std::string latestBuildEvidence;
 
 void note(std::string const& message){
     if(frame.details.size()+message.size()<3500){
@@ -986,6 +989,17 @@ bool install(){
 PresentGuard::PresentGuard(){
     frame.inPresent=true;
     installContextHooks();
+    // A bounded, read-only ELF inspection before considering private stages.
+    // Never consult a naked RVA without matching the exact executable build.
+    if(buildProbeFrames==0){
+        auto evidence=bedrockbuild::inspect();
+        auto report=evidence.report();
+        if(report!=latestBuildEvidence){
+            latestBuildEvidence=std::move(report);
+            shaderdiagnostics::record("Bedrock build probe",latestBuildEvidence);
+        }
+    }
+    if(++buildProbeFrames>=180)buildProbeFrames=0;
     auto ctx=eglGetCurrentContext();auto surface=eglGetCurrentSurface(EGL_DRAW);
     // Record a remaining candidate for diagnostics, not as a phase barrier.
     // The default framebuffer can already contain HUD or postprocessing.
@@ -1004,6 +1018,7 @@ PresentGuard::PresentGuard(){
             "\nWorld resources captured: "+std::to_string(frame.captureCount)+
             "\nTerrain candidate programs (unverified): "+std::to_string(frame.terrainPrograms.size());
         current+=coverageReport();
+        current+="\n"+latestBuildEvidence;
         current+="\n"+frame.geometrySurvey.report();
         if(!frame.markerCount)current+="\nNo verified OptLevi phase-marker material was observed.";
         if(!frame.firstTerrainLayout.empty())current+="\n"+frame.firstTerrainLayout;

@@ -1,6 +1,7 @@
 #include "ShaderDiagnostics.h"
 #include "ShaderHookTrace.h"
 #include "ShaderGeometrySurvey.h"
+#include "ShaderBedrockBuildProbe.h"
 #include "ShaderCameraMath.h"
 #include "ShaderNativeMeshSample.h"
 #include <cassert>
@@ -132,5 +133,20 @@ int main(){
     survey.reset();
     assert(survey.drawCount()==0&&survey.sampleCount()==0);
 
+    using namespace bedrockbuild;
+    std::array<std::uint8_t,36> elfNote{};
+    // GNU note: nameSize=4, descSize=20, NT_GNU_BUILD_ID=3.
+    elfNote[0]=4;elfNote[4]=20;elfNote[8]=3;
+    std::memcpy(elfNote.data()+12,"GNU",4);
+    std::memcpy(elfNote.data()+16,researchBuildId.data(),researchBuildId.size());
+    assert(hasResearchBuildId(elfNote.data(),elfNote.size()));
+    elfNote[19]^=1;
+    assert(!hasResearchBuildId(elfNote.data(),elfNote.size()));
+    assert(!hasResearchBuildId(elfNote.data(),elfNote.size()-1));
+    assert(!hasResearchBuildId(nullptr,0));
+    assert(inExecutableSegment(0x108,0x100,16));
+    assert(!inExecutableSegment(0x110,0x100,16));
+    assert(!inExecutableSegment(0x107,0x100,16));
+    assert(Evidence{Status::DifferentBuild}.report().find("DISABLED")!=std::string::npos);
     std::cout<<"Bounded concurrent diagnostic journal, log persistence and hook trace: OK\n";
 }

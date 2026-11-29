@@ -98,3 +98,22 @@ checks that exact ELF build-id before using private RVAs. These are claims
 currently running game or safe permission to copy undocumented offsets into
 OptLevi. The GodRays ZIP has no LICENSE; the Immersive Storms ZIP includes an
 LGPL license. No third-party code has been copied into OptLevi.
+
+### Exact-build native RenderStage/RenderLevel probe (observation only)
+
+The GodRays 1.0.4 source README and Immersive Storms native source both
+identify the same **1.26.66.1 ARM64 ELF Build ID**
+`e96ddd68541814923c35460f8b99f27a66c51232`. GodRays documents a
+compositor RenderStage render RVA of `0x0AC18DE8`; Immersive Storms uses
+RenderLevel `0x0B7A3C80`, RenderMesh `0x0B76A3CC` and a material-name
+function `0x117A9438` on **that exact game build only**.
+
+The OptLevi `ShaderBedrockBuildProbe.h` now inspects the loaded Minecraft
+GNU ELF Build ID and whether these RVAs fall inside executable PT_LOAD segments.
+It logs one concise result, throttled to at most once per 180 presentations.
+If the loaded game is absent or has another Build ID, **all private RVA
+assumptions are rejected**. Executable-range checks do not confirm the
+functions' calling conventions or semantic phases: this build deliberately
+performs no private function hooking, dereferencing game objects, or
+shadow-map replay. Device logs must confirm a matching Build ID before
+considering a separately gated, observation-only RenderLevel hook.
