@@ -31,7 +31,8 @@ int main(int argc,char** argv){
     auto run=[&](std::string const& profile){
         OptPackInfo pack;pack.path=zip;
         std::vector<Pass> passes;
-        check(optBuildJavaPipeline(pack,passes,error,profile),profile+" import: "+error);
+        bool loaded=optBuildJavaPipeline(pack,passes,error,profile);
+        check(loaded,profile+" import: "+error);
         check(passes.size()==3,profile+" pass graph incomplete");
         check(passes[0].enabledProbe.find("FX_BLOOM")!=std::string::npos,"Missing bloom profile probe");
         check(passes[0].geometryPrograms.empty(),profile+" fabricated world geometry");

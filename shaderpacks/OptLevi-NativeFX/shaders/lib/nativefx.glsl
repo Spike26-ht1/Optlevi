@@ -2,7 +2,7 @@
 // No invented world normals, material classification, or shadow map.
 #define FX_BLOOM
 #define FX_DETAIL
-#define FX_EXPOSURE 0.99 // [0.97 0.99 1.00]
+#define FX_EXPOSURE 0.99 // [0.97 0.98 0.99 1.00]
 #define FX_SATURATION 1.12 // [1.04 1.12 1.18]
 #define FX_CONTRAST 1.11 // [1.04 1.11 1.16]
 #define FX_GLOW 0.15 // [0.10 0.15 0.20]
