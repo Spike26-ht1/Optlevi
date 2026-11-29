@@ -65,6 +65,8 @@ enum class Status { NotLoaded, DifferentBuild, ExactBuild };
 struct Evidence {
     Status status=Status::NotLoaded;
     bool renderStage=false,renderLevel=false,renderMesh=false,materialName=false;
+    // Internal only. Never expose ASLR addresses through logs.
+    std::uintptr_t verifiedRenderLevelAddress=0;
     std::string report() const {
         if(status==Status::NotLoaded)return "Private renderer build: libminecraftpe.so not loaded";
         if(status==Status::DifferentBuild)return
@@ -105,6 +107,9 @@ inline Evidence inspect(){
             };
             evidence.renderStage|=in(renderStageRva);
             evidence.renderLevel|=in(renderLevelRva);
+            if(in(renderLevelRva))
+                evidence.verifiedRenderLevelAddress=
+                    std::uintptr_t(info->dlpi_addr)+renderLevelRva;
             evidence.renderMesh|=in(renderMeshRva);
             evidence.materialName|=in(materialNameRva);
         }

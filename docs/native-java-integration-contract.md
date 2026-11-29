@@ -104,3 +104,20 @@ A useful device report must show a normal world frame, water, foliage and
 day-night illumination, preferably in a single session, to compare actual
 program, FBO and index-buffer transitions. The census is a discovery tool,
 not automatic 26.66 hook registration or geometry mapping.
+
+## 1.26.66.1 RenderLevel observation probe
+
+The supplied `latest.log` proves the game ELF Build ID matches the exact
+Immersive Storms 1.26.66.1 source baseline. Its `RenderLevel` native
+callback has prototype `void(void*,void*,void*)`. OptLevi therefore adds
+an exact-Build-ID-only passive `RenderLevel` detour with original-call
+forwarding and counter instrumentation. The observer never dereferences
+the game arguments, infers block identity or calls `renderDeferred`.
+All unexpected binaries reject this hook; a failure leaves vanilla intact.
+
+Logs now include `Verified-build RenderLevel observer: installed/failed`,
+`entries`, and `GLES draws inside`. This lets a device test correlate
+actual world scope with GLES activity and distinguish it from menu/swap
+compositing. A successful entry count is **not a verified opaque phase**
+and does not prove BSL compatibility. The experimental hook is uninstalled
+on the module shutdown path. Test only on 1.26.66.1 with a backed-up world.

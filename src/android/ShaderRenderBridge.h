@@ -7,6 +7,8 @@ namespace modmenu::android::shaderbridge {
 // Only the selected game's EGL context is inspected, and only while a pack
 // has requested world resources. No unverified render-phase guesses.
 bool install();
+// Only the 1.26.66.1 exact ELF Build ID is accepted; scoped, observational.
+void uninstallRenderLevelObserver();
 // Synchronous, outer native draw event on the accepted game EGL context.
 // Provider must establish semantic phase and block metadata independently.
 // Called before the original draw; never suppresses vanilla. Callback must

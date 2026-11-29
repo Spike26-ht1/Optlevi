@@ -38,9 +38,9 @@ def main():
          '    if (ok) shaderbridge::install();\n    return ok;\n}\n\n} // namespace modmenu::android::overlay')
     entry=NATIVE/"src/Entry.cpp"
     once(entry,'#include "ShaderImportBridge.h"\n',
-         '#include "ShaderImportBridge.h"\n#include "ShaderWorldRuntime.h"\n')
+         '#include "ShaderImportBridge.h"\n#include "ShaderWorldRuntime.h"\n#include "ShaderRenderBridge.h"\n')
     once(entry,"    shaderimport::uninstall();\n",
-         "    shaderworld::stop();\n    shaderimport::uninstall();\n")
+         "    shaderbridge::uninstallRenderLevelObserver();\n    shaderworld::stop();\n    shaderimport::uninstall();\n")
     lifecycle=NATIVE/"src/ModMenuMod.cpp"
     once(lifecycle,'#include "platform/Jni.h"\n',
          '#include "platform/Jni.h"\n#include "ShaderDiagnostics.h"\n#include "ShaderLogExport.h"\n')

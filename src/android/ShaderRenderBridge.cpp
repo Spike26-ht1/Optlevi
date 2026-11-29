@@ -47,8 +47,36 @@ void externalDrawObserver(NativeDrawEvent const& event) noexcept {
     catch(...){shaderdiagnostics::record("Native provider error","Observer threw; original draw preserved");}
 }
 std::atomic<unsigned> providerDraws{0};
-std::atomic<unsigned> foreignDraws{0},outerDraws{0};
+// Exact-build, observation-only world render scope. No native world pointers
+// are dereferenced; it NEVER masquerades as the verified opaque boundary.
 std::mutex installMu;
+using RenderLevelFn=void (*)(void*,void*,void*);
+RenderLevelFn renderLevelOriginal=nullptr;
+void* renderLevelTarget=nullptr;
+std::atomic<unsigned> renderLevelCalls{0},renderLevelDraws{0};
+thread_local unsigned renderLevelDepth=0;
+enum class LevelHookState { Pending, Installed, Failed, Unsupported };
+LevelHookState levelHookState=LevelHookState::Pending;
+void renderLevelObserver(void* renderer,void* screen,void* frameInfo){
+    ++renderLevelDepth;
+    struct Guard{~Guard(){--renderLevelDepth;}} guard;
+    renderLevelCalls.fetch_add(1,std::memory_order_relaxed);
+    // Exact 1.26.66.1 prototype derived from the supplied Immersive Storms
+    // source. Forward once, preserving vanilla and its original arguments.
+    renderLevelOriginal(renderer,screen,frameInfo);
+}
+std::string renderLevelReport(){
+    std::lock_guard lock(installMu);
+    const char* label=levelHookState==LevelHookState::Installed?"installed":
+        levelHookState==LevelHookState::Failed?"failed":
+        levelHookState==LevelHookState::Unsupported?"unsupported":"pending";
+    return std::string("Verified-build RenderLevel observer: ")+label+
+        "; entries="+std::to_string(renderLevelCalls.load(std::memory_order_relaxed))+
+        "; GLES draws inside="+std::to_string(renderLevelDraws.load(std::memory_order_relaxed))+
+        "; NO opaque/deferred phase verified";
+}
+
+std::atomic<unsigned> foreignDraws{0},outerDraws{0};
 struct HookTarget { void* address; std::string owner; };
 std::vector<HookTarget> installedTargets;
 struct EntryCoverage {
@@ -714,6 +742,8 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                 frame.trace.add({TraceKind::Draw,unsigned(p),unsigned(fbo),evidence.mode,evidence.variant});
             }else frame.trace.omit();
             captureBeforeDraw(evidence);
+            if(renderLevelDepth>0)
+                renderLevelDraws.fetch_add(1,std::memory_order_relaxed);
             // Read GL state only on an explicitly bounded subset of draws.
             // This census provides evidence for provider development, NEVER
             // block identities or a guessed opaque/HUD boundary.
@@ -940,6 +970,33 @@ void installContextHooks(){
 }
 }
 
+bool installRenderLevelObserver(bedrockbuild::Evidence const& evidence){
+    // The previous user log confirms this exact build, but continue to
+    // revalidate locally. Never patch a different executable or address.
+    if(evidence.status!=bedrockbuild::Status::ExactBuild||
+       !evidence.renderLevel||!evidence.verifiedRenderLevelAddress){
+        std::lock_guard lock(installMu);
+        if(levelHookState==LevelHookState::Pending)levelHookState=LevelHookState::Unsupported;
+        return false;
+    }
+    std::lock_guard lock(installMu);
+    if(levelHookState!=LevelHookState::Pending)return levelHookState==LevelHookState::Installed;
+    void* target=reinterpret_cast<void*>(evidence.verifiedRenderLevelAddress);
+    void* trampoline=nullptr;
+    const int rc=pl::memory::hook(target,reinterpret_cast<void*>(renderLevelObserver),&trampoline);
+    if(rc==0&&trampoline){
+        renderLevelOriginal=reinterpret_cast<RenderLevelFn>(trampoline);
+        renderLevelTarget=target;
+        levelHookState=LevelHookState::Installed;
+        shaderdiagnostics::record("World hook","RenderLevel entry observed on exact 1.26.66.1; no phase inference");
+        return true;
+    }
+    if(rc==0)pl::memory::unhook(target,reinterpret_cast<void*>(renderLevelObserver));
+    levelHookState=LevelHookState::Failed;
+    shaderdiagnostics::record("World hook","RenderLevel hook rejected; vanilla renderer left unchanged");
+    return false;
+}
+
 void setNativeDrawObserver(NativeDrawObserver observer){
     nativeDrawObserver.store(observer,std::memory_order_release);
 }
@@ -986,6 +1043,19 @@ bool install(){
     return count!=0;
 }
 
+void uninstallRenderLevelObserver(){
+    std::lock_guard lock(installMu);
+    if(!renderLevelTarget)return;
+    if(pl::memory::unhook(renderLevelTarget,reinterpret_cast<void*>(renderLevelObserver))){
+        renderLevelTarget=nullptr;
+        renderLevelOriginal=nullptr;
+        levelHookState=LevelHookState::Pending;
+        shaderdiagnostics::record("World hook","RenderLevel observer uninstalled");
+    }else{
+        shaderdiagnostics::record("World hook","RenderLevel unhook failed; keep library loaded");
+    }
+}
+
 PresentGuard::PresentGuard(){
     frame.inPresent=true;
     installContextHooks();
@@ -998,6 +1068,7 @@ PresentGuard::PresentGuard(){
             latestBuildEvidence=std::move(report);
             shaderdiagnostics::record("Bedrock build probe",latestBuildEvidence);
         }
+        installRenderLevelObserver(evidence);
     }
     if(++buildProbeFrames>=180)buildProbeFrames=0;
     auto ctx=eglGetCurrentContext();auto surface=eglGetCurrentSurface(EGL_DRAW);
@@ -1019,6 +1090,7 @@ PresentGuard::PresentGuard(){
             "\nTerrain candidate programs (unverified): "+std::to_string(frame.terrainPrograms.size());
         current+=coverageReport();
         current+="\n"+latestBuildEvidence;
+        current+="\n"+renderLevelReport();
         current+="\n"+frame.geometrySurvey.report();
         if(!frame.markerCount)current+="\nNo verified OptLevi phase-marker material was observed.";
         if(!frame.firstTerrainLayout.empty())current+="\n"+frame.firstTerrainLayout;

@@ -148,5 +148,9 @@ int main(){
     assert(!inExecutableSegment(0x110,0x100,16));
     assert(!inExecutableSegment(0x107,0x100,16));
     assert(Evidence{Status::DifferentBuild}.report().find("DISABLED")!=std::string::npos);
+    assert(Evidence{}.verifiedRenderLevelAddress==0);
+    assert(Evidence{Status::ExactBuild}.verifiedRenderLevelAddress==0);
+    // The observer must not mistake executable range membership for a
+    // callback signature: only the exact-build probe supplies an address.
     std::cout<<"Bounded concurrent diagnostic journal, log persistence and hook trace: OK\n";
 }
