@@ -2326,6 +2326,46 @@ bool prepareTerrainMesh(std::uint64_t batchKey,std::uint64_t revision,
     terrainMeshes.push_back(entry);terrainMeshBytes+=entry.bytes;token=entry.token;error.clear();return true;
 }
 
+bool preparePackedTerrainDraw(unsigned nativeProgram,PackedTerrainSource const& source,
+    std::uint64_t batchKey,std::uint64_t revision,
+    std::vector<TerrainFaceMetadata> const& metadata,
+    std::vector<NativeSamplerMapping> const& mappings,
+    GeometryDraw const& prototype,GeometryDraw& output,std::string& error){
+    OwnedGpuScope owned;
+    if(!batchKey||!revision||prototype.vao||prototype.terrainMesh||
+       prototype.instances!=1||prototype.program.empty()||
+       eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
+       eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!captureRequested()){
+        error="Invalid packed draw submission";return false;
+    }
+    {std::lock_guard lock(mu);if(pendingAction){error="Java shader selection changing";return false;}}
+    auto it=std::find_if(terrainMeshes.begin(),terrainMeshes.end(),
+        [&](auto const& m){return m.key==batchKey;});
+    // Invalidate obsolete revisions even when later material capture fails.
+    if(it!=terrainMeshes.end()&&it->revision!=revision){
+        deleteTerrainBuffers(*it);terrainMeshBytes-=it->bytes;
+        terrainMeshes.erase(it);it=terrainMeshes.end();
+    }
+    GeometryDraw result=prototype;
+    if(!mappings.empty()&&!captureGeometryTextures(nativeProgram,mappings,result,error))return false;
+    if(mappings.empty()){
+        GLint current=0;glGetIntegerv(GL_CURRENT_PROGRAM,&current);
+        if(!nativeProgram||GLuint(current)!=nativeProgram||!glIsProgram(nativeProgram)){
+            error="Packed draw requires current native program";return false;
+        }
+    }
+    std::uint64_t token=0;
+    if(it!=terrainMeshes.end())token=it->token;
+    else {
+        std::vector<TerrainQuad> faces;
+        if(!capturePackedTerrainQuads(source,metadata,faces,error)||
+           !prepareTerrainMesh(batchKey,revision,faces,token,error))return false;
+    }
+    result.terrainMesh=token;
+    result.first=result.count=0;result.indexType=0;result.indexOffset=0;
+    output=std::move(result);error.clear();return true;
+}
+
 bool releaseTerrainMesh(std::uint64_t token){
     OwnedGpuScope owned;
     if(!token||eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||

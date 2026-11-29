@@ -705,6 +705,25 @@ void main(){optDisabledOutput=vec4(1.0);}
     GLint copyRead=0,copyWrite=0;
     glGetIntegerv(GL_COPY_READ_BUFFER_BINDING,&copyRead);glGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING,&copyWrite);
     require(GLuint(copyRead)==meshVbo&&GLuint(copyWrite)==meshEbo,"Packed capture leaked copy bindings");
+    // Submit the bound packed mesh through the combined adapter API.
+    GeometryHandle submitProgram;
+    require(acquireGeometryProgram("gbuffers_terrain",submitProgram,captureError),"Submission program missing");
+    GLint previousProgram=0;glGetIntegerv(GL_CURRENT_PROGRAM,&previousProgram);
+    glUseProgram(submitProgram.program);
+    GeometryDraw prototype=mesh;prototype.vao=0;
+    GeometryDraw submitted,hitDraw;
+    require(preparePackedTerrainDraw(submitProgram.program,nativeSource,91,1,{meta},{},
+        prototype,submitted,captureError),"Packed draw submission failed");
+    require(submitted.terrainMesh!=0,"Packed draw submission has no mesh token");
+    auto invalidSource=nativeSource;invalidSource.indexOffset=9999;
+    require(preparePackedTerrainDraw(submitProgram.program,invalidSource,91,1,{},{},
+        prototype,hitDraw,captureError)&&hitDraw.terrainMesh==submitted.terrainMesh,
+        "Packed draw cache hit read native buffers");
+    require(!preparePackedTerrainDraw(submitProgram.program,invalidSource,91,2,{meta},{},
+        prototype,hitDraw,captureError),"Invalid revised packed draw accepted");
+    require(!drawGeometry(submitted,captureError),"Obsolete packed submission remained valid");
+    require(hitDraw.terrainMesh==submitted.terrainMesh,"Failed submission modified output");
+    glUseProgram(GLuint(previousProgram));
     nativeSource.indexOffset=4;
     require(!capturePackedTerrainQuads(nativeSource,{meta},assembled,captureError),"Truncated EBO accepted");
     require(assembled.size()==1,"Failed native capture modified previous result");

@@ -232,6 +232,15 @@ bool drawTerrainQuads(GeometryDraw const& draw,std::vector<TerrainQuad> const& f
 bool prepareTerrainMesh(std::uint64_t batchKey,std::uint64_t revision,
     std::vector<TerrainQuad> const& faces,std::uint64_t& token,std::string& error);
 bool releaseTerrainMesh(std::uint64_t token);
+// One native draw submission: capture current materials, reuse a revision
+// matched mesh or decode the bound buffers on a miss. The adapter supplies
+// verified block metadata, coordinate mapping, and phase/program selection.
+// On success, output is ready for WorldBatch or shadow draws in this frame.
+bool preparePackedTerrainDraw(unsigned nativeProgram, PackedTerrainSource const& source,
+    std::uint64_t batchKey,std::uint64_t revision,
+    std::vector<TerrainFaceMetadata> const& metadata,
+    std::vector<NativeSamplerMapping> const& mappings,
+    GeometryDraw const& prototype,GeometryDraw& output,std::string& error);
 // All batches must use real, mapped Java-convention vertices and actual
 // per-draw uniforms/textures. The engine owns the world FBOs and phase order.
 // The provider supplies draw state (including whether a batch is translucent).

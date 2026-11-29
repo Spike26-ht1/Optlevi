@@ -42,3 +42,7 @@ The translated geometry vertex ABI now adds the verified per-draw `GeometryDraw:
 ## Native material textures
 
 `captureGeometryTextures` resolves explicitly verified sampler-name mappings on the currently linked native program and reads its actual texture units and sampler objects. It restores the active unit and commits the draw bindings only after all mappings succeed. Borrowed texture and sampler names are valid only while the native provider guarantees their lifetime; do not store them in the persistent mesh cache. Java geometry preserves the borrowed sampler object for ordinary 2D sampling. Normal/specular maps and texture-coordinate semantics still require actual provider data; no fallback textures are fabricated.
+
+## Combined native batch submission
+
+`preparePackedTerrainDraw` combines current-program material capture, revision-safe mesh lookup, packed buffer decoding on a cache miss, and construction of a `GeometryDraw` for world or shadow batches. Cache hits require no CPU face metadata or buffer read; the adapter must supply a stable batch identity and revision that reflects all geometry/metadata changes. A failed revised submission invalidates the obsolete mesh. The provider still owns phase selection, actual native block metadata and texture lifetimes. This API is not automatically invoked by unverified GLES observations.
