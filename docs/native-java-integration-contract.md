@@ -167,3 +167,29 @@ zero scoped draws. If the threads match but the synchronous scope is zero,
 command execution may happen after RenderLevel returns. Neither hypothesis is
 proven until device data is collected. No native IDs, pointers or scene
 contents are logged and sampling is bounded to the existing GLES census.
+
+## 1.26.66.1 graphics RenderStage observation (2026-11-29)
+
+The attached `latest(2).log` establishes that the existing RenderLevel
+callback runs on a non-EGL thread: 4,526 entries, 0 with an EGL context,
+and sampled GLES draws all on a different thread. Do **not** infer that
+RenderLevel itself issues GLES draws. The next probe targets the graphics
+RenderStage using the exact ELF Build ID, a verified executable segment,
+and the three-argument callback shape demonstrated in the user's GodRays
+source. This implementation is independent of third-party patch-loader
+libraries and does not inspect `libmtbinloader2.so`.
+
+The new hook is observational: forward the original three arguments
+unchanged, maintain a thread-local RenderStage depth, and count successful
+GLES draw calls inside that callback. Report `Verified-build RenderStage
+observer`, `callbacksWithEgl`, `GLES draws inside`, and
+`renderStageScope=inside/outside` in bounded per-frame census samples.
+Neither the hook nor the flag is a valid Iris phase marker; no framebuffer,
+mesh, material, texture, or native world object is modified.
+
+A successful device run with entries and GLES draws inside the RenderStage
+scope gives a stronger candidate for the *graphics execution* boundary
+than the non-EGL RenderLevel scope. Distinguishing opaque from translucent,
+capturing the true pre-HUD FBO and registering the real geometry provider
+remain separate, required milestones. A hook may still be rejected by
+another mod or the game; users should test only with backed-up worlds.

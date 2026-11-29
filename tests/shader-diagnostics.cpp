@@ -120,6 +120,7 @@ int main(){
     assert(census.find("program=11")!=std::string::npos);
     assert(census.find("program=22")!=std::string::npos);
     assert(census.find("renderLevelScope=outside")!=std::string::npos);
+    assert(census.find("renderStageScope=outside")!=std::string::npos);
     assert(census.find("schedule=first24+every256")!=std::string::npos);
     survey.reset(); // Controlled scissor test begins with sampled draws 1 and 2.
     GpuDrawSample clipped{};
@@ -169,6 +170,8 @@ int main(){
     executable.status=Status::ExactBuild;
     assert(executable.report().find("executableFileBytes=3000")!=std::string::npos);
     assert(executable.report().find("NOT world geometry")!=std::string::npos);
+    assert(Evidence{}.verifiedRenderStageAddress==0);
+    assert(Evidence{Status::ExactBuild}.verifiedRenderStageAddress==0);
     assert(Evidence{}.verifiedRenderLevelAddress==0);
     assert(Evidence{Status::ExactBuild}.verifiedRenderLevelAddress==0);
     // Verify bounded thread-correlation telemetry without exposing thread IDs.

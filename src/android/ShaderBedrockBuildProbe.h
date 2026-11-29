@@ -67,6 +67,8 @@ struct Evidence {
     bool renderStage=false,renderLevel=false,renderMesh=false,materialName=false;
     // Internal only. Never expose ASLR addresses through logs.
     std::uintptr_t verifiedRenderLevelAddress=0;
+    // Observational RenderStage callback: executable-range verified only.
+    std::uintptr_t verifiedRenderStageAddress=0;
     // ELF file segment sizes, not live terrain buffers or world geometry.
     std::uint64_t executableFileBytes=0,writableFileBytes=0,readOnlyFileBytes=0;
     std::uint64_t imageMemoryBytes=0;
@@ -126,6 +128,9 @@ inline Evidence inspect(){
                 return inExecutableSegment(rva,p.p_vaddr,p.p_filesz);
             };
             evidence.renderStage|=in(renderStageRva);
+            if(in(renderStageRva))
+                evidence.verifiedRenderStageAddress=
+                    std::uintptr_t(info->dlpi_addr)+renderStageRva;
             evidence.renderLevel|=in(renderLevelRva);
             if(in(renderLevelRva))
                 evidence.verifiedRenderLevelAddress=

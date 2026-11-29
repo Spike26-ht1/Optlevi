@@ -55,6 +55,37 @@ using RenderLevelFn=void (*)(void*,void*,void*);
 std::atomic<RenderLevelFn> renderLevelOriginal{nullptr};
 void* renderLevelTarget=nullptr;
 std::atomic<unsigned> renderLevelCalls{0},renderLevelDraws{0};
+// The graphics RenderStage is different from the world-update RenderLevel.
+// Never map it to an Iris deferred phase without a verified phase adapter.
+using RenderStageFn=void (*)(void*,void*,const void*);
+std::atomic<RenderStageFn> renderStageOriginal{nullptr};
+void* renderStageTarget=nullptr;
+std::atomic<std::uint64_t> renderStageCalls{0},renderStageWithEgl{0},renderStageDraws{0};
+thread_local unsigned renderStageDepth=0;
+enum class StageHookState { Pending, Installed, Failed, Unsupported };
+StageHookState stageHookState=StageHookState::Pending;
+void renderStageObserver(void* stage,void* screen,const void* frameInfo){
+    ++renderStageDepth;
+    struct Guard{~Guard(){--renderStageDepth;}} guard;
+    renderStageCalls.fetch_add(1,std::memory_order_relaxed);
+    if(eglGetCurrentContext()!=EGL_NO_CONTEXT)
+        renderStageWithEgl.fetch_add(1,std::memory_order_relaxed);
+    // Return the unmodified call and arguments to vanilla.
+    if(auto original=renderStageOriginal.load(std::memory_order_acquire))
+        original(stage,screen,frameInfo);
+}
+std::string renderStageReport(){
+    std::lock_guard lock(installMu);
+    const char* state=stageHookState==StageHookState::Installed?"installed":
+        stageHookState==StageHookState::Failed?"failed":
+        stageHookState==StageHookState::Unsupported?"unsupported":"pending";
+    return std::string("Verified-build RenderStage observer: ")+state+
+        "; entries="+std::to_string(renderStageCalls.load(std::memory_order_relaxed))+
+        "; callbacksWithEgl="+std::to_string(renderStageWithEgl.load(std::memory_order_relaxed))+
+        "; GLES draws inside="+std::to_string(renderStageDraws.load(std::memory_order_relaxed))+
+        "; phase semantics NOT verified";
+}
+
 WorldThreadCorrelation worldThreadCorrelation;
 thread_local unsigned renderLevelDepth=0;
 enum class LevelHookState { Pending, Installed, Failed, Unsupported };
@@ -748,6 +779,8 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             captureBeforeDraw(evidence);
             if(renderLevelDepth>0)
                 renderLevelDraws.fetch_add(1,std::memory_order_relaxed);
+            if(renderStageDepth>0)
+                renderStageDraws.fetch_add(1,std::memory_order_relaxed);
             // Read GL state only on an explicitly bounded subset of draws.
             // This census provides evidence for provider development, NEVER
             // block identities or a guessed opaque/HUD boundary.
@@ -782,7 +815,8 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                     (std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),
                         sample.program)!=frame.terrainPrograms.end()?64u:0u)|
                     (evidence.indexed?128u:0u)|
-                    (renderLevelDepth>0?256u:0u);
+                    (renderLevelDepth>0?256u:0u)|
+                    (renderStageDepth>0?512u:0u);
                 frame.geometrySurvey.observe(sample);
             }
             if(auto observer=nativeDrawObserver.load(std::memory_order_acquire)){
@@ -1009,6 +1043,39 @@ bool installRenderLevelObserver(bedrockbuild::Evidence const& evidence){
     return false;
 }
 
+bool installRenderStageObserver(bedrockbuild::Evidence const& evidence){
+    // Never hook an RVA in the wrong game binary. Executable range alone
+    // does NOT validate the meaning of a render phase.
+    if(evidence.status!=bedrockbuild::Status::ExactBuild||
+       !evidence.renderStage||!evidence.verifiedRenderStageAddress){
+        std::lock_guard lock(installMu);
+        if(evidence.status==bedrockbuild::Status::DifferentBuild&&
+           stageHookState==StageHookState::Pending)
+            stageHookState=StageHookState::Unsupported;
+        return false;
+    }
+    std::lock_guard lock(installMu);
+    if(stageHookState!=StageHookState::Pending)
+        return stageHookState==StageHookState::Installed;
+    void* target=reinterpret_cast<void*>(evidence.verifiedRenderStageAddress);
+    void* trampoline=nullptr;
+    const int rc=pl::memory::hook(target,reinterpret_cast<void*>(renderStageObserver),&trampoline);
+    if(rc==0&&trampoline){
+        renderStageOriginal.store(reinterpret_cast<RenderStageFn>(trampoline),
+                                  std::memory_order_release);
+        renderStageTarget=target;
+        stageHookState=StageHookState::Installed;
+        shaderdiagnostics::record("World hook",
+            "RenderStage graphics observer installed on exact 1.26.66.1; no phase inference");
+        return true;
+    }
+    if(rc==0)pl::memory::unhook(target,reinterpret_cast<void*>(renderStageObserver));
+    stageHookState=StageHookState::Failed;
+    shaderdiagnostics::record("World hook",
+        "RenderStage observer rejected; vanilla renderer preserved");
+    return false;
+}
+
 void setNativeDrawObserver(NativeDrawObserver observer){
     nativeDrawObserver.store(observer,std::memory_order_release);
 }
@@ -1057,6 +1124,16 @@ bool install(){
 
 void uninstallRenderLevelObserver(){
     std::lock_guard lock(installMu);
+    if(renderStageTarget){
+        if(pl::memory::unhook(renderStageTarget,reinterpret_cast<void*>(renderStageObserver))){
+            renderStageTarget=nullptr;
+            renderStageOriginal.store(nullptr,std::memory_order_release);
+            stageHookState=StageHookState::Pending;
+            shaderdiagnostics::record("World hook","RenderStage observer uninstalled");
+        }else{
+            shaderdiagnostics::record("World hook","RenderStage unhook failed; keep library loaded");
+        }
+    }
     if(!renderLevelTarget)return;
     if(pl::memory::unhook(renderLevelTarget,reinterpret_cast<void*>(renderLevelObserver))){
         renderLevelTarget=nullptr;
@@ -1081,6 +1158,7 @@ PresentGuard::PresentGuard(){
             shaderdiagnostics::record("Bedrock build probe",latestBuildEvidence);
         }
         installRenderLevelObserver(evidence);
+        installRenderStageObserver(evidence);
     }
     if(++buildProbeFrames>=180)buildProbeFrames=0;
     auto ctx=eglGetCurrentContext();auto surface=eglGetCurrentSurface(EGL_DRAW);
@@ -1103,6 +1181,7 @@ PresentGuard::PresentGuard(){
         current+=coverageReport();
         current+="\n"+latestBuildEvidence;
         current+="\n"+renderLevelReport();
+        current+="\n"+renderStageReport();
         current+="\n"+worldThreadCorrelation.report();
         current+="\n"+frame.geometrySurvey.report();
         if(!frame.markerCount)current+="\nNo verified OptLevi phase-marker material was observed.";
