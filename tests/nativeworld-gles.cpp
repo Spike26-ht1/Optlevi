@@ -73,7 +73,7 @@ int main(int argc,char** argv){
     load("OptLevi-NativeWorld-Dev-0.1.zip","MOBILE");
     check(!status().active,"World pack must wait for actual geometry");
     bool ok=renderJavaWorldScene(world,error);check(ok,"Lab world minimum: "+error);
-    clearFrame();beforeSwap(32,32);p=readPixel();
+    clearFrame();beforeSwap(32,32);auto p=readPixel();
     check(status().active&&p[0]>15&&p[0]<230,"NativeWorld mapped terrain pipeline returned invalid pixel");
     load("OptLevi-NativeWorld-Dev-0.1.zip","WORLD");
     WorldUniform sun;sun.name="sunAngle";sun.glType=GL_FLOAT;sun.floats[0]=0.25;

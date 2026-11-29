@@ -21,7 +21,7 @@ with TemporaryDirectory() as folder:
 #include <map>
 #include <vector>
 static int stbi_info_from_memory(unsigned char const*,int,int*,int*,int*){return 0;}
-static unsigned char* stbi_load_from_memory(unsigned char const*,int,int*,int*,int,int){return nullptr;}
+static unsigned char* stbi_load_from_memory(unsigned char const*,int,int*,int*,int*,int){return nullptr;}
 static void stbi_image_free(void*){}
 """
     cpp=tmp/"nativeworld.cpp"
