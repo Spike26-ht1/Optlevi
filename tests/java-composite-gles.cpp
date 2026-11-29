@@ -1032,8 +1032,12 @@ void main(){optRouteTarget0=tint;}
     std::uint64_t frameToken=0;
     require(provider->begin_frame(32,32,worldScene.fogClear.data(),&frameToken),
         "Native frame begin failed");
-    require(sealNativeWorldPhase(frameToken,NativeWorldPhase::ShadowOpaque,captureError)&&
-        sealNativeWorldPhase(frameToken,NativeWorldPhase::ShadowTranslucent,captureError),
+    const double providerEye[3]={0,64,0};
+    const float providerView[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    const float providerProjection[16]={1,0,0,0,0,1,0,0,0,0,-1.5f,-1,0,0,-2.5f,0};
+    require(provider->publish_camera(providerEye,providerView,providerProjection),"Provider camera failed");
+    require(provider->seal_phase(frameToken,OPTLEVI_SHADOW_OPAQUE)&&
+        provider->seal_phase(frameToken,OPTLEVI_SHADOW_TRANSLUCENT),
         "Empty shadow phases rejected");
     // Submit real packed GLES terrain while its native VAO/program are
     // bound, then delete the native buffers before the queued Java draw.
@@ -1061,23 +1065,30 @@ void main(){optRouteTarget0=tint;}
     require(acquireGeometryProgram("gbuffers_terrain",queuedProgram,captureError),"Queued terrain program missing");
     GLint savedProgram=0;glGetIntegerv(GL_CURRENT_PROGRAM,&savedProgram);
     glUseProgram(queuedProgram.program);
-    PackedTerrainSource queuedSource;
-    queuedSource.position=0;queuedSource.color=1;queuedSource.uv=2;queuedSource.light=3;
-    queuedSource.indexType=GL_UNSIGNED_SHORT;queuedSource.scale={1,1,1};
-    TerrainFaceMetadata queuedMetadata{"minecraft:stone",{}, {0,0,0.5f}};
-    GeometryDraw queuedPrototype;queuedPrototype.program="gbuffers_terrain";
-    require(submitBoundPackedTerrainBatch(frameToken,NativeWorldPhase::Opaque,queuedProgram.program,
-        6,queuedSource,192,1,{queuedMetadata},{},queuedPrototype,captureError),
+    OptLeviFaceV1 queuedMetadata{"minecraft:stone",nullptr,0,{0,0,0.5f}};
+    OptLeviPackedDrawV1 queuedDraw{};
+    queuedDraw.struct_size=sizeof(queuedDraw);queuedDraw.native_program=queuedProgram.program;
+    queuedDraw.index_type=GL_UNSIGNED_SHORT;queuedDraw.index_count=6;
+    queuedDraw.batch_key=192;queuedDraw.revision=1;
+    queuedDraw.position=0;queuedDraw.color=1;queuedDraw.uv=2;queuedDraw.light=3;
+    queuedDraw.scale[0]=queuedDraw.scale[1]=queuedDraw.scale[2]=1;
+    queuedDraw.java_program="gbuffers_terrain";queuedDraw.faces=&queuedMetadata;queuedDraw.face_count=1;
+    require(provider->submit_packed(frameToken,OPTLEVI_OPAQUE,&queuedDraw),
         "Bound packed terrain transaction submission failed");
     glUseProgram(GLuint(savedProgram));glBindVertexArray(sceneVao);glBindBuffer(GL_ARRAY_BUFFER,sceneVbo);
     glDeleteVertexArrays(1,&queuedVao);glDeleteBuffers(1,&queuedVbo);glDeleteBuffers(1,&queuedEbo);
-    require(sealNativeWorldPhase(frameToken,NativeWorldPhase::Opaque,captureError)&&
-        submitNativeWorldBatch(frameToken,NativeWorldPhase::Hand,worldHand,captureError)&&
-        sealNativeWorldPhase(frameToken,NativeWorldPhase::Hand,captureError)&&
-        submitNativeWorldBatch(frameToken,NativeWorldPhase::Translucent,worldTranslucent,captureError)&&
-        sealNativeWorldPhase(frameToken,NativeWorldPhase::Translucent,captureError),
+    OptLeviMappedDrawV1 mapped{};
+    mapped.struct_size=sizeof(mapped);mapped.vao=sceneVao;mapped.first=3;
+    mapped.count=3;mapped.instances=1;mapped.java_program="gbuffers_terrain";
+    require(provider->seal_phase(frameToken,OPTLEVI_OPAQUE)&&
+        provider->submit_mapped(frameToken,OPTLEVI_HAND,&mapped)&&
+        provider->seal_phase(frameToken,OPTLEVI_HAND),"Native hand phase submission failed");
+    mapped.first=6;
+    require(provider->submit_mapped(frameToken,OPTLEVI_TRANSLUCENT,&mapped)&&
+        provider->seal_phase(frameToken,OPTLEVI_TRANSLUCENT),
         "Native world phase submission failed");
-    require(finishNativeWorldFrame(frameToken,0,captureError),"Native world transaction presentation failed");
+    require(provider->finish_frame(frameToken,0),"Native world transaction presentation failed");
+    require(provider->release_batch(192,1),"Provider batch release failed");
     require(!finishNativeWorldFrame(frameToken,0,captureError),"Duplicate transaction finish accepted");
     GLint faceAfter=0,cullAfter=0;GLfloat blendAfter[4]{};
     glGetIntegerv(GL_FRONT_FACE,&faceAfter);glGetIntegerv(GL_CULL_FACE_MODE,&cullAfter);

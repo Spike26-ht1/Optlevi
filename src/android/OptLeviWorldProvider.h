@@ -45,12 +45,27 @@ typedef struct OptLeviPackedDrawV1 {
     double chunk_origin[3];
     float terrain_offset[3];
 } OptLeviPackedDrawV1;
+// Already mapped Java attribute ABI, locations 0..8. The provider owns
+// VAO/VBO/EBO and texture lifetime until finish_frame. Not a native VAO
+// reinterpretation. GL_TRIANGLES only.
+typedef struct OptLeviMappedDrawV1 {
+    uint32_t struct_size, vao, index_type;
+    int32_t first, count, instances;
+    uint64_t index_offset;
+    const char* java_program;
+    const OptLeviSamplerV1* samplers;
+    uint32_t sampler_count, native_program;
+    const OptLeviUniformV1* uniforms;
+    uint32_t uniform_count;
+    float terrain_offset[3];
+} OptLeviMappedDrawV1;
 typedef struct OptLeviWorldApiV1 {
     uint32_t abi_version, struct_size;
     int (*begin_frame)(int32_t width,int32_t height,const float fog[4],uint64_t* token);
     int (*publish_camera)(const double eye[3],const float view[16],const float projection[16]);
     int (*publish_uniforms)(const OptLeviUniformV1* values,uint32_t count);
     int (*submit_packed)(uint64_t token,uint32_t phase,const OptLeviPackedDrawV1* draw);
+    int (*submit_mapped)(uint64_t token,uint32_t phase,const OptLeviMappedDrawV1* draw);
     int (*seal_phase)(uint64_t token,uint32_t phase);
     int (*finish_frame)(uint64_t token,uint32_t verified_pre_hud_fbo);
     int (*abort_frame)(uint64_t token);

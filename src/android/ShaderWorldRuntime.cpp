@@ -3117,6 +3117,39 @@ int abiSubmit(uint64_t token,uint32_t phase,OptLeviPackedDrawV1 const* in){
     if(!ok)abortNativeWorldFrame(token);
     return ok;
 }
+int abiMapped(uint64_t token,uint32_t phase,OptLeviMappedDrawV1 const* in){
+    int ok=providerCall([&]{
+        if(!in||in->struct_size!=sizeof(OptLeviMappedDrawV1)||phase>4||
+           !in->vao||!glIsVertexArray(in->vao)||in->first<0||in->count<=0||
+           in->count%3||in->instances<=0||in->instances>65536||
+           in->index_offset>UINTPTR_MAX||
+           (in->index_type&&in->index_type!=GL_UNSIGNED_SHORT&&in->index_type!=GL_UNSIGNED_INT)||
+           in->sampler_count>16||(in->sampler_count&&!in->samplers))
+            return providerReject("Invalid mapped provider draw");
+        WorldBatch batch;
+        auto& draw=batch.geometry;
+        if(!providerString(in->java_program,64,draw.program)||
+           !providerUniforms(in->uniforms,in->uniform_count,draw.uniforms))
+            return providerReject("Invalid mapped provider program or uniforms");
+        draw.vao=in->vao;draw.first=in->first;draw.count=in->count;draw.instances=in->instances;
+        draw.indexType=in->index_type;draw.indexOffset=std::uintptr_t(in->index_offset);
+        draw.useFrameCamera=true;
+        std::copy_n(in->terrain_offset,3,draw.terrainOffset.begin());
+        std::vector<NativeSamplerMapping> mappings;
+        for(unsigned i=0;i<in->sampler_count;++i){
+            NativeSamplerMapping m;
+            if(!providerString(in->samplers[i].native_name,127,m.nativeName)||
+               !providerString(in->samplers[i].java_name,127,m.javaName))
+                return providerReject("Invalid mapped provider sampler");
+            mappings.push_back(std::move(m));
+        }
+        if(!mappings.empty()&&!captureGeometryTextures(in->native_program,mappings,draw,providerError))return false;
+        if(phase>=2&&!captureNativeRasterState(batch,providerError))return false;
+        return submitNativeWorldBatch(token,NativeWorldPhase(phase),batch,providerError);
+    });
+    if(!ok)abortNativeWorldFrame(token);
+    return ok;
+}
 int abiSeal(uint64_t token,uint32_t phase){
     return providerCall([&]{
         return sealNativeWorldPhase(token,NativeWorldPhase(phase),providerError);
@@ -3139,7 +3172,7 @@ int abiRelease(uint64_t key,uint64_t revision){
 }
 char const* abiError(){return providerError.c_str();}
 const OptLeviWorldApiV1 providerApi{1,sizeof(OptLeviWorldApiV1),abiBegin,abiCamera,abiUniforms,
-    abiSubmit,abiSeal,abiFinish,abiAbort,abiRelease,abiError};
+    abiSubmit,abiMapped,abiSeal,abiFinish,abiAbort,abiRelease,abiError};
 }
 }
 extern "C" const OptLeviWorldApiV1* optlevi_get_world_api_v1(void){

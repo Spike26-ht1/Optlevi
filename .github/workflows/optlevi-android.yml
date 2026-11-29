@@ -218,6 +218,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev
+          printf '#include "OptLeviWorldProvider.h"\nint main(void){return 0;}\n' | cc -std=c11 -Wall -Werror -I src/android -x c -fsyntax-only -
           g++ -std=c++17 -O2 -pthread -I src/android tests/java-composite-gles.cpp src/android/ShaderWorldRuntime.cpp -lEGL -lGLESv2 -o /tmp/optlevi-java-composite
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-java-composite
 
