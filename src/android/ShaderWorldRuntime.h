@@ -244,12 +244,21 @@ bool preparePackedTerrainDraw(unsigned nativeProgram, PackedTerrainSource const&
 // All batches must use real, mapped Java-convention vertices and actual
 // per-draw uniforms/textures. The engine owns the world FBOs and phase order.
 // The provider supplies draw state (including whether a batch is translucent).
+// Optional GLES state captured from a semantically verified native draw.
+// Applies to main world batches only; light-space state remains independent.
+struct NativeRasterState {
+    unsigned depthFunc=0,srcRgb=0,dstRgb=0,srcAlpha=0,dstAlpha=0;
+    unsigned equationRgb=0,equationAlpha=0,cullMode=0,frontFace=0;
+    std::array<float,4> blendColor{};
+};
 struct WorldBatch {
     GeometryDraw geometry;
     bool blend=false,depthWrite=true,depthTest=true,cull=false;
     // Optional verified CPU faces instead of a pre-mapped VAO.
     std::vector<TerrainQuad> terrainFaces;
+    std::optional<NativeRasterState> raster;
 };
+bool captureNativeRasterState(WorldBatch& batch,std::string& error);
 struct WorldScene {
     int width=0,height=0;
     std::array<float,4> fogClear{};
@@ -272,6 +281,14 @@ bool beginNativeWorldFrame(int width,int height,std::array<float,4> const& fog,
     std::uint64_t& token,std::string& error);
 bool submitNativeWorldBatch(std::uint64_t token,NativeWorldPhase phase,
     WorldBatch const& batch,std::string& error);
+// Called while a verified indexed terrain draw is bound. Draw count must
+// agree with six indices per metadata face on a cache miss.
+bool submitBoundPackedTerrainBatch(std::uint64_t token,NativeWorldPhase phase,
+    unsigned nativeProgram,int indexCount,PackedTerrainSource const& source,
+    std::uint64_t batchKey,std::uint64_t revision,
+    std::vector<TerrainFaceMetadata> const& metadata,
+    std::vector<NativeSamplerMapping> const& mappings,
+    GeometryDraw const& prototype,std::string& error);
 bool sealNativeWorldPhase(std::uint64_t token,NativeWorldPhase phase,std::string& error);
 bool finishNativeWorldFrame(std::uint64_t token,unsigned verifiedPreHudFramebuffer,std::string& error);
 bool abortNativeWorldFrame(std::uint64_t token);

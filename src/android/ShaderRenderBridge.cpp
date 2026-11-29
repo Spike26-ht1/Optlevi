@@ -27,6 +27,8 @@ using namespace shaderworld;
 std::mutex reportMu;
 std::string lastReport="Native draw bridge not initialized";
 std::atomic<unsigned> hookCount{0};
+std::atomic<NativeDrawObserver> nativeDrawObserver{nullptr};
+std::atomic<unsigned> providerDraws{0};
 std::atomic<unsigned> foreignDraws{0},outerDraws{0};
 std::mutex installMu;
 struct HookTarget { void* address; std::string owner; };
@@ -679,6 +681,22 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                 frame.trace.add({TraceKind::Draw,unsigned(p),unsigned(fbo),evidence.mode,evidence.variant});
             }else frame.trace.omit();
             captureBeforeDraw(evidence);
+            if(auto observer=nativeDrawObserver.load(std::memory_order_acquire)){
+                GLint p=0,fbo=0;
+                glGetIntegerv(GL_CURRENT_PROGRAM,&p);
+                glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
+                if(p>0){
+                    NativeDrawEvent event;
+                    event.program=unsigned(p);event.framebuffer=unsigned(fbo);
+                    event.mode=evidence.mode;event.indexType=evidence.indexType;
+                    event.count=evidence.count;event.instances=evidence.instances;
+                    event.first=evidence.first;event.baseVertex=evidence.baseVertex;
+                    event.indexOffset=evidence.indexOffset;event.indexed=evidence.indexed;
+                    OwnedGpuScope owned;
+                    observer(event);
+                    providerDraws.fetch_add(1,std::memory_order_relaxed);
+                }
+            }
         }else foreignDraws.fetch_add(1,std::memory_order_relaxed);
     }
     DeferredInputs inputs;
@@ -856,6 +874,9 @@ void installContextHooks(){
 }
 }
 
+void setNativeDrawObserver(NativeDrawObserver observer){
+    nativeDrawObserver.store(observer,std::memory_order_release);
+}
 bool install(){
     static bool attempted=false;
     std::lock_guard installLock(installMu);
@@ -894,6 +915,8 @@ PresentGuard::PresentGuard(){
         std::string current="Native GLES hook entrypoints: "+std::to_string(hookCount.load())+
             "\nOuter hooked draws (all contexts, cumulative): "+std::to_string(outerDraws.load())+
             "\nDraws outside accepted context (cumulative): "+std::to_string(foreignDraws.load())+
+            "\nNative draw provider: "+std::string(nativeDrawObserver.load()?"registered":"not registered")+
+            "; callbacks="+std::to_string(providerDraws.load())+
             "\nPrograms observed: "+std::to_string(frame.seenCount)+
             "\nExplicit phase marker programs: "+std::to_string(frame.markerCount)+
             "\nWorld resources captured: "+std::to_string(frame.captureCount)+

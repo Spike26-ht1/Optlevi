@@ -2420,6 +2420,37 @@ bool beginJavaFrame(int width,int height,std::string& error){
     beginFrameTiming();
     return true;
 }
+bool captureNativeRasterState(WorldBatch& batch,std::string& error){
+    if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
+       eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!captureRequested()){
+        error="Raster capture requires selected render context";return false;
+    }
+    // These states require a separate pass/attachment mapping. Reject them
+    // instead of silently replaying a different draw.
+    if(glIsEnabled(GL_STENCIL_TEST)||glIsEnabled(GL_RASTERIZER_DISCARD)||
+       glIsEnabled(GL_POLYGON_OFFSET_FILL)||glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE)){
+        error="Unsupported native terrain raster state";return false;
+    }
+    GLboolean mask=GL_FALSE,colors[4]{};
+    GLfloat range[2]{};
+    glGetBooleanv(GL_DEPTH_WRITEMASK,&mask);glGetBooleanv(GL_COLOR_WRITEMASK,colors);
+    glGetFloatv(GL_DEPTH_RANGE,range);
+    if(!colors[0]||!colors[1]||!colors[2]||!colors[3]||range[0]!=0||range[1]!=1){
+        error="Unsupported native color mask or depth range";return false;
+    }
+    NativeRasterState r;
+    auto read=[&](GLenum name,unsigned& out){GLint v=0;glGetIntegerv(name,&v);out=unsigned(v);};
+    read(GL_DEPTH_FUNC,r.depthFunc);read(GL_BLEND_SRC_RGB,r.srcRgb);read(GL_BLEND_DST_RGB,r.dstRgb);
+    read(GL_BLEND_SRC_ALPHA,r.srcAlpha);read(GL_BLEND_DST_ALPHA,r.dstAlpha);
+    read(GL_BLEND_EQUATION_RGB,r.equationRgb);read(GL_BLEND_EQUATION_ALPHA,r.equationAlpha);
+    read(GL_CULL_FACE_MODE,r.cullMode);read(GL_FRONT_FACE,r.frontFace);
+    glGetFloatv(GL_BLEND_COLOR,r.blendColor.data());
+    bool blend=glIsEnabled(GL_BLEND),depth=glIsEnabled(GL_DEPTH_TEST),cull=glIsEnabled(GL_CULL_FACE);
+    if(glGetError()!=GL_NO_ERROR){error="Native raster capture failed";return false;}
+    batch.blend=blend;batch.depthTest=depth;batch.depthWrite=mask;batch.cull=cull;batch.raster=r;
+    error.clear();return true;
+}
+
 bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
     OwnedGpuScope owned;
     if(worldSceneRendered){error="Java world scene already executed this frame";return false;}
@@ -2453,7 +2484,10 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
     if(!used[0]){error="No actual main scene color producer";return false;}
     SavedState saved;
     GLint oldDepthFunc=GL_LESS,srcRgb=0,dstRgb=0,srcAlpha=0,dstAlpha=0,eqRgb=0,eqAlpha=0;
-    GLfloat oldRange[2]{};
+    GLfloat oldRange[2]{},oldBlendColor[4]{};
+    GLint oldCull=GL_BACK,oldFront=GL_CCW;
+    glGetIntegerv(GL_CULL_FACE_MODE,&oldCull);glGetIntegerv(GL_FRONT_FACE,&oldFront);
+    glGetFloatv(GL_BLEND_COLOR,oldBlendColor);
     glGetIntegerv(GL_DEPTH_FUNC,&oldDepthFunc);glGetFloatv(GL_DEPTH_RANGE,oldRange);
     glGetIntegerv(GL_BLEND_SRC_RGB,&srcRgb);glGetIntegerv(GL_BLEND_DST_RGB,&dstRgb);
     glGetIntegerv(GL_BLEND_SRC_ALPHA,&srcAlpha);glGetIntegerv(GL_BLEND_DST_ALPHA,&dstAlpha);
@@ -2470,6 +2504,8 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
         glDepthFunc(GLenum(oldDepthFunc));glDepthRangef(oldRange[0],oldRange[1]);
         glBlendFuncSeparate(GLenum(srcRgb),GLenum(dstRgb),GLenum(srcAlpha),GLenum(dstAlpha));
         glBlendEquationSeparate(GLenum(eqRgb),GLenum(eqAlpha));
+        glBlendColor(oldBlendColor[0],oldBlendColor[1],oldBlendColor[2],oldBlendColor[3]);
+        glCullFace(GLenum(oldCull));glFrontFace(GLenum(oldFront));
         saved.restore();
         if(!ok)invalidate();
         worldSceneRendered=ok;return ok;
@@ -2560,8 +2596,18 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
             if(batch.depthTest)glEnable(GL_DEPTH_TEST);else glDisable(GL_DEPTH_TEST);
             if(batch.cull)glEnable(GL_CULL_FACE);else glDisable(GL_CULL_FACE);
             glDepthMask(batch.depthWrite?GL_TRUE:GL_FALSE);
-            glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
-            glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+            if(batch.raster){
+                auto const& r=*batch.raster;
+                glDepthFunc(r.depthFunc);glCullFace(r.cullMode);glFrontFace(r.frontFace);
+                glBlendEquationSeparate(r.equationRgb,r.equationAlpha);
+                glBlendFuncSeparate(r.srcRgb,r.dstRgb,r.srcAlpha,r.dstAlpha);
+                glBlendColor(r.blendColor[0],r.blendColor[1],r.blendColor[2],r.blendColor[3]);
+            }else{
+                glDepthFunc(GL_LEQUAL);glCullFace(GL_BACK);glFrontFace(GL_CCW);
+                glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
+                glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+                glBlendColor(0,0,0,0);
+            }
             draw.framebuffer=work;draw.width=scene.width;draw.height=scene.height;
             if(batch.terrainFaces.empty()){
                 if(!drawGeometry(draw,error))return false;
@@ -2725,6 +2771,35 @@ bool submitNativeWorldBatch(std::uint64_t token,NativeWorldPhase phase,
     else if(p==3)nativeFrame.scene.hand.push_back(batch);
     else nativeFrame.scene.translucent.push_back(batch);
     ++nativeFrame.batches;error.clear();return true;
+}
+bool submitBoundPackedTerrainBatch(std::uint64_t token,NativeWorldPhase phase,
+    unsigned nativeProgram,int indexCount,PackedTerrainSource const& source,
+    std::uint64_t batchKey,std::uint64_t revision,
+    std::vector<TerrainFaceMetadata> const& metadata,
+    std::vector<NativeSamplerMapping> const& mappings,
+    GeometryDraw const& prototype,std::string& error){
+    OwnedGpuScope owned;
+    if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished){
+        error="Expired or aborted native world frame";return false;
+    }
+    auto fail=[&](char const* msg){error=msg;invalidateNativeFrame();return false;};
+    if(unsigned(phase)>=5||unsigned(phase)!=nativeFrame.nextPhase||
+       indexCount<=0||indexCount%6||indexCount>16384*6)
+        return fail("Invalid bound terrain phase or topology");
+    auto cached=std::find_if(terrainMeshes.begin(),terrainMeshes.end(),
+        [&](auto const& m){return m.key==batchKey&&m.revision==revision;});
+    if((cached!=terrainMeshes.end()&&cached->count!=indexCount)||
+       (cached==terrainMeshes.end()&&metadata.size()!=std::size_t(indexCount/6)))
+        return fail("Native draw count does not match mesh metadata/revision");
+    WorldBatch batch;
+    if(unsigned(phase)>=2&&!captureNativeRasterState(batch,error)){
+        invalidateNativeFrame();return false;
+    }
+    if(!preparePackedTerrainDraw(nativeProgram,source,batchKey,revision,metadata,mappings,
+        prototype,batch.geometry,error)){
+        invalidateNativeFrame();return false;
+    }
+    return submitNativeWorldBatch(token,phase,batch,error);
 }
 bool sealNativeWorldPhase(std::uint64_t token,NativeWorldPhase phase,std::string& error){
     if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished){

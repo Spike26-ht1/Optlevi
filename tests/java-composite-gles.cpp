@@ -1007,6 +1007,20 @@ void main(){optRouteTarget0=tint;}
     WorldScene worldScene;worldScene.width=worldScene.height=32;worldScene.fogClear={0.2f,0.3f,0.4f,1};
     WorldBatch worldOpaque;worldOpaque.geometry.program="gbuffers_terrain";worldOpaque.geometry.vao=sceneVao;
     worldOpaque.geometry.count=3;
+    // Capture native raster state rather than inheriting a previous batch.
+    glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);
+    glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glDepthRangef(0,1);glDepthFunc(GL_LEQUAL);glCullFace(GL_FRONT);glFrontFace(GL_CW);
+    glBlendColor(0.125f,0.25f,0.5f,1);
+    require(captureNativeRasterState(worldOpaque,captureError)&&worldOpaque.raster&&
+        worldOpaque.raster->frontFace==GL_CW&&worldOpaque.raster->cullMode==GL_FRONT,
+        "Native raster capture failed");
+    glColorMask(GL_TRUE,GL_FALSE,GL_TRUE,GL_TRUE);
+    auto rejectedRaster=worldOpaque;
+    require(!captureNativeRasterState(rejectedRaster,captureError),"Unsupported color mask accepted");
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glCullFace(GL_BACK);glFrontFace(GL_CCW);glBlendColor(0,0,0,0);
     auto worldHand=worldOpaque;worldHand.geometry.first=3;
     auto worldTranslucent=worldOpaque;worldTranslucent.geometry.first=6;
     worldScene.opaque={worldOpaque};worldScene.hand={worldHand};worldScene.translucent={worldTranslucent};
@@ -1026,6 +1040,11 @@ void main(){optRouteTarget0=tint;}
         "Native world phase submission failed");
     require(finishNativeWorldFrame(frameToken,0,captureError),"Native world transaction presentation failed");
     require(!finishNativeWorldFrame(frameToken,0,captureError),"Duplicate transaction finish accepted");
+    GLint faceAfter=0,cullAfter=0;GLfloat blendAfter[4]{};
+    glGetIntegerv(GL_FRONT_FACE,&faceAfter);glGetIntegerv(GL_CULL_FACE_MODE,&cullAfter);
+    glGetFloatv(GL_BLEND_COLOR,blendAfter);
+    require(faceAfter==GL_CCW&&cullAfter==GL_BACK&&blendAfter[0]==0,
+        "World transaction leaked native raster settings");
     require(!renderJavaWorldScene(worldScene,captureError),"Duplicate world scene accepted");
     require(!ownedGpuWork(),"GPU scope leaked after geometry");
     {OwnedGpuScope outer;require(ownedGpuWork(),"GPU scope missing");
