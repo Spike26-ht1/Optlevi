@@ -66,16 +66,16 @@ def inspect(path):
             log = read_utf8(archive,filename)
             frames = [{"draws":int(d),"samples":int(s),"groups":int(g)}
                 for d,s,g in re.findall(
-                    r"Native GPU geometry census[^\\n]*\\n\\s*outerDraws=(\\d+)\\s+samples=(\\d+)\\s+groups=(\\d+)",log)]
+                    r"Native GPU geometry census[^\n]*\n\s*outerDraws=(\d+)\s+samples=(\d+)\s+groups=(\d+)",log)]
             groups = []
             for pr,fbo,flags,count in re.findall(
-                r"group=\\d+\\s+program=(\\d+)\\s+FBO=(\\d+)\\s+VAO=\\d+\\s+EBO=\\d+\\s+mode=\\d+\\s+flags=(\\d+)\\s+samples=(\\d+)",log):
+                r"group=\d+\s+program=(\d+)\s+FBO=(\d+)\s+VAO=\d+\s+EBO=\d+\s+mode=\d+\s+flags=(\d+)\s+samples=(\d+)",log):
                 group={"program":int(pr),"fbo":int(fbo),"flags":int(flags),"samples":int(count)}
                 if group not in groups: groups.append(group)
             signals = sorted(set(re.findall(
-                r"Native draw provider:\\s*([^\\n]+)",log)))
+                r"Native draw provider:\s*([^\n]+)",log)))
             layouts = sorted(set((int(t),int(st)) for t,st in re.findall(
-                r"a_position[^\\n]*storageType=(\\d+)[^\\n]*stride=(\\d+)",log)))
+                r"a_position[^\n]*storageType=(\d+)[^\n]*stride=(\d+)",log)))
             logs[name]={"census_frames":frames,"sampled_groups":groups[:30],
                         "provider_states":signals,"position_type_and_stride":layouts}
         nested = sorted(PurePosixPath(n).name for n in files
