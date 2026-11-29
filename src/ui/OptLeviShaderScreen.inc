@@ -1,5 +1,5 @@
-// OptLevi Java shader pipeline: embedded first-party WorldFX and optional
-// experimental Java world materials. The current fallback is a screen pass.
+// OptLevi GLES3 shader pipeline: a single bundled NativeFX color shader.
+// NativeFX is fullscreen; independent Java pack import remains available.
 #include "OptLeviShaderCatalog.inc"
 #include "OptLeviShaderGlesTest.inc"
 
@@ -20,7 +20,20 @@ static std::filesystem::path ofShaderpacksPath() {
     return paths::selfDir()/"shaderpacks";
 }
 
+static void ofPruneRetiredShaderpacks(){
+    // Only remove exact first-party laboratory ZIP names from older builds.
+    // User-imported ZIPs are left unchanged.
+    auto dir=ofShaderpacksPath();
+    for(auto const* name:{"OptLevi-Lab-Lite-0.1.zip","OptLevi-Lab-World-0.1.zip",
+                          "OptLevi-Lab-WorldFX-0.2.zip","OptLevi-Lab-Terrain-0.1.zip"}){
+        std::error_code ec;
+        auto old=dir/name;
+        if(std::filesystem::is_regular_file(old,ec)&&!std::filesystem::is_symlink(old,ec))
+            std::filesystem::remove(old,ec);
+    }
+}
 static void ofScanShaderpacks() {
+    ofPruneRetiredShaderpacks();
     gOptShaderFiles.clear();
     gOptShadersError.clear();
     std::error_code ec;
@@ -113,9 +126,9 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
 
     // One-click first-party pack: the actual Java parser and world renderer
     // are used, not the independent synthetic GLES thumbnail preview.
-    if(ofButton("##lab_world_fx","Play with Lab World FX (Balanced)",
+    if(ofButton("##nativefx","Activate NativeFX (Balanced)",
                 {left,barY+line+4*u},{w,30*u},u)){
-        std::string file="OptLevi-Lab-WorldFX-0.2.zip";
+        std::string file="OptLevi-NativeFX-1.0.zip";
         auto target=ofShaderpacksPath()/file;
         OptPackInfo pack;pack.path=target;pack.folder=false;
         std::vector<modmenu::android::shaderworld::Pass> passes;
@@ -126,10 +139,10 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
             gOptShadersSelection=file;gOptSavedSelection=file;
             gOptProfile="BALANCED";gOptSavedProfile="BALANCED";
             gOptProfilePack.clear();gOptPreviewEnabled=gOptSavedEnabled=true;
-            gOptImportStatus="Java World FX requested; enter a world to verify live rendering";
+            gOptImportStatus="NativeFX requested: color and bloom on actual rendered frame (HUD included)";
         }else{
             gOptImportStatus=error.empty()?
-                "Embedded Lab World FX missing from mod shaderpacks folder":error;
+                "Bundled NativeFX missing from mod shaderpacks folder":error;
             modmenu::android::shaderdiagnostics::record("Shader request rejected",gOptImportStatus);
         }
     }
