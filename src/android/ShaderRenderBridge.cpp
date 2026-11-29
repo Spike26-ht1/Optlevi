@@ -731,10 +731,13 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                 sample.count=evidence.count;
                 sample.instances=evidence.instances;
                 sample.indexOffset=evidence.indexOffset;
+                glGetIntegerv(GL_VIEWPORT,sample.viewport.data());
+                bool scissorEnabled=glIsEnabled(GL_SCISSOR_TEST);
+                if(scissorEnabled)glGetIntegerv(GL_SCISSOR_BOX,sample.scissor.data());
                 sample.flags=(glIsEnabled(GL_DEPTH_TEST)?1u:0u)|
                     (depthWrite?2u:0u)|(glIsEnabled(GL_BLEND)?4u:0u)|
                     (glIsEnabled(GL_CULL_FACE)?8u:0u)|
-                    (glIsEnabled(GL_SCISSOR_TEST)?16u:0u)|
+                    (scissorEnabled?16u:0u)|
                     (glIsEnabled(GL_STENCIL_TEST)?32u:0u)|
                     (std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),
                         sample.program)!=frame.terrainPrograms.end()?64u:0u)|

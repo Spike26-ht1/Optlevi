@@ -118,6 +118,16 @@ int main(){
     assert(census.find("program=11")!=std::string::npos);
     assert(census.find("program=22")!=std::string::npos);
     assert(census.find("schedule=first24+every256")!=std::string::npos);
+    GpuDrawSample clipped{};
+    clipped.program=150;clipped.framebuffer=0;clipped.flags=219;
+    clipped.viewport={0,0,1155,504};clipped.scissor={0,0,1155,504};
+    assert(survey.shouldSample());survey.observe(clipped);
+    clipped.scissor={0,0,580,504};
+    assert(survey.shouldSample());survey.observe(clipped);
+    auto clippedReport=survey.report();
+    assert(clippedReport.find("program=150")!=std::string::npos);
+    assert(clippedReport.find("scissorChanges=1")!=std::string::npos);
+    assert(clippedReport.find("scissorLast=0,0,580,504")!=std::string::npos);
     survey.reset();
     assert(survey.drawCount()==0&&survey.sampleCount()==0);
 

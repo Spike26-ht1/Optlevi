@@ -14,6 +14,9 @@ struct GpuDrawSample {
     std::uint32_t flags=0;
     std::int32_t count=0,instances=1;
     std::uint64_t indexOffset=0;
+    // Full viewport and scissor extents must be observed separately:
+    // the bit indicating GL_SCISSOR_TEST doesn't identify its rectangle.
+    std::array<std::int32_t,4> viewport{},scissor{};
 };
 class GeometrySurvey {
     static constexpr unsigned maxGroups_=24,maxSamples_=96;
@@ -24,6 +27,8 @@ class GeometrySurvey {
         int minCount=0,maxCount=0,maxInstances=0;
         std::uint32_t lastElementBuffer=0;
         std::uint64_t lastIndexOffset=0;
+        std::array<std::int32_t,4> lastViewport{},lastScissor{};
+        unsigned viewportChanges=0,scissorChanges=0;
     };
     std::array<Group,maxGroups_> groups_{};
     std::uint64_t draws_=0;
@@ -49,6 +54,10 @@ public:
                 g.maxInstances=std::max(g.maxInstances,sample.instances);
                 g.lastElementBuffer=sample.elementBuffer;
                 g.lastIndexOffset=sample.indexOffset;
+                if(g.lastViewport!=sample.viewport)++g.viewportChanges;
+                if(g.lastScissor!=sample.scissor)++g.scissorChanges;
+                g.lastViewport=sample.viewport;
+                g.lastScissor=sample.scissor;
                 return;
             }
         }
@@ -60,11 +69,17 @@ public:
         g.maxInstances=sample.instances;
         g.lastElementBuffer=sample.elementBuffer;
         g.lastIndexOffset=sample.indexOffset;
+        g.lastViewport=sample.viewport;
+        g.lastScissor=sample.scissor;
     }
     std::uint64_t drawCount() const{return draws_;}
     unsigned sampleCount() const{return sampled_;}
     void reset(){draws_=0;sampled_=groupsUsed_=omitted_=0;groups_={};}
     std::string report() const {
+        auto rect=[](std::array<std::int32_t,4> const& value){
+            return std::to_string(value[0])+","+std::to_string(value[1])+","+
+                std::to_string(value[2])+","+std::to_string(value[3]);
+        };
         std::string out="Native GPU geometry census (sampled, unclassified; no block or phase guarantee):";
         out+="\n  outerDraws="+std::to_string(draws_)+
              " samples="+std::to_string(sampled_)+
@@ -92,7 +107,13 @@ public:
                  " countRange="+std::to_string(g.minCount)+"-"+std::to_string(g.maxCount)+
                  " maxInstances="+std::to_string(g.maxInstances)+
                  " indexOffset="+std::to_string(x.indexOffset)+"-"+std::to_string(g.lastIndexOffset)+
-                 " EBOlast="+std::to_string(g.lastElementBuffer);
+                 " EBOlast="+std::to_string(g.lastElementBuffer)+
+                 " viewport="+rect(x.viewport)+
+                 " viewportLast="+rect(g.lastViewport)+
+                 " viewportChanges="+std::to_string(g.viewportChanges)+
+                 " scissor="+rect(x.scissor)+
+                 " scissorLast="+rect(g.lastScissor)+
+                 " scissorChanges="+std::to_string(g.scissorChanges);
         }
         return out;
     }
