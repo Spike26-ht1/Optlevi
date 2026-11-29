@@ -38,7 +38,7 @@ def read_utf8(archive, path):
 
 def compiled_material_metadata(blob, label):
     """Only validate the known RenderDragon wrapper; never run binary shaders."""
-    magic=b"\\x1a\\xda\\x11\\x0a"
+    magic=b"\x1a\xda\x11\x0a"
     if len(blob)<68 or blob[:4]!=magic:
         return {"file":label,"valid_wrapper":False}
     sig_len=struct.unpack_from("<I",blob,8)[0]
@@ -66,10 +66,10 @@ def native_source_inventory(blob, label):
         for name in sorted(names):
             if "/src/" in name and name.endswith((".cpp",".hpp",".h")):
                 code.append(read_utf8(sub,name))
-        source="\\n".join(code)
+        source="\n".join(code)
         return {"archive":label,"files":len(names),
             "source_units":len(code),
-            "has_license":any(re.search(r"/(?:LICENSE|COPYING)(?:\\.[^/]*)?$",n,re.I) for n in names),
+            "has_license":any(re.search(r"/(?:LICENSE|COPYING)(?:\.[^/]*)?$",n,re.I) for n in names),
             "has_build_id_verifier":bool(re.search(r"(BuildId|NT_GNU_BUILD_ID|noteMatches)",source)),
             "has_render_level_hook":"RenderLevel" in source,
             "has_render_stage_hook":"RenderStage" in source or "renderSignature" in source,

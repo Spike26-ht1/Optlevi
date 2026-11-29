@@ -18,9 +18,9 @@ with tempfile.TemporaryDirectory() as d:
                    '{"variants":[{"flags":{"Instancing":"Off"},"shaders":[]}]}')
         z.writestr("test/Materials/Newb/materials/RenderChunk/vertex.sc",
                    "#include <newb/main.sh>\nmat4 m=u_model[0];nlWave(a);nlWater(b);\n")
-        wrapper=(b"\\x1a\\xda\\x11\\x0a"+b"\\x00"*4+
+        wrapper=(b"\x1a\xda\x11\x0a"+b"\x00"*4+
                  struct.pack("<I",39)+b"RenderDragon.CompiledMaterialDefinition"+
-                 struct.pack("<I",26)+b"\\x00"*4+b"ENON"+struct.pack("<I",5)+
+                 struct.pack("<I",26)+b"\x00"*4+b"ENON"+struct.pack("<I",5)+
                  b"Actor"+b"ESSL_310")
         z.writestr("test/Materials/materialbinfiles/Actor.material.bin",wrapper)
         with io.BytesIO() as nested:
