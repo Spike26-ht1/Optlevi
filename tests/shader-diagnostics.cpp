@@ -118,6 +118,7 @@ int main(){
     assert(survey.drawCount()==10000&&survey.sampleCount()<=96);
     assert(census.find("program=11")!=std::string::npos);
     assert(census.find("program=22")!=std::string::npos);
+    assert(census.find("renderLevelScope=outside")!=std::string::npos);
     assert(census.find("schedule=first24+every256")!=std::string::npos);
     survey.reset(); // Controlled scissor test begins with sampled draws 1 and 2.
     GpuDrawSample clipped{};

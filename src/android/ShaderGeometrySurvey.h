@@ -10,7 +10,8 @@ namespace modmenu::android::shaderbridge {
 struct GpuDrawSample {
     std::uint32_t program=0,framebuffer=0,vao=0,elementBuffer=0,mode=0;
     // depthTest, depthWrite, blend, cull, scissor, stencil, terrainSignature,
-    // indexed. Flags reflect observed GLES state, not semantic phases.
+    // indexed, exact-build RenderLevel scope (bit 8). Scope means observed
+    // inside the native callback, NOT opaque/deferred phase ownership.
     std::uint32_t flags=0;
     std::int32_t count=0,instances=1;
     std::uint64_t indexOffset=0;
@@ -102,6 +103,7 @@ public:
                  " EBO="+std::to_string(x.elementBuffer)+
                  " mode="+std::to_string(x.mode)+
                  " flags="+std::to_string(x.flags)+
+                 " renderLevelScope="+std::string((x.flags&256u)?"inside":"outside")+
                  " samples="+std::to_string(g.samples)+
                  " drawRange="+std::to_string(g.firstDraw)+"-"+std::to_string(g.lastDraw)+
                  " countRange="+std::to_string(g.minCount)+"-"+std::to_string(g.maxCount)+

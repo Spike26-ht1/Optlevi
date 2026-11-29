@@ -121,3 +121,13 @@ actual world scope with GLES activity and distinguish it from menu/swap
 compositing. A successful entry count is **not a verified opaque phase**
 and does not prove BSL compatibility. The experimental hook is uninstalled
 on the module shutdown path. Test only on 1.26.66.1 with a backed-up world.
+
+### Exact-build RenderLevel marker in GLES census
+
+The sampled draw state bit 8 (`flags & 256`) is **only** set while an
+actual callback is executing inside the exact-build RenderLevel detour.
+The report also prints `renderLevelScope=inside/outside` for each sampled
+draw group. This provides hard evidence linking observed RenderChunk program
+and buffer use to the real RenderLevel call, but no automatic mapping to
+Iris opaque, translucent, shadow, or HUD phases. It does not alter any
+vanilla state or imply the BSL pack is working.

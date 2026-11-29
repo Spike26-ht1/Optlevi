@@ -775,7 +775,8 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                     (glIsEnabled(GL_STENCIL_TEST)?32u:0u)|
                     (std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),
                         sample.program)!=frame.terrainPrograms.end()?64u:0u)|
-                    (evidence.indexed?128u:0u);
+                    (evidence.indexed?128u:0u)|
+                    (renderLevelDepth>0?256u:0u);
                 frame.geometrySurvey.observe(sample);
             }
             if(auto observer=nativeDrawObserver.load(std::memory_order_acquire)){
