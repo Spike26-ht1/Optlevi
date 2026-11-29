@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <string>
 namespace modmenu::android::shaderbridge {
 struct GpuDrawSample {
@@ -33,11 +34,43 @@ class GeometrySurvey {
     };
     std::array<Group,maxGroups_> groups_{};
     std::uint64_t draws_=0;
+    // Submitted primitives are NOT unique/visible triangles or world blocks.
+    struct Totals {
+        std::uint64_t calls=0,indexed=0,triangleCalls=0,triangles=0,
+            verticesOrIndices=0,unsupportedTopology=0;
+    };
+    std::array<Totals,2> totals_{}; // [0] outside, [1] inside RenderLevel
     unsigned sampled_=0,groupsUsed_=0,omitted_=0;
+    static void add(std::uint64_t& value,std::uint64_t next){
+        constexpr auto max=std::numeric_limits<std::uint64_t>::max();
+        value=next>max-value?max:value+next;
+    }
+    static std::uint64_t multiply(std::uint64_t a,std::uint64_t b){
+        constexpr auto max=std::numeric_limits<std::uint64_t>::max();
+        return b&&a>max/b?max:a*b;
+    }
 public:
     // Called on every accepted native draw, without GL calls or allocations.
-    bool shouldSample(){
+    bool shouldSample(std::uint32_t mode=0,std::int32_t count=0,
+                      std::int32_t instances=1,bool indexed=false,bool inRenderLevel=false){
+        // Count each accepted outer GLES draw without GL calls or allocations.
         if(draws_<UINT64_MAX)++draws_;
+        auto& v=totals_[inRenderLevel?1:0];
+        add(v.calls,1);
+        if(indexed)add(v.indexed,1);
+        if(count>0&&instances>0){
+            auto submitted=multiply(std::uint64_t(count),std::uint64_t(instances));
+            add(v.verticesOrIndices,submitted);
+            std::uint64_t tris=0;
+            if(mode==4u)tris=std::uint64_t(count)/3u; // GL_TRIANGLES
+            else if(mode==5u||mode==6u) // GL_TRIANGLE_STRIP/FAN
+                tris=count>=3?std::uint64_t(count)-2u:0;
+            else add(v.unsupportedTopology,1);
+            if(mode>=4u&&mode<=6u){
+                add(v.triangleCalls,1);
+                add(v.triangles,multiply(tris,std::uint64_t(instances)));
+            }
+        }
         if(sampled_>=maxSamples_)return false;
         return draws_<=24||(draws_%256==0);
     }
@@ -75,7 +108,7 @@ public:
     }
     std::uint64_t drawCount() const{return draws_;}
     unsigned sampleCount() const{return sampled_;}
-    void reset(){draws_=0;sampled_=groupsUsed_=omitted_=0;groups_={};}
+    void reset(){draws_=0;sampled_=groupsUsed_=omitted_=0;groups_={};totals_={};}
     std::string report() const {
         auto rect=[](std::array<std::int32_t,4> const& value){
             return std::to_string(value[0])+","+std::to_string(value[1])+","+
@@ -87,6 +120,18 @@ public:
              " groups="+std::to_string(groupsUsed_)+
              " droppedGroups="+std::to_string(omitted_)+
              " schedule=first24+every256 cap96";
+        for(unsigned scope=0;scope<2;++scope){
+            auto const& v=totals_[scope];
+            out+="\n  submitted_"+std::string(scope?"inside_RenderLevel":"outside_RenderLevel")+
+                 " draws="+std::to_string(v.calls)+
+                 " indexedDraws="+std::to_string(v.indexed)+
+                 " triangleModeDraws="+std::to_string(v.triangleCalls)+
+                 " triangleInstances="+std::to_string(v.triangles)+
+                 " submittedVerticesOrIndices="+std::to_string(v.verticesOrIndices)+
+                 " otherTopologyDraws="+std::to_string(v.unsupportedTopology);
+        }
+        out+="\n  NOTE: submitted triangles are not unique or visible geometry;"
+              " no block IDs or hidden-world vertices inferred";
         std::array<unsigned,maxGroups_> order{};
         for(unsigned i=0;i<groupsUsed_;++i)order[i]=i;
         std::sort(order.begin(),order.begin()+groupsUsed_,[&](unsigned a,unsigned b){

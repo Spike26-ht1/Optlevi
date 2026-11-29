@@ -133,6 +133,18 @@ int main(){
     assert(clippedReport.find("scissorLast=0,0,580,504")!=std::string::npos);
     survey.reset();
     assert(survey.drawCount()==0&&survey.sampleCount()==0);
+    GeometrySurvey counts;
+    for(int i=0;i<200;++i)
+        counts.shouldSample(4,6,2,true,i<125);
+    counts.shouldSample(5,5,1,false,true); // strip = 3 triangle instances
+    counts.shouldSample(1,2,1,false,false); // lines; not triangles
+    auto primitiveReport=counts.report();
+    assert(primitiveReport.find("submitted_inside_RenderLevel draws=126 indexedDraws=125 triangleModeDraws=126 triangleInstances=503")!=std::string::npos);
+    assert(primitiveReport.find("submitted_outside_RenderLevel draws=76 indexedDraws=75 triangleModeDraws=75 triangleInstances=300")!=std::string::npos);
+    assert(primitiveReport.find("otherTopologyDraws=1")!=std::string::npos);
+    assert(counts.sampleCount()<=96);
+    counts.reset();
+    assert(counts.report().find("submitted_inside_RenderLevel draws=0")!=std::string::npos);
 
     using namespace bedrockbuild;
     std::array<std::uint8_t,36> elfNote{};
@@ -149,6 +161,13 @@ int main(){
     assert(!inExecutableSegment(0x110,0x100,16));
     assert(!inExecutableSegment(0x107,0x100,16));
     assert(Evidence{Status::DifferentBuild}.report().find("DISABLED")!=std::string::npos);
+    Evidence executable{};
+    executable.loadSegments=4;executable.noteSegments=1;
+    executable.executableFileBytes=3000;executable.writableFileBytes=100;
+    executable.readOnlyFileBytes=300;executable.imageMemoryBytes=5000;
+    executable.status=Status::ExactBuild;
+    assert(executable.report().find("executableFileBytes=3000")!=std::string::npos);
+    assert(executable.report().find("NOT world geometry")!=std::string::npos);
     assert(Evidence{}.verifiedRenderLevelAddress==0);
     assert(Evidence{Status::ExactBuild}.verifiedRenderLevelAddress==0);
     // The observer must not mistake executable range membership for a

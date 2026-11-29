@@ -748,7 +748,9 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             // Read GL state only on an explicitly bounded subset of draws.
             // This census provides evidence for provider development, NEVER
             // block identities or a guessed opaque/HUD boundary.
-            if(frame.geometrySurvey.shouldSample()){
+            if(frame.geometrySurvey.shouldSample(
+                evidence.mode,evidence.count,evidence.instances,
+                evidence.indexed,renderLevelDepth>0)){
                 GLint p=0,fbo=0,vao=0,ebo=0;
                 GLboolean depthWrite=GL_FALSE;
                 glGetIntegerv(GL_CURRENT_PROGRAM,&p);

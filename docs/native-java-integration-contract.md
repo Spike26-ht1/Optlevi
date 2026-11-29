@@ -131,3 +131,20 @@ draw group. This provides hard evidence linking observed RenderChunk program
 and buffer use to the real RenderLevel call, but no automatic mapping to
 Iris opaque, translucent, shadow, or HUD phases. It does not alter any
 vanilla state or imply the BSL pack is working.
+
+## Combined ELF and GPU world geometry measurements
+
+The log now distinguishes two kinds of evidence.
+
+* ELF structure for the exact libminecraftpe.so build: PT_LOAD/PT_NOTE counts,
+  executable/writable/read-only file bytes and virtual image size. Those are
+  code/data measurements, not world vertex counts. No memory dumps or addresses.
+* Runtime outer accepted GLES draw submissions counted on every draw, separately
+  inside and outside the exact-build RenderLevel observer. It counts indexed
+  calls, primitive submissions (GL_TRIANGLES, STRIP and FAN), and submitted
+  vertex/index instances. This is not a count of unique or visible triangles.
+  The 96-sample limit continues to apply to costly GL state queries, while the
+  cheap draw counters update for every accepted hook call in that frame.
+
+Neither source by itself supplies block IDs, verified mesher material layers,
+shadow phases, or world-save geometry. No geometry is exported or replayed.

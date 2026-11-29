@@ -67,6 +67,10 @@ struct Evidence {
     bool renderStage=false,renderLevel=false,renderMesh=false,materialName=false;
     // Internal only. Never expose ASLR addresses through logs.
     std::uintptr_t verifiedRenderLevelAddress=0;
+    // ELF file segment sizes, not live terrain buffers or world geometry.
+    std::uint64_t executableFileBytes=0,writableFileBytes=0,readOnlyFileBytes=0;
+    std::uint64_t imageMemoryBytes=0;
+    std::uint32_t loadSegments=0,noteSegments=0;
     std::string report() const {
         if(status==Status::NotLoaded)return "Private renderer build: libminecraftpe.so not loaded";
         if(status==Status::DifferentBuild)return
@@ -76,7 +80,13 @@ struct Evidence {
                " RenderLevelRVAinExec="+std::to_string(renderLevel)+
                " RenderMeshRVAinExec="+std::to_string(renderMesh)+
                " MaterialNameRVAinExec="+std::to_string(materialName)+
-               "; passive metadata only, no game-function hook installed";
+               "; ELF loadSegments="+std::to_string(loadSegments)+
+               " PT_NOTE="+std::to_string(noteSegments)+
+               " executableFileBytes="+std::to_string(executableFileBytes)+
+               " writableFileBytes="+std::to_string(writableFileBytes)+
+               " readOnlyFileBytes="+std::to_string(readOnlyFileBytes)+
+               " imageMemoryBytes="+std::to_string(imageMemoryBytes)+
+               "; these ELF sizes describe code/data, NOT world geometry";
     }
 };
 #if defined(__ANDROID__)
@@ -89,6 +99,16 @@ inline Evidence inspect(){
         if(name.substr(slash==std::string_view::npos?0:slash+1)!="libminecraftpe.so")return 0;
         auto& evidence=*static_cast<Evidence*>(context);
         evidence.status=Status::DifferentBuild;
+        for(std::size_t i=0;i<info->dlpi_phnum;++i){
+            auto const& p=info->dlpi_phdr[i];
+            if(p.p_type==PT_NOTE)++evidence.noteSegments;
+            if(p.p_type!=PT_LOAD)continue;
+            ++evidence.loadSegments;
+            if(p.p_flags&PF_X)evidence.executableFileBytes+=p.p_filesz;
+            else if(p.p_flags&PF_W)evidence.writableFileBytes+=p.p_filesz;
+            else evidence.readOnlyFileBytes+=p.p_filesz;
+            evidence.imageMemoryBytes+=p.p_memsz;
+        }
         bool exact=false;
         for(std::size_t i=0;i<info->dlpi_phnum;++i){
             auto const& p=info->dlpi_phdr[i];
