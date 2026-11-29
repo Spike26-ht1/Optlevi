@@ -1,3 +1,4 @@
+#include "/lib/settings.glsl"
 // Geometry-only motion: translated by the Java geometry ABI, never fullscreen.
 // IDs originate exclusively from verified block.properties metadata.
 vec4 nwMotion(vec4 position, float blockId, float seconds){
