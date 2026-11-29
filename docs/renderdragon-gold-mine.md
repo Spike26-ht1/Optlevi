@@ -77,3 +77,24 @@ ESSL_310 shader uses light component 1 (Y); this default is documented,
 but a provider for another layout must still verify its own channel.
 CI tests cover 0xFFFF, 0x8000 and 0x1234 boundary/nibble cases.
 
+
+### Expanded compiled-material and Levi source inventory
+
+The audit now reads the binary wrapper of all 13 user-supplied .material.bin
+files without executing bundled Python wheels or redistributing shaders. It
+validates the RenderDragon.CompiledMaterialDefinition wrapper, records the
+embedded material name, schema version and ESSL_310 / SPIRV / DXIL marker
+counts. Marker occurrence counts are **not** variant counts and cannot prove
+that a shader is bound in the running game. The uploaded ZIP has no compiled
+RenderChunk.material.bin, but it does contain the unpacked RenderChunk source
+and all 13 other compiled materials.
+
+The audit also opens both nested source ZIPs read-only and reports hooks and
+licensing indicators. The GodRays 1.0.4 documentation claims signature/RVA
+verification against Minecraft 1.26.66.1 ELF build-id
+`e96ddd68541814923c35460f8b99f27a66c51232`; Immersive Storms likewise
+checks that exact ELF build-id before using private RVAs. These are claims
+**supported by supplied source**, not direct verification of the user's
+currently running game or safe permission to copy undocumented offsets into
+OptLevi. The GodRays ZIP has no LICENSE; the Immersive Storms ZIP includes an
+LGPL license. No third-party code has been copied into OptLevi.

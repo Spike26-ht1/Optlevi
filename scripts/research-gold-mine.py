@@ -8,6 +8,7 @@ import argparse
 import io
 import json
 import re
+import struct
 import zipfile
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -34,6 +35,49 @@ def read_utf8(archive, path):
     if info.file_size>4*1024*1024:
         raise ValueError("Input text file too large")
     return archive.read(path).decode("utf-8","replace")
+
+def compiled_material_metadata(blob, label):
+    """Only validate the known RenderDragon wrapper; never run binary shaders."""
+    magic=b"\\x1a\\xda\\x11\\x0a"
+    if len(blob)<68 or blob[:4]!=magic:
+        return {"file":label,"valid_wrapper":False}
+    sig_len=struct.unpack_from("<I",blob,8)[0]
+    if sig_len!=39 or blob[12:51]!=b"RenderDragon.CompiledMaterialDefinition":
+        return {"file":label,"valid_wrapper":False}
+    fmt=struct.unpack_from("<I",blob,51)[0]
+    token_len=struct.unpack_from("<I",blob,63)[0]
+    if token_len>96 or 67+token_len>len(blob):
+        return {"file":label,"valid_wrapper":False}
+    name=blob[67:67+token_len].decode("ascii","replace")
+    return {"file":label,"valid_wrapper":True,
+        "material_name":name,"material_format":fmt,"size_bytes":len(blob),
+        "platform_markers":{
+            kind:blob.count(kind.encode("ascii"))
+            for kind in ("ESSL_310","SPIRV","DXIL") if kind.encode("ascii") in blob
+        },
+        "has_renderchunk_name":b"RenderChunk" in blob}
+
+
+def native_source_inventory(blob, label):
+    """Read nested Levi source ZIPs without extracting or executing code."""
+    with zipfile.ZipFile(io.BytesIO(blob)) as sub:
+        names=verified_names(sub)
+        code=[]
+        for name in sorted(names):
+            if "/src/" in name and name.endswith((".cpp",".hpp",".h")):
+                code.append(read_utf8(sub,name))
+        source="\\n".join(code)
+        return {"archive":label,"files":len(names),
+            "source_units":len(code),
+            "has_license":any(re.search(r"/(?:LICENSE|COPYING)(?:\\.[^/]*)?$",n,re.I) for n in names),
+            "has_build_id_verifier":bool(re.search(r"(BuildId|NT_GNU_BUILD_ID|noteMatches)",source)),
+            "has_render_level_hook":"RenderLevel" in source,
+            "has_render_stage_hook":"RenderStage" in source or "renderSignature" in source,
+            "has_render_mesh_call":"RenderMesh" in source,
+            "has_egl_hook":"eglSwapBuffers" in source,
+            "uses_levis_hook":"pl::memory::hook" in source or "hooks.at(" in source,
+            "has_gles_framebuffer_logic":"glBindFramebuffer" in source or "glBlitFramebuffer" in source}
+
 
 def inspect(path):
     with zipfile.ZipFile(path) as archive:
@@ -82,17 +126,24 @@ def inspect(path):
                         if n.startswith(root+"/Src_projects/") and n.endswith(".zip"))
         binaries = sorted(PurePosixPath(n).name for n in files
                           if n.startswith(root+"/Materials/materialbinfiles/") and n.endswith(".material.bin"))
+        material_meta=[compiled_material_metadata(archive.read(root+"/Materials/materialbinfiles/"+file),file)
+            for file in binaries]
+        source_meta=[native_source_inventory(
+            archive.read(root+"/Src_projects/"+file),file) for file in nested]
         return {"source":Path(path).name,"format_version":material.get("version"),
                 "renderchunk_passes":passes,
                 "renderchunk_binary_included":any(n.endswith("/RenderChunk.material.bin") for n in files),
-                "other_material_bins":binaries,"newb_missing_includes":missing,
+                "other_material_bins":binaries,
+                "compiled_material_metadata":material_meta,
+                "native_source_inventory":source_meta,
+                "newb_missing_includes":missing,
                 "newb_camera_builtin":builtins.get("CameraPosition"),
                 "newb_uses_native_model":"u_model[0]" in src,
                 "newb_has_plant_wave":"nlWave(" in src,
                 "newb_has_water_effect":"nlWater(" in src,
                 "newb_has_canonical_block_id":"mc_Entity" in src,
                 "nested_source_archives":nested,"logs":logs,
-                "warning":"GLES program IDs, draw states and material names do not establish verified Minecraft phases or block identities."}
+                "warning":"GLES program IDs, draw states and material names do not establish verified Minecraft phases or block identities. Nested source hook RVAs must be gated on exact executable build ID."}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
