@@ -264,6 +264,17 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error);
 // allowed only when the adapter has verified it is the pre-HUD backbuffer).
 // A successful call prevents beforeSwap from drawing over the native HUD.
 bool presentJavaWorldScene(unsigned framebuffer,int width,int height,std::string& error);
+// Phase-aware provider transaction. The caller explicitly seals every phase
+// (including empty phases) and guarantees borrowed GL object lifetime until
+// finish. Tokens expire at swap/context change. No inferred phase boundaries.
+enum class NativeWorldPhase : unsigned { ShadowOpaque,ShadowTranslucent,Opaque,Hand,Translucent };
+bool beginNativeWorldFrame(int width,int height,std::array<float,4> const& fog,
+    std::uint64_t& token,std::string& error);
+bool submitNativeWorldBatch(std::uint64_t token,NativeWorldPhase phase,
+    WorldBatch const& batch,std::string& error);
+bool sealNativeWorldPhase(std::uint64_t token,NativeWorldPhase phase,std::string& error);
+bool finishNativeWorldFrame(std::uint64_t token,unsigned verifiedPreHudFramebuffer,std::string& error);
+bool abortNativeWorldFrame(std::uint64_t token);
 void beforeSwap(int width,int height);
 void stop();
 } // namespace modmenu::android::shaderworld

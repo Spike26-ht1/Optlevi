@@ -1010,14 +1010,28 @@ void main(){optRouteTarget0=tint;}
     auto worldHand=worldOpaque;worldHand.geometry.first=3;
     auto worldTranslucent=worldOpaque;worldTranslucent.geometry.first=6;
     worldScene.opaque={worldOpaque};worldScene.hand={worldHand};worldScene.translucent={worldTranslucent};
-    require(renderJavaWorldScene(worldScene,captureError),"World phase coordinator failed");
+    // Exercise provider transaction through all five explicit phases.
+    std::uint64_t frameToken=0;
+    require(beginNativeWorldFrame(32,32,worldScene.fogClear,frameToken,captureError),
+        "Native frame begin failed");
+    require(sealNativeWorldPhase(frameToken,NativeWorldPhase::ShadowOpaque,captureError)&&
+        sealNativeWorldPhase(frameToken,NativeWorldPhase::ShadowTranslucent,captureError),
+        "Empty shadow phases rejected");
+    require(submitNativeWorldBatch(frameToken,NativeWorldPhase::Opaque,worldOpaque,captureError)&&
+        sealNativeWorldPhase(frameToken,NativeWorldPhase::Opaque,captureError)&&
+        submitNativeWorldBatch(frameToken,NativeWorldPhase::Hand,worldHand,captureError)&&
+        sealNativeWorldPhase(frameToken,NativeWorldPhase::Hand,captureError)&&
+        submitNativeWorldBatch(frameToken,NativeWorldPhase::Translucent,worldTranslucent,captureError)&&
+        sealNativeWorldPhase(frameToken,NativeWorldPhase::Translucent,captureError),
+        "Native world phase submission failed");
+    require(finishNativeWorldFrame(frameToken,0,captureError),"Native world transaction presentation failed");
+    require(!finishNativeWorldFrame(frameToken,0,captureError),"Duplicate transaction finish accepted");
     require(!renderJavaWorldScene(worldScene,captureError),"Duplicate world scene accepted");
     require(!ownedGpuWork(),"GPU scope leaked after geometry");
     {OwnedGpuScope outer;require(ownedGpuWork(),"GPU scope missing");
      {OwnedGpuScope inner;require(ownedGpuWork(),"Nested GPU scope missing");}
      require(ownedGpuWork(),"Nested GPU scope ended outer scope");}
     require(!ownedGpuWork(),"GPU scope leaked after nesting");
-    require(presentJavaWorldScene(0,32,32,captureError),"Pre-HUD mapped world presentation failed");
     actual=pixel();
     require(status().active&&std::abs(int(actual[0])-204)<=2&&std::abs(int(actual[1])-64)<=2&&
         std::abs(int(actual[2])-128)<=2&&std::abs(int(actual[3])-191)<=2,"World geometry phase order incorrect");
@@ -1027,6 +1041,17 @@ void main(){optRouteTarget0=tint;}
     clearScene();beforeSwap(32,32);actual=pixel();
     require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
         std::abs(int(actual[2])-153)<=2,"Swap overwrote native HUD after pre-HUD presentation");
+    std::uint64_t incomplete=0;
+    require(beginNativeWorldFrame(32,32,worldScene.fogClear,incomplete,captureError)&&
+        incomplete!=frameToken,"Native frame token not renewed");
+    require(!sealNativeWorldPhase(frameToken,NativeWorldPhase::ShadowOpaque,captureError),
+        "Previous frame token accepted");
+    require(!submitNativeWorldBatch(incomplete,NativeWorldPhase::Opaque,worldOpaque,captureError),
+        "Out-of-order native batch accepted");
+    require(!finishNativeWorldFrame(incomplete,0,captureError),"Incomplete world frame presented");
+    clearScene();beforeSwap(32,32);actual=pixel();
+    require(!status().active&&std::abs(int(actual[0])-51)<=2&&
+        std::abs(int(actual[1])-102)<=2,"Incomplete transaction changed vanilla");
     clearScene();beforeSwap(32,32);require(!status().active,"Stale world frame reused");
     glBindVertexArray(0);glBindBuffer(GL_ARRAY_BUFFER,0);
     glDeleteVertexArrays(1,&sceneVao);glDeleteBuffers(1,&sceneVbo);

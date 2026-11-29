@@ -46,3 +46,7 @@ The translated geometry vertex ABI now adds the verified per-draw `GeometryDraw:
 ## Combined native batch submission
 
 `preparePackedTerrainDraw` combines current-program material capture, revision-safe mesh lookup, packed buffer decoding on a cache miss, and construction of a `GeometryDraw` for world or shadow batches. Cache hits require no CPU face metadata or buffer read; the adapter must supply a stable batch identity and revision that reflects all geometry/metadata changes. A failed revised submission invalidates the obsolete mesh. The provider still owns phase selection, actual native block metadata and texture lifetimes. This API is not automatically invoked by unverified GLES observations.
+
+## Native frame transaction
+
+A phase-aware provider can begin a frame, submit owned mesh tokens or lifetime-guaranteed VAOs, explicitly seal shadow opaque, shadow translucent, opaque, hand and translucent phases (including empty phases), then finish at the verified pre-HUD framebuffer. Tokens are per-frame and context/surface-bound; ordering errors abort the transaction. Incomplete transactions cannot fall through to swap composition. The runtime also links the graph at the first complete opaque stage if necessary, rather than skipping deferred because no prior graph was linked. The real Minecraft phase and block-metadata provider remains required; these APIs do not infer native boundaries.

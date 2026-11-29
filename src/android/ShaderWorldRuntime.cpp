@@ -289,6 +289,25 @@ std::array<bool,kBuffers> deferredInputs{},deferredOutputs{};
 std::array<std::uint64_t,kBuffers> opaqueSerial{};
 std::uint64_t snapshotSerial=0;
 bool deferredReady=false,worldSceneRendered=false,worldScenePresented=false;
+struct NativeFrameTransaction {
+    std::uint64_t token=0;
+    EGLContext context=EGL_NO_CONTEXT;
+    EGLSurface surface=EGL_NO_SURFACE;
+    WorldScene scene;
+    unsigned nextPhase=0;
+    std::size_t batches=0;
+    bool failed=false,finished=false;
+};
+NativeFrameTransaction nativeFrame;
+std::uint64_t nextNativeFrameToken=1;
+bool nativeFrameMatches(std::uint64_t token){
+    return token&&nativeFrame.token==token&&nativeFrame.context==eglGetCurrentContext()&&
+        nativeFrame.surface==eglGetCurrentSurface(EGL_DRAW);
+}
+void invalidateNativeFrame(){
+    nativeFrame.failed=true;
+    nativeFrame.scene={};
+}
 float frameTime=0,frameDelta=0;
 bool frameClockReady=false;
 int frameViewWidth=0,frameViewHeight=0;
@@ -2564,6 +2583,17 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
     // depthtex0 is the currently rendered main depth texture; at the
     // opaque boundary it contains the same geometry as depthtex1.
     depth.fresh=true;
+    // A geometry pack can reach its first complete opaque phase before
+    // swap has linked the composite graph. Link against these actual inputs.
+    if(pipeline.empty()||waitingForResources){
+        refreshCustomUniforms();
+        if(!preparePackResources(error))return finish(false);
+        discardGpu();
+        if(!compilePipeline(selectedSource,error)){
+            discardGpu();waitingForResources=true;return finish(false);
+        }
+        waitingForResources=false;activeLabel=selectedLabel;requestedActive=true;
+    }
     if(hasDeferred()){
         if(!renderDeferred(scene.width,scene.height,error))return finish(false);
         // Preserve deferred output as the destination for later geometry.
@@ -2655,6 +2685,79 @@ unsigned deferredTexture(unsigned colortex){
        eglGetCurrentContext()!=context||eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface)return 0;
     return textures[colortex][front[colortex]];
 }
+bool beginNativeWorldFrame(int width,int height,std::array<float,4> const& fog,
+    std::uint64_t& token,std::string& error){
+    OwnedGpuScope owned;
+    if(nativeFrame.token||worldSceneRendered||!nextNativeFrameToken||
+       !captureRequested()||selectedSource.empty()||selectedSource.front().geometryPrograms.empty()){
+        error="Native world frame unavailable or already started";return false;
+    }
+    for(float x:fog)if(!std::isfinite(x)){error="Invalid native frame fog";return false;}
+    if(!beginJavaFrame(width,height,error))return false;
+    {std::lock_guard lock(mu);if(pendingAction){error="Java shader selection changing";return false;}}
+    nativeFrame.token=nextNativeFrameToken++;
+    nativeFrame.context=eglGetCurrentContext();nativeFrame.surface=eglGetCurrentSurface(EGL_DRAW);
+    nativeFrame.scene.width=width;nativeFrame.scene.height=height;nativeFrame.scene.fogClear=fog;
+    token=nativeFrame.token;error.clear();return true;
+}
+bool submitNativeWorldBatch(std::uint64_t token,NativeWorldPhase phase,
+    WorldBatch const& batch,std::string& error){
+    OwnedGpuScope owned;
+    if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished){
+        error="Expired or aborted native world frame";return false;
+    }
+    auto fail=[&](char const* msg){error=msg;invalidateNativeFrame();return false;};
+    unsigned p=unsigned(phase);
+    if(p>=5||p!=nativeFrame.nextPhase)return fail("Native batch submitted outside its open phase");
+    // Queued batches use owned mesh tokens or provider-owned VAOs. CPU face
+    // payloads are not retained in the transaction (map/cache before submit).
+    auto const& draw=batch.geometry;
+    if(nativeFrame.batches>=16384||!batch.terrainFaces.empty()||
+       bool(draw.vao)==bool(draw.terrainMesh)||draw.program.empty()||
+       draw.uniforms.size()>128||draw.textures2D.size()>16||draw.samplers2D.size()>16)
+        return fail("Invalid or excessive native batch");
+    GeometryHandle g;
+    if(!acquireGeometryProgram(draw.program,g,error)){invalidateNativeFrame();return false;}
+    if(g.shadow!=(p<2))return fail("Native batch program does not match phase");
+    if(p==0)nativeFrame.scene.shadowOpaque.push_back(draw);
+    else if(p==1)nativeFrame.scene.shadowTranslucent.push_back(draw);
+    else if(p==2)nativeFrame.scene.opaque.push_back(batch);
+    else if(p==3)nativeFrame.scene.hand.push_back(batch);
+    else nativeFrame.scene.translucent.push_back(batch);
+    ++nativeFrame.batches;error.clear();return true;
+}
+bool sealNativeWorldPhase(std::uint64_t token,NativeWorldPhase phase,std::string& error){
+    if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished){
+        error="Expired or aborted native world frame";return false;
+    }
+    if(unsigned(phase)>=5||unsigned(phase)!=nativeFrame.nextPhase){
+        invalidateNativeFrame();error="Native phases must be sealed in order";return false;
+    }
+    ++nativeFrame.nextPhase;error.clear();return true;
+}
+bool finishNativeWorldFrame(std::uint64_t token,unsigned verifiedPreHudFramebuffer,std::string& error){
+    OwnedGpuScope owned;
+    if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished){
+        error="Expired or aborted native world frame";return false;
+    }
+    if(nativeFrame.nextPhase!=5||nativeFrame.scene.opaque.empty()){
+        invalidateNativeFrame();error="Incomplete native world phases";return false;
+    }
+    auto& scene=nativeFrame.scene;
+    if(!renderJavaWorldScene(scene,error)||
+       !presentJavaWorldScene(verifiedPreHudFramebuffer,scene.width,scene.height,error)){
+        invalidateNativeFrame();return false;
+    }
+    nativeFrame.finished=true;
+    shaderdiagnostics::record("Native world frame","Verified provider transaction presented; batches="+
+        std::to_string(nativeFrame.batches),true);
+    nativeFrame.scene={};error.clear();return true;
+}
+bool abortNativeWorldFrame(std::uint64_t token){
+    if(!nativeFrameMatches(token)||nativeFrame.finished)return false;
+    invalidateNativeFrame();return true;
+}
+
 void beforeSwap(int width,int height) {
     OwnedGpuScope owned;
     EGLContext now=eglGetCurrentContext();
@@ -2663,7 +2766,7 @@ void beforeSwap(int width,int height) {
     syncDepthContext();
     ConsumeDepthFrame consumeDepth;
     struct EndDeferredFrame {
-        ~EndDeferredFrame(){deferredReady=false;worldSceneRendered=false;worldScenePresented=false;nativeTerrainRendered=false;frameClockReady=false;frameViewWidth=frameViewHeight=0;}
+        ~EndDeferredFrame(){nativeFrame={};deferredReady=false;worldSceneRendered=false;worldScenePresented=false;nativeTerrainRendered=false;frameClockReady=false;frameViewWidth=frameViewHeight=0;}
     } endDeferredFrame;
     if(context!=now||pipelineSurface!=surface){
         if(context!=now)abandonContext();else{discardGeometry();discardGpu();}
@@ -2701,6 +2804,14 @@ void beforeSwap(int width,int height) {
     if(worldScenePresented&&action==0){
         consumeDepth.rendered=true;
         return; // The game's HUD may already be present. Never overwrite it.
+    }
+    if(nativeFrame.token&&action==0){
+        // A provider transaction that did not present successfully may not
+        // fall through to swap and overwrite the native HUD or partial world.
+        {std::lock_guard lock(mu);++renderMetrics.waitingFrames;}
+        renderedFrame=false;
+        statusMessage(false,"Incomplete native world transaction; vanilla preserved");
+        return;
     }
     if(!selectedSource.empty()&&selectedSource.front().nativeTerrainPhase){
         consumeDepth.rendered=nativeTerrainRendered;
