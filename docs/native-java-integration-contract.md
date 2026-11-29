@@ -66,3 +66,17 @@ The same exported ABI also accepts provider-owned, already mapped Java VAOs for 
 ## Device evidence: Bedrock 26.66 / PowerVR GE8322
 
 The supplied device logs show indexed instanced GLES draws (one instance for sampled terrain), 20-byte terrain vertex strides, half4 positions, normalized ubyte4 colors and normalized ushort2 UV/light attributes. Attribute locations differ between terrain variants. Native terrain draws use default framebuffer 0 with depth/stencil and a 1155x504 viewport; a depth/stencil clear precedes later actor/UI draws. This is observed ordering, not a verified semantic phase. Split view/projection and actual atlas/lightmap are observed, but ViewPositionAndTime.xyz is zero in sampled frames and cannot establish absolute camera position. The active native model uniform is reflected as u_model[0]; diagnostics now sample its first matrix element and report the type and array length. Separate journal budgets preserve shader request/error events alongside periodic GLES observations. No native block identities or phase markers were present in the submitted logs.
+
+## C ABI GLES draw callback (26.66 provider integration)
+
+An external in-process adapter can now call the exported function
+`optlevi_set_native_draw_callback_v1` with a C callback and user context.
+Events are emitted synchronously **before** the original native draw and
+include the real linked program, framebuffer, mode, count, base vertex and
+index offset. The callback cannot suppress vanilla drawing and returns no
+replacement geometry. Registration uses compare-and-exchange to reject
+clobbering an existing provider; it must be removed before the provider's
+code is unloaded, after the render thread has been quiesced. A callback
+does not prove block identity, a valid shadow phase or a pre-HUD boundary.
+Future Bedrock-version-specific adapters must verify those semantics before
+calling `optlevi_get_world_api_v1` for world geometry.

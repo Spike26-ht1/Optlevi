@@ -19,6 +19,9 @@ struct NativeDrawEvent {
 };
 using NativeDrawObserver=void(*)(NativeDrawEvent const&) noexcept;
 void setNativeDrawObserver(NativeDrawObserver observer);
+// Compare-and-exchange ownership; an external adapter cannot replace an
+// already registered world provider's callback.
+bool compareExchangeNativeDrawObserver(NativeDrawObserver expected,NativeDrawObserver desired);
 struct PresentGuard {
     PresentGuard();
     ~PresentGuard();

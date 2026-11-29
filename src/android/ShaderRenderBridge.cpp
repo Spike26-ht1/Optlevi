@@ -1,4 +1,5 @@
 #include "ShaderRenderBridge.h"
+#include "OptLeviWorldProvider.h"
 #include "ShaderWorldRuntime.h"
 #include "ShaderCameraMath.h"
 #include "ShaderDiagnostics.h"
@@ -28,6 +29,21 @@ std::mutex reportMu;
 std::string lastReport="Native draw bridge not initialized";
 std::atomic<unsigned> hookCount{0};
 std::atomic<NativeDrawObserver> nativeDrawObserver{nullptr};
+std::atomic<OptLeviNativeDrawCallbackV1> externalCallback{nullptr};
+std::atomic<void*> externalUser{nullptr};
+void externalDrawObserver(NativeDrawEvent const& event) noexcept {
+    auto cb=externalCallback.load(std::memory_order_acquire);
+    if(!cb)return;
+    OptLeviNativeDrawV1 out{};
+    out.struct_size=sizeof(out);
+    out.program=event.program;out.framebuffer=event.framebuffer;
+    out.mode=event.mode;out.index_type=event.indexType;
+    out.count=event.count;out.instances=event.instances;
+    out.first=event.first;out.base_vertex=event.baseVertex;
+    out.index_offset=event.indexOffset;out.indexed=event.indexed?1u:0u;
+    try {cb(&out,externalUser.load(std::memory_order_acquire));}
+    catch(...){shaderdiagnostics::record("Native provider error","Observer threw; original draw preserved");}
+}
 std::atomic<unsigned> providerDraws{0};
 std::atomic<unsigned> foreignDraws{0},outerDraws{0};
 std::mutex installMu;
@@ -889,6 +905,25 @@ void installContextHooks(){
 void setNativeDrawObserver(NativeDrawObserver observer){
     nativeDrawObserver.store(observer,std::memory_order_release);
 }
+bool compareExchangeNativeDrawObserver(NativeDrawObserver expected,NativeDrawObserver desired){
+    return nativeDrawObserver.compare_exchange_strong(expected,desired,std::memory_order_acq_rel);
+}
+bool registerExternalDrawObserver(OptLeviNativeDrawCallbackV1 cb,void* user){
+    if(!cb){
+        if(externalCallback.load(std::memory_order_acquire)==nullptr)return true;
+        if(!compareExchangeNativeDrawObserver(externalDrawObserver,nullptr))return false;
+        externalCallback.store(nullptr,std::memory_order_release);
+        externalUser.store(nullptr,std::memory_order_release);
+        shaderdiagnostics::record("Native provider","External draw callback unregistered");
+        return true;
+    }
+    if(externalCallback.load(std::memory_order_acquire))return false;
+    if(!compareExchangeNativeDrawObserver(nullptr,externalDrawObserver))return false;
+    externalUser.store(user,std::memory_order_release);
+    externalCallback.store(cb,std::memory_order_release);
+    shaderdiagnostics::record("Native provider","External draw callback registered (observation only)");
+    return true;
+}
 bool install(){
     static bool attempted=false;
     std::lock_guard installLock(installMu);
@@ -969,4 +1004,8 @@ PresentGuard::PresentGuard(){
 }
 PresentGuard::~PresentGuard(){frame.inPresent=false;}
 std::string report(){std::lock_guard lock(reportMu);return lastReport;}
+}
+
+extern "C" int optlevi_set_native_draw_callback_v1(OptLeviNativeDrawCallbackV1 cb,void* user){
+    return modmenu::android::shaderbridge::registerExternalDrawObserver(cb,user)?1:0;
 }

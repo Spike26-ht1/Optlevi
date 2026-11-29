@@ -77,6 +77,22 @@ typedef struct OptLeviWorldApiV1 {
 __attribute__((visibility("default")))
 #endif
 const OptLeviWorldApiV1* optlevi_get_world_api_v1(void);
+// A versioned observation-only draw event. This is not a renderer phase,
+// and it contains no block identity or valid scene attachment guarantee.
+typedef struct OptLeviNativeDrawV1 {
+    uint32_t struct_size,program,framebuffer,mode,index_type;
+    int32_t count,instances,first,base_vertex;
+    uint64_t index_offset;
+    uint32_t indexed;
+} OptLeviNativeDrawV1;
+typedef void (*OptLeviNativeDrawCallbackV1)(const OptLeviNativeDrawV1* draw,void* user);
+// Register/unregister only on the render thread. Callback runs before
+// forwarded vanilla draw, must not throw, and must not retain the pointer.
+// Unregister and quiesce the game render thread before unloading code.
+#if defined(__GNUC__)
+__attribute__((visibility("default")))
+#endif
+int optlevi_set_native_draw_callback_v1(OptLeviNativeDrawCallbackV1 cb,void* user);
 #ifdef __cplusplus
 }
 #endif
