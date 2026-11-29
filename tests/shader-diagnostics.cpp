@@ -17,6 +17,15 @@ int main(){
     assert(s.find("candidate A")!=std::string::npos);
     assert(s.find("candidate B")==std::string::npos);
     assert(s.find("missing provider")==s.rfind("missing provider"));
+    // A maximum-size observation must not evict the last shader failure.
+    Journal retained;retained.add("Shader request","BSL diagnostic");
+    retained.add("Runtime waiting/error","missing native provider");
+    retained.add("World candidate observation",std::string(Journal::maxEntry,'x'),true);
+    retained.add("Unclassified draw observation",std::string(Journal::maxEntry,'y'),true);
+    auto evidence=retained.snapshot();
+    assert(evidence.find("Shader request: BSL diagnostic")!=std::string::npos);
+    assert(evidence.find("Runtime waiting/error: missing native provider")!=std::string::npos);
+    assert(evidence.find("Shader request:")<evidence.find("World candidate observation:"));
     std::thread a([&]{for(int i=0;i<100;++i)j.add("A",std::to_string(i)+std::string(4000,'a'));});
     std::thread b([&]{for(int i=0;i<100;++i)j.add("B",std::to_string(i)+std::string(4000,'b'));});
     a.join();b.join();

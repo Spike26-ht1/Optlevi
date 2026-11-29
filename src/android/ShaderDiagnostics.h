@@ -10,10 +10,10 @@
 
 namespace modmenu::android::shaderdiagnostics {
 class Journal {
-    struct Entry { std::string text; };
+    struct Entry { std::uint64_t sequence; std::string text; };
     std::mutex mutex_;
-    std::deque<Entry> entries_;
-    std::size_t bytes_=0;
+    std::deque<Entry> entries_[2]; // critical events and periodic observations
+    std::size_t bytes_[2]{};
     std::uint64_t revision_=0;
     std::string previous_;
     std::chrono::steady_clock::time_point lastObservation_[2]{};
@@ -38,15 +38,25 @@ public:
         auto seconds=std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         auto line=std::to_string(seconds)+" "+key+"\n";
-        bytes_+=line.size();entries_.push_back({std::move(line)});++revision_;
-        while(bytes_>maxBytes||entries_.size()>48){
-            bytes_-=entries_.front().text.size();entries_.pop_front();
+        unsigned bucket=observation?1:0;
+        auto& queue=entries_[bucket];
+        bytes_[bucket]+=line.size();queue.push_back({++revision_,std::move(line)});
+        // A busy world must not evict shader requests, runtime failures or
+        // lifecycle events just because periodic samples are large.
+        const auto limit=bucket?64*1024u:32*1024u;
+        while(bytes_[bucket]>limit||queue.size()>48){
+            bytes_[bucket]-=queue.front().text.size();queue.pop_front();
         }
     }
     std::pair<std::uint64_t,std::string> versionedSnapshot(){
         std::lock_guard lock(mutex_);
         std::string out="OptLevi renderer diagnostics v1\nTimestamps: Unix seconds UTC\n";
-        for(auto const& entry:entries_)out+=entry.text;
+        auto a=entries_[0].begin(),b=entries_[1].begin();
+        while(a!=entries_[0].end()||b!=entries_[1].end()){
+            if(b==entries_[1].end()||(a!=entries_[0].end()&&a->sequence<b->sequence))
+                out+=(a++)->text;
+            else out+=(b++)->text;
+        }
         if(!lastWorldCandidate_.empty())out+="\nLast observed world candidate (retained across menus):\n"+lastWorldCandidate_+"\n";
         return {revision_,std::move(out)};
     }

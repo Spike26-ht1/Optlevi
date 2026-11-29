@@ -340,7 +340,8 @@ void sampleNativeTerrain(GLuint program,ObservedDraw const& call){
 // not published Java world state. Multiple draws can reveal chunk origins.
 void sampleTerrainTransforms(GLuint program){
     if(frame.transformSamples>=3)return;
-    GLint model=glGetUniformLocation(program,"u_model");
+    GLint model=glGetUniformLocation(program,"u_model[0]");
+    if(model<0)model=glGetUniformLocation(program,"u_model");
     GLint view=glGetUniformLocation(program,"u_view");
     GLint proj=glGetUniformLocation(program,"u_proj");
     if(view<0||proj<0)return;
@@ -351,10 +352,19 @@ void sampleTerrainTransforms(GLuint program){
     for(GLint i=0;i<count;++i){
         GLchar raw[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
         glGetActiveUniform(program,GLuint(i),sizeof(raw),&len,&size,&type,raw);
-        if(len<=0||size!=1)continue;
+        if(len<=0||size<1)continue;
         std::string_view name(raw,size_t(len));
+        bool modelElement=name=="u_model"||name=="u_model[0]";
+        if(size!=1&&!modelElement)continue;
         unsigned n=0;
-        if((name=="u_model"||name=="u_view"||name=="u_proj"||name=="u_viewProj")&&type==GL_FLOAT_MAT4)n=16;
+        // GLES reports the first array element as u_model[0]. Read that
+        // element only, with its actual reflected matrix shape.
+        if(modelElement){
+            if(type==GL_FLOAT_MAT4)n=16;
+            else if(type==GL_FLOAT_MAT4x3||type==GL_FLOAT_MAT3x4)n=12;
+            else if(type==GL_FLOAT_MAT3)n=9;
+        }
+        else if((name=="u_view"||name=="u_proj"||name=="u_viewProj")&&type==GL_FLOAT_MAT4)n=16;
         else if((name=="MeshContext"||name=="ViewPositionAndTime"||name=="LightWorldSpaceDirection"||
             name=="GameTimeOfDay")&&type==GL_FLOAT_VEC4)n=4;
         else if(name=="LightWorldSpaceDirection"&&type==GL_FLOAT_VEC3)n=3;
@@ -362,7 +372,9 @@ void sampleTerrainTransforms(GLuint program){
         if(!n)continue;
         GLint loc=glGetUniformLocation(program,raw);if(loc<0)continue;
         std::array<float,16> val{};glGetUniformfv(program,loc,val.data());
-        info+="\n  "+std::string(name)+":";
+        info+="\n  "+std::string(name);
+        if(modelElement)info+=" (type="+std::to_string(type)+", arraySize="+std::to_string(size)+")";
+        info+=":";
         for(unsigned k=0;k<n;++k)info+=" "+std::to_string(val[k]);
     }
     if(model<0)info+="\n  u_model unavailable";
