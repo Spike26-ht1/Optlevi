@@ -48,16 +48,36 @@ int main(int argc,char** argv){
     glGenBuffers(1,&vbo);glBindBuffer(GL_ARRAY_BUFFER,vbo);
     std::vector<float> vertices;
     for(auto xy:std::array<std::array<float,2>,3>{{{-1,-1},{3,-1},{-1,3}}}){
-        for(float v:std::array<float,19>{xy[0],xy[1],0,1, 0.4f,0.4f,0.4f,1,
-                0,1,0, 0.5f,0.5f,0,1, 1,1,0,1})vertices.push_back(v);
+        for(float v:std::array<float,23>{xy[0],xy[1],0,1, 0.4f,0.4f,0.4f,1,
+                0,1,0, 0.5f,0.5f,0,1, 1,1,0,1, 10500,0,0,0})vertices.push_back(v);
     }
     glBufferData(GL_ARRAY_BUFFER,GLsizeiptr(vertices.size()*sizeof(float)),vertices.data(),GL_STATIC_DRAW);
     const int counts[]={4,4,3,4,4},offsets[]={0,4,8,11,15};
     for(unsigned i=0;i<5;++i){
-        glVertexAttribPointer(i,counts[i],GL_FLOAT,GL_FALSE,19*sizeof(float),
+        glVertexAttribPointer(i,counts[i],GL_FLOAT,GL_FALSE,23*sizeof(float),
             reinterpret_cast<void*>(std::uintptr_t(offsets[i]*sizeof(float))));
         glEnableVertexAttribArray(i);
     }
+    glVertexAttribPointer(5,4,GL_FLOAT,GL_FALSE,23*sizeof(float),
+        reinterpret_cast<void*>(19*sizeof(float)));
+    glEnableVertexAttribArray(5);
+    // The second mapped VAO provides a real water block ID, not the leaf ID.
+    GLuint waterVao=0,waterVbo=0;
+    glGenVertexArrays(1,&waterVao);glBindVertexArray(waterVao);
+    glGenBuffers(1,&waterVbo);glBindBuffer(GL_ARRAY_BUFFER,waterVbo);
+    auto waterVertices=vertices;
+    for(size_t i=0;i<waterVertices.size();i+=23)waterVertices[i+19]=20000;
+    glBufferData(GL_ARRAY_BUFFER,GLsizeiptr(waterVertices.size()*sizeof(float)),
+        waterVertices.data(),GL_STATIC_DRAW);
+    for(unsigned i=0;i<5;++i){
+        glVertexAttribPointer(i,counts[i],GL_FLOAT,GL_FALSE,23*sizeof(float),
+            reinterpret_cast<void*>(std::uintptr_t(offsets[i]*sizeof(float))));
+        glEnableVertexAttribArray(i);
+    }
+    glVertexAttribPointer(5,4,GL_FLOAT,GL_FALSE,23*sizeof(float),
+        reinterpret_cast<void*>(19*sizeof(float)));
+    glEnableVertexAttribArray(5);
+    glBindVertexArray(vao);
     glGenTextures(1,&atlas);glBindTexture(GL_TEXTURE_2D,atlas);
     const unsigned char white[]={255,255,255,255};
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,white);
@@ -82,13 +102,14 @@ int main(int argc,char** argv){
     GeometryDraw shadow=terrain.geometry;shadow.program="shadow";
     world.shadowOpaque={shadow};
     // Use the original water program on a second real draw, preserving depth.
-    auto water=terrain;water.geometry.program="gbuffers_water";water.blend=true;
+    auto water=terrain;water.geometry.program="gbuffers_water";water.geometry.vao=waterVao;water.blend=true;
     water.depthWrite=false;world.translucent={water};
     ok=renderJavaWorldScene(world,error);check(ok,"Lab world low: "+error);
     clearFrame();beforeSwap(32,32);p=readPixel();
     check(status().active&&p[2]>p[0],"World shadow/water/final path failed");
     requestDisable();beforeSwap(32,32);
     glDeleteTextures(1,&atlas);glDeleteBuffers(1,&vbo);glDeleteVertexArrays(1,&vao);
+    glDeleteBuffers(1,&waterVbo);glDeleteVertexArrays(1,&waterVao);
     eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
     eglDestroyContext(display,ctx);eglDestroySurface(display,surface);eglTerminate(display);
     std::cout<<"NativeWorld development: mapped terrain, shadow, water geometry pipeline OK\n";
