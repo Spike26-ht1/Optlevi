@@ -97,6 +97,9 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Validate safe material and geometry resource audit
+        run: python3 tests/test-gold-mine-research.py
+
       - name: Test bounded renderer diagnostic journal
         run: |
           c++ -std=c++17 -pthread -Isrc/android tests/shader-diagnostics.cpp -o /tmp/optlevi-diagnostics

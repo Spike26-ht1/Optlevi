@@ -1,0 +1,64 @@
+# User-supplied RenderDragon resources — verified investigation
+
+Based on a read-only examination of the uploaded gold_mine.zip. Do not commit
+the raw supplied materials, user logs, proprietary game shaders or wheel.
+Reproduce the metadata audit with:
+    python3 scripts/research-gold-mine.py /path/to/gold_mine.zip --output /tmp/optlevi-resource-audit.json
+
+### Contents
+- 289 archive entries; unpacked RenderChunk material.json format version 26.
+- RenderChunk: Opaque, AlphaTest, Transparent, DepthOnlyOpaque,
+  DepthOnlyAlphaTest; each has 12 flag combinations for Instancing, Seasons,
+  RenderAsBillboards and Dithering (60 variants).
+- 13 other .material.bin binaries (Actor, cloud, sky, hands etc.).
+  The raw RenderChunk.material.bin is **not** included, only unpacked files;
+  material schema version 26 is not proof of Bedrock 26.66 provenance.
+- Partial Newb X project: material RenderChunk vertex/fragment.sc, actor,
+  weather, sky and BUILTIN_* uniform overrides. Its vertex.sc consumes the
+  same u_model[0], u_view/u_proj and four terrain attributes found on device.
+  Plant motion uses nlWave, water uses nlWater; tree detection is heuristic
+  (color and local position), not a verified Java block identifier.
+  **newb/main.sh** and **bgfx_shader.sh** are missing from the upload. The
+  upstream MIT-licensed source tree at https://github.com/devendrn/newb-x-mcbe
+  includes them; do not copy compiled releases without checking their license.
+- GodRays 1.0.4 source: native RenderStage observer with strict binary
+  signature check, EGL presentation and depth-assisted screen-space rays.
+  Its stage signature has NOT been validated for Minecraft 26.66. No license
+  file was present in the supplied GodRays source ZIP.
+- Immersive Storms source: hooks weather, particles and RenderLevel using
+  hardcoded native RVAs and field offsets (unsafe to transfer to 26.66).
+  Its supplied license is LGPL-3.0.
+
+### Verified 20-byte RenderChunk attribute layout from game log
+| Attribute | GLES storage | Stride | Byte offset |
+| --- | --- | --- | --- |
+| a_position | 4 x GL_HALF_FLOAT (shader may consume vec3) | 20 | 0 |
+| a_color0 | 4 x normalized GL_UNSIGNED_BYTE | 20 | 8 |
+| a_texcoord0 | 2 x normalized GL_UNSIGNED_SHORT | 20 | 12 |
+| a_texcoord1 | 2 x normalized GL_UNSIGNED_SHORT | 20 | 16 |
+
+The original ESSL 3.10 shader reconstructs atlas UVs and lightmap coordinates
+from *bit-packed normalized* ushort values; simple floating UV passthrough
+is not equivalent. u_model[0] contains different translations across
+chunk draws; do not assume a static model transform.
+
+### NEW: uploaded latest.log includes actual geometry survey
+Some frames describe UI-only programs, while a scene sample includes:
+    program=150, FBO=0, flags=219, countRange=114-4182, samples=24
+Flags=219 means indexed(128)+terrain-signature(64)+scissor(16)+cull(8)
++depth-write(2)+depth-test(1). This is a candidate terrain draw, not a
+verified Bedrock render phase. The scissor bit is an important discovery:
+OptLevi deliberately rejects replay of unverified scissor state. Collecting
+the actual scissor and viewport extents in the next diagnostic build will
+support safe viewport mapping rather than disabling the safeguard.
+Both logs still report: Native draw provider: not registered; callbacks=0.
+
+### Proposed implementation paths
+1. Native material route: compile an original RenderChunk shader with verified
+   packed UV/light behavior, then test through a version-compatible material
+   loader. This can animate water/leaves without recreating full Java BSL.
+2. Java pack route: provide block identity, camera, frame phases, chunk
+   geometry revisions and shadow caster data to the exported OptLevi World
+   Provider API before applying Java shadow/deferred passes.
+3. Do not reuse unverified GodRays signatures or Immersive Storms RVAs;
+   require exactly the right Minecraft binary and a safe fallback.
