@@ -1077,14 +1077,14 @@ void main(){optRouteTarget0=tint;}
         "Bound packed terrain transaction submission failed");
     glUseProgram(GLuint(savedProgram));glBindVertexArray(sceneVao);glBindBuffer(GL_ARRAY_BUFFER,sceneVbo);
     glDeleteVertexArrays(1,&queuedVao);glDeleteBuffers(1,&queuedVbo);glDeleteBuffers(1,&queuedEbo);
-    OptLeviMappedDrawV1 mapped{};
-    mapped.struct_size=sizeof(mapped);mapped.vao=sceneVao;mapped.first=3;
-    mapped.count=3;mapped.instances=1;mapped.java_program="gbuffers_terrain";
+    OptLeviMappedDrawV1 mappedProviderDraw{};
+    mappedProviderDraw.struct_size=sizeof(mappedProviderDraw);mappedProviderDraw.vao=sceneVao;mappedProviderDraw.first=3;
+    mappedProviderDraw.count=3;mappedProviderDraw.instances=1;mappedProviderDraw.java_program="gbuffers_terrain";
     require(provider->seal_phase(frameToken,OPTLEVI_OPAQUE)&&
-        provider->submit_mapped(frameToken,OPTLEVI_HAND,&mapped)&&
+        provider->submit_mapped(frameToken,OPTLEVI_HAND,&mappedProviderDraw)&&
         provider->seal_phase(frameToken,OPTLEVI_HAND),"Native hand phase submission failed");
-    mapped.first=6;
-    require(provider->submit_mapped(frameToken,OPTLEVI_TRANSLUCENT,&mapped)&&
+    mappedProviderDraw.first=6;
+    require(provider->submit_mapped(frameToken,OPTLEVI_TRANSLUCENT,&mappedProviderDraw)&&
         provider->seal_phase(frameToken,OPTLEVI_TRANSLUCENT),
         "Native world phase submission failed");
     require(provider->finish_frame(frameToken,0),"Native world transaction presentation failed");
