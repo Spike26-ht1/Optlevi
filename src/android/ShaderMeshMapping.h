@@ -161,7 +161,24 @@ inline float dot(V3 a,V3 b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
 inline V3 cross(V3 a,V3 b){return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};}
 inline bool unit(V3& v){float n=std::sqrt(dot(v,v));if(!std::isfinite(n)||n<1e-8f)return false;v=mul(v,1/n);return true;}
 inline float fract(float x){return x-std::floor(x);}
-inline float atlasUV(float x){float a=2*x;return fract(a)+(std::floor(a)-0.5f)/16384.0f;}
+// RenderChunk ESSL_310 source: unpack the sign/dither bit and 15-bit
+// atlas coordinate using the actual normalized ushort value. The old
+// fract(2*x) approximation wrapped 0xFFFF to ~0, creating atlas seams.
+inline std::uint16_t unorm16(float x){
+    return std::uint16_t(std::lround(x*65535.0f));
+}
+inline float atlasUV(float x){
+    auto raw=unorm16(x);
+    return (2.0f*float(raw&0x7fffu)/65535.0f)+
+        ((raw&0x8000u)?1.0f:-1.0f)/32768.0f;
+}
+inline V2 lightmapCenters(float packed){
+    // ESSL_310 v_lightmapUV = ((raw.y>>4)&15, raw.y&15)/15;
+    // Java shaders sample the centers of their corresponding 16 levels.
+    auto raw=unorm16(packed);
+    return {(float((raw>>4u)&15u)+0.5f)/16.0f,
+            (float(raw&15u)+0.5f)/16.0f};
+}
 // Only the explicitly identified packed RenderChunk quad layout from the
 // supplied Custom Buffers example. Caller verifies vertex ordering, block
 // center and canonical Java state; arbitrary models need a separate adapter.
@@ -175,6 +192,10 @@ inline bool translateQuad(std::array<NativeVertex,4> const& vertices,V3 center,i
         for(float p:v.color)if(!std::isfinite(p)){error="Nonfinite color";return false;}
         if(!std::isfinite(v.packedUV[0])||!std::isfinite(v.packedUV[1])||!std::isfinite(v.packedLight)){
             error="Nonfinite packed UV";return false;
+        }
+        if(v.packedUV[0]<0||v.packedUV[0]>1||v.packedUV[1]<0||v.packedUV[1]>1||
+           v.packedLight<0||v.packedLight>1){
+            error="Native normalized unsigned-short value out of range";return false;
         }
         uv[i]={atlasUV(v.packedUV[0]),atlasUV(v.packedUV[1])};
         for(unsigned k=0;k<2;++k)mid[k]+=uv[i][k]*0.25f;
@@ -198,8 +219,8 @@ inline bool translateQuad(std::array<NativeVertex,4> const& vertices,V3 center,i
         j.uv0={uv[i][0],uv[i][1],0,1};
         // Native normalized light values are converted to the centers of
         // Java's 16 light levels, as expected by BSL's lightmap remap.
-        float block=fract(v.packedLight*256),sky=fract(v.packedLight*4096);
-        j.uv1={(std::round(block*15)+0.5f)/16,(std::round(sky*15)+0.5f)/16,0,1};
+        auto lm=lightmapCenters(v.packedLight);
+        j.uv1={lm[0],lm[1],0,1};
         j.entity={float(id),0,0,1};j.midUV={mid[0],mid[1],0,1};
         j.tangent={tangent[0],tangent[1],tangent[2],handedness};
         j.midBlock=mul(sub(center,v.position),64);

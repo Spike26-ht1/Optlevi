@@ -62,3 +62,18 @@ Both logs still report: Native draw provider: not registered; callbacks=0.
    Provider API before applying Java shadow/deferred passes.
 3. Do not reuse unverified GodRays signatures or Immersive Storms RVAs;
    require exactly the right Minecraft binary and a safe fallback.
+
+### CPU geometry mapping correction
+
+The unpacked Opaque/0 ESSL_310 vertex source defines an exact bitwise
+reconstruction for normalized ushort atlas and lightmap values:
+`raw=round(a_texcoord0*65535)` and the 15-bit sign/mask split;
+lightmap levels are `((raw.y>>4)&15,raw.y&15)`. OptLevi now
+uses this exact integer decomposition rather than the old `fract(2*uv)`
+approximation, which visibly wrapped the maximum 0xFFFF input to 0.
+The converted Java light coordinates are mapped to 16-level texel centers
+after unpacking, not guessed by fractional float scaling. The known
+ESSL_310 shader uses light component 1 (Y); this default is documented,
+but a provider for another layout must still verify its own channel.
+CI tests cover 0xFFFF, 0x8000 and 0x1234 boundary/nibble cases.
+

@@ -212,7 +212,9 @@ bool assembleIndexedTerrainQuads(std::vector<mesh::NativeVertex> const& vertices
 // supplies the verified packed-light component and affine coordinate mapping.
 struct PackedTerrainSource {
     unsigned position=0,color=0,uv=0,light=0;
-    unsigned lightComponent=0;
+    // Observed RenderChunk ESSL_310 reads a_texcoord1.y for light levels.
+    // External providers MUST explicitly verify the component on their build.
+    unsigned lightComponent=1;
     unsigned indexType=0;
     std::uintptr_t indexOffset=0;
     int baseVertex=0;
