@@ -1009,7 +1009,7 @@ void main(){optRouteTarget0=tint;}
     worldOpaque.geometry.count=3;
     // Capture native raster state rather than inheriting a previous batch.
     glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);
-    glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_SCISSOR_TEST);
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
     glDepthRangef(0,1);glDepthFunc(GL_LEQUAL);glCullFace(GL_FRONT);glFrontFace(GL_CW);
     glBlendColor(0.125f,0.25f,0.5f,1);
@@ -1031,8 +1031,43 @@ void main(){optRouteTarget0=tint;}
     require(sealNativeWorldPhase(frameToken,NativeWorldPhase::ShadowOpaque,captureError)&&
         sealNativeWorldPhase(frameToken,NativeWorldPhase::ShadowTranslucent,captureError),
         "Empty shadow phases rejected");
-    require(submitNativeWorldBatch(frameToken,NativeWorldPhase::Opaque,worldOpaque,captureError)&&
-        sealNativeWorldPhase(frameToken,NativeWorldPhase::Opaque,captureError)&&
+    // Submit real packed GLES terrain while its native VAO/program are
+    // bound, then delete the native buffers before the queued Java draw.
+    // The runtime-owned cached geometry must remain usable independently.
+    GLuint queuedVao=0,queuedVbo=0,queuedEbo=0;
+    glGenVertexArrays(1,&queuedVao);glBindVertexArray(queuedVao);
+    glGenBuffers(1,&queuedVbo);glBindBuffer(GL_ARRAY_BUFFER,queuedVbo);
+    struct QueuedVertex {std::uint16_t p[4];std::uint8_t c[4];std::uint16_t uv[2],light[2];};
+    const QueuedVertex queuedVertices[]={
+        {{0xbc00,0xbc00,0x3800,0x3c00},{204,51,102,255},{6554,6554},{0,0}},
+        {{0x3c00,0xbc00,0x3800,0x3c00},{204,51,102,255},{13107,6554},{0,0}},
+        {{0x3c00,0x3c00,0x3800,0x3c00},{204,51,102,255},{13107,13107},{0,0}},
+        {{0xbc00,0x3c00,0x3800,0x3c00},{204,51,102,255},{6554,13107},{0,0}}
+    };
+    glBufferData(GL_ARRAY_BUFFER,sizeof(queuedVertices),queuedVertices,GL_STATIC_DRAW);
+    glVertexAttribPointer(0,4,GL_HALF_FLOAT,GL_FALSE,sizeof(QueuedVertex),reinterpret_cast<void*>(offsetof(QueuedVertex,p)));
+    glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(QueuedVertex),reinterpret_cast<void*>(offsetof(QueuedVertex,c)));
+    glVertexAttribPointer(2,2,GL_UNSIGNED_SHORT,GL_TRUE,sizeof(QueuedVertex),reinterpret_cast<void*>(offsetof(QueuedVertex,uv)));
+    glVertexAttribPointer(3,2,GL_UNSIGNED_SHORT,GL_TRUE,sizeof(QueuedVertex),reinterpret_cast<void*>(offsetof(QueuedVertex,light)));
+    for(unsigned k=0;k<4;++k)glEnableVertexAttribArray(k);
+    glGenBuffers(1,&queuedEbo);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,queuedEbo);
+    const std::uint16_t queuedIndices[]={0,1,2,0,2,3};
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,sizeof(queuedIndices),queuedIndices,GL_STATIC_DRAW);
+    GeometryHandle queuedProgram;
+    require(acquireGeometryProgram("gbuffers_terrain",queuedProgram,captureError),"Queued terrain program missing");
+    GLint savedProgram=0;glGetIntegerv(GL_CURRENT_PROGRAM,&savedProgram);
+    glUseProgram(queuedProgram.program);
+    PackedTerrainSource queuedSource;
+    queuedSource.position=0;queuedSource.color=1;queuedSource.uv=2;queuedSource.light=3;
+    queuedSource.indexType=GL_UNSIGNED_SHORT;queuedSource.scale={1,1,1};
+    TerrainFaceMetadata queuedMetadata{"minecraft:stone",{}, {0,0,0.5f}};
+    GeometryDraw queuedPrototype;queuedPrototype.program="gbuffers_terrain";
+    require(submitBoundPackedTerrainBatch(frameToken,NativeWorldPhase::Opaque,queuedProgram.program,
+        6,queuedSource,192,1,{queuedMetadata},{},queuedPrototype,captureError),
+        "Bound packed terrain transaction submission failed");
+    glUseProgram(GLuint(savedProgram));glBindVertexArray(sceneVao);glBindBuffer(GL_ARRAY_BUFFER,sceneVbo);
+    glDeleteVertexArrays(1,&queuedVao);glDeleteBuffers(1,&queuedVbo);glDeleteBuffers(1,&queuedEbo);
+    require(sealNativeWorldPhase(frameToken,NativeWorldPhase::Opaque,captureError)&&
         submitNativeWorldBatch(frameToken,NativeWorldPhase::Hand,worldHand,captureError)&&
         sealNativeWorldPhase(frameToken,NativeWorldPhase::Hand,captureError)&&
         submitNativeWorldBatch(frameToken,NativeWorldPhase::Translucent,worldTranslucent,captureError)&&

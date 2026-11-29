@@ -2428,7 +2428,8 @@ bool captureNativeRasterState(WorldBatch& batch,std::string& error){
     // These states require a separate pass/attachment mapping. Reject them
     // instead of silently replaying a different draw.
     if(glIsEnabled(GL_STENCIL_TEST)||glIsEnabled(GL_RASTERIZER_DISCARD)||
-       glIsEnabled(GL_POLYGON_OFFSET_FILL)||glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE)){
+       glIsEnabled(GL_SCISSOR_TEST)||glIsEnabled(GL_POLYGON_OFFSET_FILL)||
+       glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE)){
         error="Unsupported native terrain raster state";return false;
     }
     GLboolean mask=GL_FALSE,colors[4]{};
