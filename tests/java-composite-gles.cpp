@@ -1360,6 +1360,23 @@ void main(){color=tint*texture(s_MatTexture,uv)*texture(s_LightMapTexture,lightU
     glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
     require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
         std::abs(int(actual[2])-153)<=2,"Direct Java shader overwrote occluding depth");
+    // Native scissor changes are part of the recorded RenderChunk ABI.
+    // Clear the whole target, then submit a native clipped geometry draw.
+    glClearDepthf(1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);glScissor(0,0,16,32);
+    glDrawElementsInstanced(GL_TRIANGLES,6,GL_UNSIGNED_SHORT,reinterpret_cast<void*>(2),1);
+    require(replayObservedTerrainDraw(rp,6,1,GL_TRIANGLES,GL_UNSIGNED_SHORT,2,0,captureError),
+        "Scissored direct replay rejected");
+    glReadPixels(12,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-128)<=2&&actual[2]>=253,
+        "Scissored direct replay did not shade covered native pixels");
+    glReadPixels(20,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
+        std::abs(int(actual[2])-153)<=2,"Direct replay crossed the native scissor boundary");
+    GLint scissorAfter[4]{};glGetIntegerv(GL_SCISSOR_BOX,scissorAfter);
+    require(glIsEnabled(GL_SCISSOR_TEST)&&scissorAfter[2]==16&&scissorAfter[3]==32,
+        "Direct replay lost native scissor state");
+    glDisable(GL_SCISSOR_TEST);
     clearScene();beforeSwap(32,32);actual=pixel();
     require(status().active&&std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
         std::abs(int(actual[2])-153)<=2,"Direct terrain path overwrote native HUD at swap");

@@ -2597,9 +2597,13 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     glGetIntegerv(GL_VIEWPORT,viewport);glGetIntegerv(GL_SAMPLES,&samples);
     if(samples||viewport[0]||viewport[1]||viewport[2]<=0||viewport[3]<=0||
        viewport[2]>4096||viewport[3]>4096)return false;
-    if(glIsEnabled(GL_SCISSOR_TEST)){
+    // Replay uses the same viewport origin and dimensions as the native
+    // draw. Its actual scissor rectangle can therefore be preserved exactly
+    // (including the changing subrectangles observed on the phone).
+    const bool nativeScissor=glIsEnabled(GL_SCISSOR_TEST);
+    if(nativeScissor){
         GLint scissor[4]{};glGetIntegerv(GL_SCISSOR_BOX,scissor);
-        if(!std::equal(scissor,scissor+4,viewport))return false;
+        if(scissor[2]<=0||scissor[3]<=0)return false;
     }
     GLfloat depthRange[2]{};glGetFloatv(GL_DEPTH_RANGE,depthRange);
     if(depthRange[0]!=0||depthRange[1]!=1)return false;
@@ -2774,7 +2778,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     if(!uploadMappedTerrainMesh(vertices,indices,GL_STREAM_DRAW,geometricMask,temporary,error))return fail(error);
     if(!direct)draw.framebuffer=r.fbo;
     draw.vao=temporary.vao;draw.count=temporary.count;draw.indexType=GL_UNSIGNED_INT;
-    glDisable(GL_SCISSOR_TEST);
+    if(nativeScissor)glEnable(GL_SCISSOR_TEST);else glDisable(GL_SCISSOR_TEST);
     struct RestoreDepthFunc {GLint value;~RestoreDepthFunc(){glDepthFunc(GLenum(value));}}
         restoreDepthFunc{nativeDepthFunc};
     if(direct){glDepthFunc(GL_EQUAL);glDepthMask(GL_FALSE);}
