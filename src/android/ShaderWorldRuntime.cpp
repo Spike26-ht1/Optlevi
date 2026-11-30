@@ -2235,26 +2235,52 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
     }
     std::uint64_t span=std::uint64_t(high)-low+1;
     if(span>262144){error="Packed terrain vertex span exceeds budget";return false;}
-    std::array<std::vector<unsigned char>,4> bytes;
+    // The observed 20-byte layout interleaves every attribute in one VBO.
+    // Merge overlapping ranges by buffer name so this common case requires
+    // one vertex staging transfer rather than four GPU synchronization points.
+    // Separate VBOs and disjoint ranges remain supported without overreading.
+    struct Range {GLuint buffer;std::uint64_t begin,end;unsigned attribute;};
+    std::array<Range,4> ranges{};
     for(unsigned k=0;k<a.size();++k){
         auto const& x=a[k];
         std::uint64_t start=0,end=0;
         if(!attributeRange(x.offset,x.stride,low,x.bytes,std::uint64_t(std::numeric_limits<GLintptr>::max()),start)||
-           !attributeRange(x.offset,x.stride,high,x.bytes,std::uint64_t(std::numeric_limits<GLintptr>::max()),end)||
-           !read(GLuint(x.buffer),start,end-start+x.bytes,bytes[k])){
-            error="Cannot read packed terrain attribute "+std::to_string(k);return false;
+           !attributeRange(x.offset,x.stride,high,x.bytes,std::uint64_t(std::numeric_limits<GLintptr>::max()),end)){
+            error="Invalid packed terrain attribute range "+std::to_string(k);return false;
         }
+        ranges[k]={GLuint(x.buffer),start,end+x.bytes,k};
     }
+    std::sort(ranges.begin(),ranges.end(),[](auto const& l,auto const& r){
+        return l.buffer!=r.buffer?l.buffer<r.buffer:l.begin<r.begin;
+    });
+    struct Region {GLuint buffer;std::uint64_t begin,end;std::vector<unsigned char> bytes;};
+    std::vector<Region> regions;
+    std::array<unsigned,4> regionFor{};
+    std::array<std::uint64_t,4> offsetInRegion{};
+    for(auto const& range:ranges){
+        if(regions.empty()||regions.back().buffer!=range.buffer||range.begin>regions.back().end)
+            regions.push_back({range.buffer,range.begin,range.end,{}});
+        else regions.back().end=std::max(regions.back().end,range.end);
+        regionFor[range.attribute]=unsigned(regions.size()-1);
+        offsetInRegion[range.attribute]=range.begin-regions.back().begin;
+    }
+    for(auto& region:regions)
+        if(!read(region.buffer,region.begin,region.end-region.begin,region.bytes)){
+            error="Cannot stage packed terrain vertex buffer";return false;
+        }
+    auto attribute=[&](unsigned k,std::uint32_t i){
+        return regions[regionFor[k]].bytes.data()+offsetInRegion[k]+std::size_t(i)*a[k].stride;
+    };
     std::vector<mesh::NativeVertex> vertices(static_cast<std::size_t>(span));
     std::vector<bool> decoded(static_cast<std::size_t>(span),false);
     for(auto& i:indices){
         i-=low;
         if(decoded[i])continue;
         auto& v=vertices[i];
-        auto p=bytes[0].data()+std::size_t(i)*a[0].stride;
-        auto c=bytes[1].data()+std::size_t(i)*a[1].stride;
-        auto uv=bytes[2].data()+std::size_t(i)*a[2].stride;
-        auto light=bytes[3].data()+std::size_t(i)*a[3].stride;
+        auto p=attribute(0,i);
+        auto c=attribute(1,i);
+        auto uv=attribute(2,i);
+        auto light=attribute(3,i);
         for(unsigned k=0;k<3;++k){
             v.position[k]=half(u16(p+k*2))*source.scale[k]+source.translation[k];
             if(!std::isfinite(v.position[k])){error="Nonfinite decoded terrain position";return false;}
@@ -2557,6 +2583,8 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
        !readNativeMatrix(nativeProgram,"u_proj",projection)||
        !shaderbridge::camera::directProjection(projection,validated)||
        !shaderbridge::camera::invert(view,inverse))return false;
+    if(std::abs(view[3])>1e-5f||std::abs(view[7])>1e-5f||
+       std::abs(view[11])>1e-5f||std::abs(view[15]-1.0f)>1e-5f)return false;
     GeometryHandle g;
     if(!acquireGeometryProgram("gbuffers_terrain",g,error))
         return fail(error);
@@ -2672,6 +2700,12 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     if(!uploadMappedTerrainMesh(vertices,indices,GL_STREAM_DRAW,geometricMask,temporary,error))return fail(error);
     draw.framebuffer=r.fbo;draw.vao=temporary.vao;draw.count=temporary.count;draw.indexType=GL_UNSIGNED_INT;
     glDisable(GL_SCISSOR_TEST);
+    // Candidate replay must not set the dimensions of the verified Java
+    // frame; the actual presentation/phase adapter still owns that state.
+    const int oldWidth=frameViewWidth,oldHeight=frameViewHeight;
+    frameViewWidth=frameViewHeight=0;
+    struct RestoreDimensions {int w,h;~RestoreDimensions(){frameViewWidth=w;frameViewHeight=h;}}
+        dimensions{oldWidth,oldHeight};
     bool ok=drawGeometry(draw,error);deleteTerrainBuffers(temporary);
     if(!ok)return fail(error);
     ++r.info.batches;r.info.faces+=unsigned(faces.size());
@@ -3013,6 +3047,9 @@ bool beginNativeWorldFrame(int width,int height,std::array<float,4> const& fog,
         error="Native world frame unavailable or already started";return false;
     }
     for(float x:fog)if(!std::isfinite(x)){error="Invalid native frame fog";return false;}
+    // A semantic provider takes priority over the incomplete candidate
+    // stream and releases its private GPU allocation before opening a frame.
+    releaseTerrainReplay();
     if(!beginJavaFrame(width,height,error))return false;
     {std::lock_guard lock(mu);if(pendingAction){error="Java shader selection changing";return false;}}
     nativeFrame.token=nextNativeFrameToken++;
