@@ -8,6 +8,7 @@
 #include "ShaderWorldThreadCorrelation.h"
 #include "ShaderBedrockBuildProbe.h"
 #include "ShaderNativeMeshSample.h"
+#include "ShaderNativeCameraBridge.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -48,8 +49,9 @@ void externalDrawObserver(NativeDrawEvent const& event) noexcept {
     catch(...){shaderdiagnostics::record("Native provider error","Observer threw; original draw preserved");}
 }
 std::atomic<unsigned> providerDraws{0};
-// Exact-build, observation-only world render scope. No native world pointers
-// are dereferenced; it NEVER masquerades as the verified opaque boundary.
+// Exact-build world render scope. Camera fields are copied by a bounded
+// self-read after the original call; this is not an opaque phase marker.
+nativecamera::Mailbox cameraMailbox;
 std::mutex installMu;
 using RenderLevelFn=void (*)(void*,void*,void*);
 std::atomic<RenderLevelFn> renderLevelOriginal{nullptr};
@@ -97,8 +99,14 @@ void renderLevelObserver(void* renderer,void* screen,void* frameInfo){
     worldThreadCorrelation.onLevelEntry(eglGetCurrentContext()!=EGL_NO_CONTEXT);
     // Exact 1.26.66.1 prototype derived from the supplied Immersive Storms
     // source. Forward once, preserving vanilla and its original arguments.
-    if(auto original=renderLevelOriginal.load(std::memory_order_acquire))
+    if(auto original=renderLevelOriginal.load(std::memory_order_acquire)){
         original(renderer,screen,frameInfo);
+        if(captureRequested()&&renderLevelDepth==1){
+            camera::Vec eye{};
+            if(screen&&nativecamera::readRendererEye(renderer,eye))cameraMailbox.publish(eye);
+            else cameraMailbox.clear();
+        }else if(renderLevelDepth==1)cameraMailbox.clear();
+    }
 }
 std::string renderLevelReport(){
     std::lock_guard lock(installMu);
@@ -160,6 +168,8 @@ struct Frame {
     EGLSurface surface=EGL_NO_SURFACE;
     bool inPresent=false;
     bool terrainCandidate=false;
+    nativecamera::FrameMatch cameraMatch;
+    bool cameraPublished=false;
     GLuint terrainFramebuffer=0;
     int terrainWidth=0,terrainHeight=0;
     std::vector<GLuint> terrainPrograms;
@@ -464,6 +474,39 @@ void sampleTerrainTransforms(GLuint program){
     if(model<0)info+="\n  u_model unavailable";
     if(frame.transformEvidence.size()+info.size()<=3400)frame.transformEvidence+=info;
     ++frame.transformSamples;
+}
+// Reflect the native model/view/projection, then correlate them with
+// camera data copied on the RenderLevel thread. Only a coherent sample
+// confirmed by two distinct subchunks is published to the Java runtime.
+void captureNativeJavaCamera(GLuint program){
+    if(frame.cameraPublished||nativeDrawObserver.load(std::memory_order_acquire))return;
+    auto sample=cameraMailbox.latest();
+    if(!sample)return;
+    camera::Matrix model{},view{},projection{};
+    bool hasModel=false,hasView=false,hasProjection=false;
+    GLint count=0;glGetProgramiv(program,GL_ACTIVE_UNIFORMS,&count);
+    if(count<0||count>512)return;
+    for(GLint i=0;i<count;++i){
+        GLchar name[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
+        glGetActiveUniform(program,GLuint(i),sizeof(name),&len,&size,&type,name);
+        if(type!=GL_FLOAT_MAT4||size!=1)continue;
+        camera::Matrix* target=nullptr;bool* flag=nullptr;
+        std::string_view n(name);
+        if(n=="u_model[0]"||n=="u_model"){target=&model;flag=&hasModel;}
+        else if(n=="u_view"){target=&view;flag=&hasView;}
+        else if(n=="u_proj"){target=&projection;flag=&hasProjection;}
+        if(!target)continue;
+        auto loc=glGetUniformLocation(program,name);
+        if(loc>=0){glGetUniformfv(program,loc,target->data());*flag=true;}
+    }
+    if(!hasModel||!hasView||!hasProjection)return;
+    camera::FrameCamera verified;
+    if(!frame.cameraMatch.observe(*sample,model,view,projection,verified))return;
+    std::string error;
+    if(publishJavaCamera(verified.eye,verified.view,verified.projection,error)){
+        frame.cameraPublished=true;frame.captureCount+=7;
+        note("Native absolute camera linked to current GLES terrain matrices (two subchunk origins)");
+    }else note("Native camera handoff: "+error);
 }
 void captureBeforeDraw(ObservedDraw const& call){
     if(frame.inPresent||frame.context==EGL_NO_CONTEXT||!captureRequested())return;
@@ -830,6 +873,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                 if(std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),
                              GLuint(program))!=frame.terrainPrograms.end()){
                     std::string error;
+                    captureNativeJavaCamera(GLuint(program));
                     if(directTerrainRequested())directReplayProgram=GLuint(program);
                     else if(!replayObservedTerrainDraw(GLuint(program),evidence.count,evidence.instances,
                             evidence.mode,evidence.indexType,evidence.indexOffset,evidence.baseVertex,error)&&!error.empty())
@@ -1146,6 +1190,7 @@ bool install(){
 }
 
 void uninstallRenderLevelObserver(){
+    cameraMailbox.clear();
     std::lock_guard lock(installMu);
     if(renderStageTarget){
         if(pl::memory::unhook(renderStageTarget,reinterpret_cast<void*>(renderStageObserver))){
@@ -1239,6 +1284,7 @@ PresentGuard::PresentGuard(){
     frame.terrainCandidate=false;frame.terrainEffectReport.clear();
     frame.programSignatures.clear();frame.drawEvidence.clear();frame.trace.reset();
     frame.geometrySurvey.reset();
+    frame.cameraMatch.reset();frame.cameraPublished=false;
     frame.transformEvidence.clear();frame.transformSamples=0;
 }
 PresentGuard::~PresentGuard(){frame.inPresent=false;}

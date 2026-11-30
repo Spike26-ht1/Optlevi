@@ -5,6 +5,7 @@
 #include "ShaderBedrockBuildProbe.h"
 #include "ShaderCameraMath.h"
 #include "ShaderNativeMeshSample.h"
+#include "ShaderNativeCameraBridge.h"
 #include "ShaderMeshMapping.h"
 #include <cassert>
 #include <iostream>
@@ -114,6 +115,27 @@ int main(){
     }
     auto degenerate=quad;degenerate[1]=degenerate[0];
     assert(!mesh::translateQuadGeometry(degenerate,geometry,error));
+    // Cross-thread handoff uses copied values only and rejects stale data.
+    nativecamera::Mailbox mailbox;
+    const auto tick=nativecamera::Clock::now();
+    const camera::Vec eye{13.2696,62.622585,47.788391};
+    std::thread producer([&]{mailbox.publish(eye,tick);});producer.join();
+    auto sample=mailbox.latest(tick);
+    assert(sample&&sample->eye==eye);
+    assert(!mailbox.latest(tick+std::chrono::milliseconds(151)));
+    nativecamera::FrameMatch matcher;
+    camera::Matrix m1{1,0,0,0,0,1,0,0,0,0,1,0,34.7304f,-46.622585f,-47.788391f,1};
+    auto m2=m1;m2[12]-=48;m2[13]+=16;m2[14]+=32;
+    camera::Matrix basis{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    camera::Matrix perspective{1,0,0,0,0,1,0,0,0,0,-1.5f,-1,0,0,-2.5f,0};
+    camera::FrameCamera cameraFrame;
+    assert(!matcher.observe(*sample,m1,basis,perspective,cameraFrame));
+    assert(!matcher.observe(*sample,m1,basis,perspective,cameraFrame));
+    assert(matcher.observe(*sample,m2,basis,perspective,cameraFrame)&&cameraFrame.eye==eye);
+    auto wrong=*sample;wrong.eye[0]+=0.5;
+    assert(!matcher.observe(wrong,m2,basis,perspective,cameraFrame));
+    mailbox.clear();assert(!mailbox.latest(tick));
+    assert(!nativecamera::readRendererEye(nullptr,cameraFrame.eye));
     HookTrace trace;
     trace.add({TraceKind::Bind,1,2,3,0});
     trace.add({TraceKind::Draw,7,3,4,2});

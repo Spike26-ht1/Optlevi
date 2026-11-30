@@ -1,0 +1,102 @@
+#pragma once
+#include "ShaderCameraMath.h"
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <mutex>
+#include <optional>
+#include <limits>
+#if defined(__ANDROID__)
+#include <sys/uio.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
+namespace modmenu::android::shaderbridge::nativecamera {
+using Clock=std::chrono::steady_clock;
+struct Sample { camera::Vec eye{};Clock::time_point time{};std::uint64_t generation=0; };
+inline bool validEye(camera::Vec const& eye){
+    return std::isfinite(eye[0])&&std::isfinite(eye[1])&&std::isfinite(eye[2])&&
+        std::abs(eye[0])<31000000&&std::abs(eye[1])<100000&&std::abs(eye[2])<31000000;
+}
+class Mailbox {
+    std::mutex mu;
+    Sample value{};
+public:
+    void publish(camera::Vec const& eye,Clock::time_point now=Clock::now()){
+        std::lock_guard lock(mu);
+        if(!validEye(eye)){value.time={};return;}
+        value.eye=eye;value.time=now;++value.generation;
+    }
+    void clear(){std::lock_guard lock(mu);value.time={};}
+    std::optional<Sample> latest(Clock::time_point now=Clock::now()){
+        std::lock_guard lock(mu);
+        if(!value.generation||value.time==Clock::time_point{}||now<value.time||
+           now-value.time>std::chrono::milliseconds(150))return {};
+        return value;
+    }
+};
+// Only exact-build RenderLevel callbacks may call this. The field offsets
+// come from the supplied Immersive Storms 1.26.66.1 Native.hpp/Mod.cpp.
+// Read only two small fields, never retain native object pointers. A
+// failed/blocked self-read leaves the shader camera unavailable.
+inline bool readRendererEye(void* level,camera::Vec& output){
+#if defined(__ANDROID__) && defined(SYS_process_vm_readv)
+    auto read=[](std::uintptr_t base,std::size_t offset,void* dst,std::size_t n){
+        if(!base||base>std::numeric_limits<std::uintptr_t>::max()-offset||
+           base+offset>std::numeric_limits<std::uintptr_t>::max()-n)return false;
+        iovec local{dst,n},remote{reinterpret_cast<void*>(base+offset),n};
+        return syscall(SYS_process_vm_readv,getpid(),&local,1,&remote,1,0)==long(n);
+    };
+    std::uintptr_t renderer=0;
+    std::array<float,3> position{};
+    if(!read(reinterpret_cast<std::uintptr_t>(level),0x430,&renderer,sizeof(renderer))||
+       !read(renderer,0x614,position.data(),sizeof(position)))return false;
+    camera::Vec eye{position[0],position[1],position[2]};
+    if(!validEye(eye))return false;
+    output=eye;return true;
+#else
+    (void)level;(void)output;return false;
+#endif
+}
+inline bool chunkOrigin(camera::Vec const& eye,camera::Matrix const& model,camera::Vec& origin){
+    if(!validEye(eye))return false;
+    for(unsigned i=0;i<16;++i)if(!std::isfinite(model[i]))return false;
+    for(unsigned i=0;i<12;++i)if(std::abs(model[i]-(i%5==0?1.0f:0.0f))>1e-5f)return false;
+    if(std::abs(model[15]-1)>1e-5f)return false;
+    // Bedrock subchunks have a 16-block grid. The absolute eye and GPU
+    // camera-relative translation must reconstruct that grid. This is a
+    // cross-check, not a method to guess an absolute eye from a matrix.
+    for(unsigned i=0;i<3;++i){
+        double v=eye[i]+double(model[12+i]);
+        double grid=std::round(v/16.0)*16.0;
+        if(std::abs(v-grid)>0.125)return false;
+        origin[i]=grid;
+    }
+    return true;
+}
+class FrameMatch {
+    std::optional<Sample> first;
+    camera::Vec origin{};
+    camera::Matrix view{},projection{};
+public:
+    void reset(){first.reset();}
+    bool observe(Sample const& sample,camera::Matrix const& model,
+                 camera::Matrix const& v,camera::Matrix const& p,camera::FrameCamera& out){
+        camera::Vec next{};
+        camera::FrameCamera checked;
+        if(!chunkOrigin(sample.eye,model,next)||!camera::frameCamera(sample.eye,v,p,checked)){
+            reset();return false;
+        }
+        // The view must represent the camera-relative basis (not an
+        // absolute-eye translation) for the recovered grid to be coherent.
+        for(unsigned i=12;i<15;++i)if(std::abs(v[i])>0.001f){reset();return false;}
+        if(!first||first->eye!=sample.eye||view!=v||projection!=p){
+            first=sample;origin=next;view=v;projection=p;return false;
+        }
+        if(next==origin)return false;
+        out=checked;return true;
+    }
+};
+}
