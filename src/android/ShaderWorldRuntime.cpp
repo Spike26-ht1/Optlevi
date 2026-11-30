@@ -2665,33 +2665,6 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     if(std::none_of(programs.begin(),programs.end(),[](auto const& g){
         return g.name=="gbuffers_terrain"&&!g.shadow;
     }))return false;
-    // The reflected candidate contract supports indexed, non-instanced quads.
-    if(mode!=GL_TRIANGLES||instances!=1||count<=0||count%6||count>16384*6)return false;
-    GLboolean depthWrite=GL_FALSE,colorMask[4]{};
-    glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);
-    glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
-    if((!depthWrite&&!blended)||!glIsEnabled(GL_DEPTH_TEST)||(!graph&&blended)||
-       glIsEnabled(GL_STENCIL_TEST)||glIsEnabled(GL_RASTERIZER_DISCARD)||
-       glIsEnabled(GL_POLYGON_OFFSET_FILL)||glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE)||
-       !colorMask[0]||!colorMask[1]||!colorMask[2]||!colorMask[3])return false;
-    GLint viewport[4]{},samples=0;
-    glGetIntegerv(GL_VIEWPORT,viewport);glGetIntegerv(GL_SAMPLES,&samples);
-    if(samples||viewport[0]||viewport[1]||viewport[2]<=0||viewport[3]<=0||
-       viewport[2]>4096||viewport[3]>4096)return false;
-    // Replay uses the same viewport origin and dimensions as the native
-    // draw. Its actual scissor rectangle can therefore be preserved exactly
-    // (including the changing subrectangles observed on the phone).
-    const bool nativeScissor=glIsEnabled(GL_SCISSOR_TEST);
-    if(nativeScissor){
-        GLint scissor[4]{};glGetIntegerv(GL_SCISSOR_BOX,scissor);
-        if(scissor[2]<=0||scissor[3]<=0)return false;
-    }
-    GLfloat depthRange[2]{};glGetFloatv(GL_DEPTH_RANGE,depthRange);
-    if(depthRange[0]!=0||depthRange[1]!=1)return false;
-    GLint nativeFbo=0,nativeDepthFunc=0;
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&nativeFbo);
-    glGetIntegerv(GL_DEPTH_FUNC,&nativeDepthFunc);
-    if(direct&&nativeDepthFunc!=GL_LESS&&nativeDepthFunc!=GL_LEQUAL)return false;
     if(terrainReplay.ctx!=context||terrainReplay.surface!=pipelineSurface){
         releaseTerrainReplay();terrainReplay.ctx=context;terrainReplay.surface=pipelineSurface;
     }
@@ -2702,24 +2675,57 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         if(graph){++r.skipped;r.lastError=why;}else r.rejected=true;
         error=std::move(why);return false;
     };
+    // The reflected candidate contract supports indexed, non-instanced quads.
+    if(mode!=GL_TRIANGLES||instances!=1||count<=0||count%6||count>16384*6)
+        return fail("Unsupported native indexed quad draw");
+    GLboolean depthWrite=GL_FALSE,colorMask[4]{};
+    glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);
+    glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
+    if((!depthWrite&&!blended)||!glIsEnabled(GL_DEPTH_TEST)||(!graph&&blended)||
+       glIsEnabled(GL_STENCIL_TEST)||glIsEnabled(GL_RASTERIZER_DISCARD)||
+       (!graph&&(glIsEnabled(GL_POLYGON_OFFSET_FILL)||glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE)))||
+       !colorMask[0]||!colorMask[1]||!colorMask[2]||(!graph&&!colorMask[3]))
+        return fail("Unsupported native raster: depthWrite="+std::to_string(bool(depthWrite))+
+            " blend="+std::to_string(blended)+" rgba="+std::to_string(bool(colorMask[0]))+
+            std::to_string(bool(colorMask[1]))+std::to_string(bool(colorMask[2]))+std::to_string(bool(colorMask[3]))+
+            " stencil="+std::to_string(bool(glIsEnabled(GL_STENCIL_TEST))));
+    GLint viewport[4]{},samples=0;
+    glGetIntegerv(GL_VIEWPORT,viewport);glGetIntegerv(GL_SAMPLES,&samples);
+    if(samples||viewport[0]||viewport[1]||viewport[2]<=0||viewport[3]<=0||
+       viewport[2]>4096||viewport[3]>4096)return fail("Unsupported native terrain viewport");
+    // Replay uses the same viewport origin and dimensions as the native
+    // draw. Its actual scissor rectangle can therefore be preserved exactly
+    // (including the changing subrectangles observed on the phone).
+    const bool nativeScissor=glIsEnabled(GL_SCISSOR_TEST);
+    if(nativeScissor){
+        GLint scissor[4]{};glGetIntegerv(GL_SCISSOR_BOX,scissor);
+        if(scissor[2]<=0||scissor[3]<=0)return fail("Empty terrain scissor");
+    }
+    GLfloat depthRange[2]{};glGetFloatv(GL_DEPTH_RANGE,depthRange);
+    if(!graph&&(depthRange[0]!=0||depthRange[1]!=1))return fail("Nonstandard native depth range");
+    GLint nativeFbo=0,nativeDepthFunc=0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&nativeFbo);
+    glGetIntegerv(GL_DEPTH_FUNC,&nativeDepthFunc);
+    if(direct&&nativeDepthFunc!=GL_LESS&&nativeDepthFunc!=GL_LEQUAL)return false;
     if(r.info.faces+unsigned(count/6)>262144u||r.info.batches>=1024u)
         return fail("Terrain replay exceeded per-frame geometry budget");
     GLint current=0;glGetIntegerv(GL_CURRENT_PROGRAM,&current);
-    if(GLuint(current)!=nativeProgram||!zeroMeshContext(nativeProgram))return false;
+    if(GLuint(current)!=nativeProgram||!zeroMeshContext(nativeProgram))
+        return fail("Native program or MeshContext not compatible");
     shaderbridge::camera::Matrix model{},view{},projection{},inverse{};
     shaderbridge::camera::Projection validated;
     if(!readNativeMatrix(nativeProgram,"u_model[0]",model)&&
-       !readNativeMatrix(nativeProgram,"u_model",model))return false;
+       !readNativeMatrix(nativeProgram,"u_model",model))return fail("Missing native model matrix");
     // This observed layout stores a translation in u_model[0]. Reject a
     // different basis; do not reinterpret arbitrary native mesh transforms.
-    for(unsigned i=0;i<12;++i)if(std::abs(model[i]-(i%5==0?1.0f:0.0f))>1e-5f)return false;
+    for(unsigned i=0;i<12;++i)if(std::abs(model[i]-(i%5==0?1.0f:0.0f))>1e-5f)return fail("Nontranslation terrain model");
     if(std::abs(model[15]-1.0f)>1e-5f||
        !readNativeMatrix(nativeProgram,"u_view",view)||
        !readNativeMatrix(nativeProgram,"u_proj",projection)||
        !shaderbridge::camera::directProjection(projection,validated)||
-       !shaderbridge::camera::invert(view,inverse))return false;
+       !shaderbridge::camera::invert(view,inverse))return fail("Native view/projection matrices not compatible");
     if(std::abs(view[3])>1e-5f||std::abs(view[7])>1e-5f||
-       std::abs(view[11])>1e-5f||std::abs(view[15]-1.0f)>1e-5f)return false;
+       std::abs(view[11])>1e-5f||std::abs(view[15]-1.0f)>1e-5f)return fail("Nonaffine terrain view");
     GeometryHandle g,shadow;
     const std::string programName=blended?"gbuffers_water":"gbuffers_terrain";
     if(!acquireGeometryProgram(programName,g,error))return fail(error);
@@ -2805,7 +2811,10 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         }
         unsigned omitted=0;
         auto* partial=selectedSource.front().observedWorldTest?&omitted:nullptr;
-        bool mapped=shaderbridge::nativematerial::registry.map(selectedSource.front().blockRules,faces,origin,materialFaces,error,partial);
+        GLint front=GL_CCW,cull=GL_BACK;
+        glGetIntegerv(GL_FRONT_FACE,&front);glGetIntegerv(GL_CULL_FACE_MODE,&cull);
+        bool cubeLookup=partial&&!blended&&glIsEnabled(GL_CULL_FACE)&&cull==GL_BACK;
+        bool mapped=shaderbridge::nativematerial::registry.map(selectedSource.front().blockRules,faces,origin,materialFaces,error,partial,cubeLookup,front==GL_CW);
         r.skippedFaces+=omitted;
         if(!mapped)return fail(error);
     }
@@ -2832,7 +2841,23 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         if(view!=depthFrame.javaCamera->view||projection!=depthFrame.javaCamera->projection)
             return fail("Terrain graph camera changed within frame");
         WorldBatch batch;
-        if(!captureNativeRasterState(batch,error,true))return fail(error);
+        // Private Java targets have different color/depth attachments.
+        // Native alpha masking and polygon offsets must not mask their data.
+        NativeRasterState raster;
+        GLint cull=GL_BACK,front=GL_CCW;
+        glGetIntegerv(GL_CULL_FACE_MODE,&cull);glGetIntegerv(GL_FRONT_FACE,&front);
+        raster.cullMode=unsigned(cull);raster.frontFace=unsigned(front);
+        raster.depthFunc=GL_LEQUAL;
+        if(nativeScissor){std::array<int,4> box{};glGetIntegerv(GL_SCISSOR_BOX,box.data());raster.scissor=box;}
+        if(blended){
+            auto read=[&](GLenum name,unsigned& out){GLint v=0;glGetIntegerv(name,&v);out=unsigned(v);};
+            read(GL_BLEND_SRC_RGB,raster.srcRgb);read(GL_BLEND_DST_RGB,raster.dstRgb);
+            read(GL_BLEND_SRC_ALPHA,raster.srcAlpha);read(GL_BLEND_DST_ALPHA,raster.dstAlpha);
+            read(GL_BLEND_EQUATION_RGB,raster.equationRgb);read(GL_BLEND_EQUATION_ALPHA,raster.equationAlpha);
+            glGetFloatv(GL_BLEND_COLOR,raster.blendColor.data());
+        }
+        batch.blend=blended;batch.depthTest=true;batch.depthWrite=depthWrite;
+        batch.cull=glIsEnabled(GL_CULL_FACE);batch.raster=raster;
         if(!r.info.batches){
             auto fogLoc=glGetUniformLocation(nativeProgram,"FogColor");
             GLint n=0;glGetProgramiv(nativeProgram,GL_ACTIVE_UNIFORMS,&n);
@@ -2844,6 +2869,9 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
             }
             if(!found||fogLoc<0)return fail("Terrain graph requires observed fog color");
             glGetUniformfv(nativeProgram,fogLoc,r.scene.fogClear.data());
+            WorldUniform fog;fog.name="fogColor";fog.glType=GL_FLOAT_VEC3;
+            std::copy_n(r.scene.fogClear.begin(),3,fog.floats.begin());
+            if(!publishWorldUniforms({fog},error))return fail(error);
             r.scene.width=draw.width;r.scene.height=draw.height;r.nativeFbo=GLuint(nativeFbo);
         }
         auto bytes=std::uint64_t(vertices.size())*sizeof(mesh::JavaVertex)+indices.size()*sizeof(std::uint32_t);
@@ -3394,7 +3422,12 @@ bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error){
     {std::lock_guard lock(mu);if(pendingAction){error="Shader selection changed";return false;}}
     r.executed=true;
     SavedState saved;
+    const bool polygonOffset=glIsEnabled(GL_POLYGON_OFFSET_FILL);
+    const bool alphaCoverage=glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     bool ok=renderJavaWorldScene(r.scene,error);
+    if(polygonOffset)glEnable(GL_POLYGON_OFFSET_FILL);
+    if(alphaCoverage)glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     if(ok){
         requestedActive=true;
         ok=renderPipeline(r.scene.width,r.scene.height,error,0,false);

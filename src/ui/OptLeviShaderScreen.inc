@@ -321,8 +321,15 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
             std::string error;
             if(selected!=gOptShaderFiles.end() &&
                optBuildJavaPipeline(*selected,passes,error,gOptProfile)) {
+                const bool hasWorldGraph=!passes.empty()&&passes.front().shadowSettings&&
+                    std::any_of(passes.front().geometryPrograms.begin(),passes.front().geometryPrograms.end(),
+                        [](auto const& g){return g.name=="shadow"&&g.shadow;})&&
+                    std::any_of(passes.front().geometryPrograms.begin(),passes.front().geometryPrograms.end(),
+                        [](auto const& g){return g.name=="gbuffers_terrain"&&!g.shadow;});
+                if(hasWorldGraph)passes.front().observedWorldTest=true;
                 modmenu::android::shaderworld::requestPipeline(
                     std::move(passes),selected->path.filename().string()+
+                    (hasWorldGraph?" [World Test]":"")+
                     (gOptProfile.empty()?std::string{}:" ["+gOptProfile+"]"));
                 gOptSavedSelection=gOptShadersSelection;
                 gOptSavedEnabled=gOptPreviewEnabled;gOptSavedProfile=gOptProfile;

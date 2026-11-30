@@ -10,3 +10,7 @@ Use the complete OptLevi build from this branch, with an original BSL Java ZIP i
 6. Save the renderer log through Shaders > Log > Save log to Downloads. Record the selected BSL version/profile, whether the inset appeared, missing geometry or wrong colors, and stability. If the renderer reports a missing input, the native game remains visible; do not interpret that as successful BSL.
 
 The CI fixtures check GPU readback and preview isolation, not actual Minecraft or proprietary BSL execution. State-specific block mapping, sky, hand, entities, off-camera casters, complete scene coverage and pre-HUD integration remain incomplete.
+
+## Test 02 changes from device logs
+
+Apply also routes recognized shadow+terrain geometry graphs to the explicit live terrain test. The private Java raster path uses its own RGBA/depth semantics, and counts rejections instead of silently skipping draws. The exact TessVertex RVA comes from the provided Immersive Storms source. When available, an independent, bounded native block lookup resolves only full opaque cube faces from the actual loaded world on its callback thread, so those faces no longer require new chunk meshing. More complex geometry and unresolved state rules remain excluded. The inset remains intentionally partial; full-screen scene integration is not yet verified.

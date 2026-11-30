@@ -7,6 +7,9 @@
 #include <mutex>
 #include <optional>
 #include <limits>
+#include <cstdio>
+#include <cstring>
+#include <vector>
 #if defined(__ANDROID__)
 #include <fcntl.h>
 #include <unistd.h>
@@ -40,22 +43,48 @@ public:
 // come from the supplied Immersive Storms 1.26.66.1 Native.hpp/Mod.cpp.
 // Read only two small fields, never retain native object pointers. A
 // failed/blocked self-read leaves the shader camera unavailable.
+#if defined(__ANDROID__)
+inline bool readableLocalRange(std::uintptr_t start,std::size_t n){
+    struct Range{std::uintptr_t begin,end;};
+    struct MappingCache{std::vector<Range> ranges;Clock::time_point loaded{};};
+    thread_local MappingCache cache;
+    auto now=Clock::now();
+    auto contains=[&](){
+        for(auto const& r:cache.ranges)if(start>=r.begin&&start<r.end&&n<=r.end-start)return true;
+        return false;
+    };
+    if(now-cache.loaded<std::chrono::milliseconds(100))return contains();
+    cache.ranges.clear();cache.loaded=now;
+    auto* file=std::fopen("/proc/self/maps","r");if(!file)return false;
+    char line[1024];
+    while(std::fgets(line,sizeof(line),file)){
+        unsigned long long begin=0,end=0;char perms[5]{};
+        if(std::sscanf(line,"%llx-%llx %4s",&begin,&end,perms)==3&&perms[0]=='r'&&end>begin)
+            cache.ranges.push_back({std::uintptr_t(begin),std::uintptr_t(end)});
+    }
+    std::fclose(file);return contains();
+}
+#endif
 inline bool readSelf(std::uintptr_t base,std::size_t offset,void* dst,std::size_t n){
 #if defined(__ANDROID__)
     if(!base||!dst||!n)return false;
-    // Use ordinary file I/O instead of invoking an unverified raw syscall
-    // under Android's seccomp policy. If SELinux denies self-memory access,
-    // disable this camera source; do not attempt a permission bypass.
+    // Prefer a bounded self-read; when unavailable use only ordinary
+    // reads of source-backed callback objects in readable mappings.
+    // Never change page permissions or read any other process.
     struct SelfMemory {
         int fd=open("/proc/self/mem",O_RDONLY|O_CLOEXEC);
         ~SelfMemory(){if(fd>=0)close(fd);}
     };
     static SelfMemory mem;
-    if(mem.fd<0)return false;
     if(base>std::numeric_limits<std::uintptr_t>::max()-offset||
        base+offset>std::numeric_limits<std::uintptr_t>::max()-n||
        base+offset+n>std::uint64_t(std::numeric_limits<off_t>::max()))return false;
-    return pread(mem.fd,dst,n,static_cast<off_t>(base+offset))==static_cast<ssize_t>(n);
+    auto address=base+offset;
+    if(mem.fd>=0&&pread(mem.fd,dst,n,static_cast<off_t>(address))==static_cast<ssize_t>(n))return true;
+    if(!readableLocalRange(address,n))return false;
+    // These exact-build fields are already readable in this process.
+    // The native callback owns the object lifetime; no permissions changed.
+    std::memcpy(dst,reinterpret_cast<void const*>(address),n);return true;
 #else
     (void)base;(void)offset;(void)dst;(void)n;return false;
 #endif
