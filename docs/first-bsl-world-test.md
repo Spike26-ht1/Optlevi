@@ -36,3 +36,7 @@ The World Test button offers two distinct choices: Native inputs only, and Confi
 ### Repeated-frame and mobile attachment validation
 
 The full original BSL controlled draw must execute twice even when no native preview was presented between frames. The second frame uses a different mapped atlas and must visibly change the opaque output. Deferred graph readiness is independent of display status. Staged graph reflection is also used to allocate only required declared clear attachments, avoiding unused desktop formats in mobile LOW.
+
+### Continuous host regression
+
+The original BSL LOW fixture now renders 60 consecutive 160x90 frames with alternating terrain atlas colors, checks every transition using synchronized pixel readback, and reports measured host throughput excluding the first frame. It also exercises the actual controlled outdoor helper, checks rejection of missing mandatory camera/biome data, and verifies that a supplied nightVision value takes priority over assumed values. This is a controlled offscreen scene and is not a Minecraft Android performance benchmark.

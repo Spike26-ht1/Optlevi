@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +36,7 @@ static GLuint linkPair(std::string const& vs,std::string const& fs,std::string& 
 // G-buffer, deferred and composite implementation. The geometry, texture
 // and environment here are controlled test fixtures, not Minecraft data.
 // This function is never compiled into the Android mod.
+static constexpr int fixtureWidth=160,fixtureHeight=90;
 static bool drawBslFixture(unsigned frame,std::array<unsigned char,4>& rgba,std::string& error){
     using modmenu::android::shaderbridge::camera::Matrix;
     const Matrix view{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
@@ -42,7 +44,7 @@ static bool drawBslFixture(unsigned frame,std::array<unsigned char,4>& rgba,std:
     const Matrix proj{1,0,0,0, 0,1,0,0, 0,0,-(far+near)/(far-near),-1,
         0,0,-2*far*near/(far-near),0};
     if(!publishJavaCamera({0,64,0},view,proj,error)||
-       !beginJavaFrame(32,32,error)||!publishNativeBiome("minecraft:plains",error))return false;
+       !beginJavaFrame(fixtureWidth,fixtureHeight,error)||!publishNativeBiome("minecraft:plains",error))return false;
     std::vector<WorldUniform> values;
     auto real=[&](char const* name,float value){
         WorldUniform v;v.name=name;v.glType=GL_FLOAT;v.floats[0]=value;values.push_back(v);
@@ -51,17 +53,20 @@ static bool drawBslFixture(unsigned frame,std::array<unsigned char,4>& rgba,std:
         WorldUniform v;v.name=name;v.glType=GL_INT;v.ints[0]=value;values.push_back(v);
     };
     real("sunAngle",0.25f);real("rainStrength",0);real("thunderStrength",0);
-    real("blindness",0);real("darknessFactor",0);real("darknessLightFactor",0);
-    real("nightVision",0);real("wetness",0);
+    // Test the same explicit outdoor input helper used on Android.
+    // Supply one real fixture value to verify it is not overwritten.
+    real("nightVision",0.125f);real("wetness",0);
     integer("worldTime",6000);integer("worldDay",0);integer("moonPhase",0);
-    integer("isEyeInWater",0);integer("heldBlockLightValue",0);integer("heldBlockLightValue2",0);
     integer("blockEntityId",-1);
-    WorldUniform light;light.name="eyeBrightnessSmooth";light.glType=GL_INT_VEC2;
-    light.ints={0,240,0,0};values.push_back(light);
-    light.name="eyeBrightness";values.push_back(light);
-    WorldUniform relative;relative.name="relativeEyePosition";relative.glType=GL_FLOAT_VEC3;
-    values.push_back(relative);
     if(!publishWorldUniforms(values,error))return false;
+    std::string assumed;
+    if(!publishControlledOutdoorInputs(assumed,error))return false;
+    auto native=named(depthFrame.uniforms,"nightVision");
+    auto eyes=named(depthFrame.uniforms,"eyeBrightnessSmooth");
+    if(!native||native->floats[0]!=0.125f||!eyes||eyes->ints[0]!=0||eyes->ints[1]!=240||
+       assumed.find("nightVision")!=std::string::npos){
+        error="Controlled outdoor helper overwrote native input or failed to supply test inputs";return false;
+    }
     // An opaque stone face and an adjacent translucent water face are
     // independently mapped through the Java material and attribute ABI.
     auto face=[](std::string name,float x0,float x1,float z){
@@ -81,14 +86,14 @@ static bool drawBslFixture(unsigned frame,std::array<unsigned char,4>& rgba,std:
     GLuint atlas=0;glGenTextures(1,&atlas);glBindTexture(GL_TEXTURE_2D,atlas);
     const unsigned char stoneTexels[16]={150,140,110,255,130,120,100,255,160,150,120,255,120,110,90,255};
     const unsigned char blueTexels[16]={20,50,230,255,10,40,210,255,20,60,240,255,10,30,200,255};
-    const auto* texels=frame==0?stoneTexels:blueTexels;
+    const auto* texels=frame%2==0?stoneTexels:blueTexels;
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,texels);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     GeometryDraw terrain;terrain.program="gbuffers_terrain";terrain.terrainMesh=stone;terrain.useFrameCamera=true;
-    terrain.width=terrain.height=32;
+    terrain.width=fixtureWidth;terrain.height=fixtureHeight;
     terrain.textures2D={{"optGeometryAtlas",atlas},{"tex",atlas}};
     auto matrix=[&](char const* name,Matrix const& mat){
         WorldUniform u;u.name=name;u.glType=GL_FLOAT_MAT4;u.floats=mat;terrain.uniforms.push_back(u);
@@ -100,16 +105,16 @@ static bool drawBslFixture(unsigned frame,std::array<unsigned char,4>& rgba,std:
     auto shadow=terrain;shadow.program="shadow";shadow.useFrameCamera=false;
     auto translucent=terrain;translucent.program="gbuffers_water";translucent.terrainMesh=water;
     auto waterShadow=shadow;waterShadow.terrainMesh=water;
-    WorldScene scene;scene.width=scene.height=32;scene.fogClear={0.2f,0.4f,0.6f,1};
+    WorldScene scene;scene.width=fixtureWidth;scene.height=fixtureHeight;scene.fogClear={0.2f,0.4f,0.6f,1};
     WorldBatch opaque;opaque.geometry=terrain;scene.opaque.push_back(opaque);
     WorldBatch glass;glass.geometry=translucent;glass.blend=true;glass.depthWrite=false;scene.translucent.push_back(glass);
     scene.shadowOpaque.push_back(shadow);scene.shadowTranslucent.push_back(waterShadow);
     bool ok=renderJavaWorldScene(scene,error);
-    if(ok)ok=renderPipeline(32,32,error,0,false);
+    if(ok)ok=renderPipeline(fixtureWidth,fixtureHeight,error,0,false);
     if(ok){
         glBindFramebuffer(GL_READ_FRAMEBUFFER,passFbo);glReadBuffer(GL_COLOR_ATTACHMENT0);
         // Sample the opaque left part of the frame, away from the water.
-        glReadPixels(9,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
+        glReadPixels(fixtureWidth*9/32,fixtureHeight/2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
         if(glGetError()!=GL_NO_ERROR){error="Original BSL final readback failed";ok=false;}
         else if(rgba[0]==0&&rgba[1]==0&&rgba[2]==0){error="Original BSL fixture rendered black";ok=false;}
         else std::cout<<"Original BSL controlled frame "<<frame<<" final pixel: "<<int(rgba[0])<<","<<int(rgba[1])<<","<<int(rgba[2])<<"\n";
@@ -128,7 +133,7 @@ int main(int argc,char** argv){
         EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
     EGLConfig config{};EGLint found=0;
     if(!eglChooseConfig(d,attrs,&config,1,&found)||!found)return 3;
-    const EGLint surfaceAttrs[]={EGL_WIDTH,32,EGL_HEIGHT,32,EGL_NONE};
+    const EGLint surfaceAttrs[]={EGL_WIDTH,fixtureWidth,EGL_HEIGHT,fixtureHeight,EGL_NONE};
     const EGLint ctxAttrs[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
     EGLSurface surface=eglCreatePbufferSurface(d,config,surfaceAttrs);
     EGLContext ctx=eglCreateContext(d,config,EGL_NO_CONTEXT,ctxAttrs);
@@ -163,8 +168,9 @@ int main(int argc,char** argv){
     std::cout<<"\n";
     auto sources=passes.front().geometryPrograms;
     passes.front().observedWorldTest=true;
+    passes.front().controlledWorldTest=drawFixture;
     requestPipeline(std::move(passes),"Actual Java pack geometry compile");
-    beforeSwap(32,32);
+    beforeSwap(fixtureWidth,fixtureHeight);
     for(auto const& source:sources){
         if(source.name!="gbuffers_terrain"&&source.name!="gbuffers_water"&&source.name!="shadow")continue;
         Pass probe;probe.enabledProbe=source.enabledProbe;
@@ -187,23 +193,46 @@ int main(int argc,char** argv){
         std::cout<<"\n";
     }
     if(drawFixture&&!failures){
-        std::array<unsigned char,4> first{},second{};
-        if(!drawBslFixture(0,first,error)){
-            ++failures;std::cerr<<"Original BSL controlled scene execution: "<<error<<"\n";
-        }else{
-            // No native presentation occurs here. A later frame must still
-            // execute and respond to the changed mapped material texture.
-            beforeSwap(32,32);
-            if(!drawBslFixture(1,second,error)){
-                ++failures;std::cerr<<"Original BSL second frame: "<<error<<"\n";
-            }else if(std::abs(int(first[0])-int(second[0]))+
-                     std::abs(int(first[1])-int(second[1]))+
-                     std::abs(int(first[2])-int(second[2]))<8){
-                ++failures;std::cerr<<"Original BSL output did not respond to changed terrain atlas\n";
-            }else std::cout<<"Original BSL terrain/water/shadow/deferred/final two-frame execution: OK (controlled scene, not Android)\n";
+        constexpr unsigned frames=60;
+        std::array<unsigned char,4> previous{},current{};
+        std::string assumed;
+        if(publishControlledOutdoorInputs(assumed,error)){
+            ++failures;std::cerr<<"Controlled outdoor inputs accepted missing camera/biome\n";
         }
+        const auto* renderer=glGetString(GL_RENDERER);
+        std::cout<<"Continuous BSL host fixture "<<fixtureWidth<<"x"<<fixtureHeight
+                 <<"; renderer="<<(renderer?reinterpret_cast<char const*>(renderer):"unknown")<<"\n";
+        unsigned completed=0,changed=0;
+        double measuredSeconds=0;
+        for(unsigned frame=0;frame<frames&&!failures;++frame){
+            auto start=std::chrono::steady_clock::now();
+            if(!drawBslFixture(frame,current,error)){
+                ++failures;std::cerr<<"Original BSL frame "<<frame<<": "<<error<<"\n";break;
+            }
+            ++completed;
+            if(frame){
+                int delta=std::abs(int(previous[0])-int(current[0]))+
+                          std::abs(int(previous[1])-int(current[1]))+
+                          std::abs(int(previous[2])-int(current[2]));
+                if(delta>=8)++changed;
+                else {++failures;std::cerr<<"Unresponsive BSL output at frame "<<frame<<"\n";}
+            }
+            previous=current;
+            beforeSwap(fixtureWidth,fixtureHeight);
+            // readback synchronizes the draw; finish includes cleanup and
+            // frame rollover. Exclude initial shader/target initialization.
+            glFinish();
+            if(frame)measuredSeconds+=std::chrono::duration<double>(
+                std::chrono::steady_clock::now()-start).count();
+        }
+        std::cout<<"Original BSL continuous execution: "<<completed<<"/"<<frames
+                 <<" frames; material-responsive transitions="<<changed
+                 <<"; host FPS (excluding first frame)="
+                 <<(completed>1&&measuredSeconds>0?(completed-1)/measuredSeconds:0)
+                 <<" (software/host fixture, not Android FPS)\n";
+        if(completed!=frames||changed!=frames-1)++failures;
     }
-    requestDisable();beforeSwap(32,32);
+    requestDisable();beforeSwap(fixtureWidth,fixtureHeight);
     eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
     eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
     std::cout<<"Real pack linked stages="<<linked<<" failures="<<failures<<" (not a device draw test)\n";
