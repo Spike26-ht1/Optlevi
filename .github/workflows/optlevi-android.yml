@@ -89,6 +89,32 @@ permissions:
   contents: read
 
 jobs:
+  real-bsl-preflight:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download original BSL v10.1.8 from publisher CDN and verify exact user archive SHA1
+        run: |
+          python3 - <<'PY'
+          import urllib.request, json, hashlib, pathlib
+          sha="e89818c8827d0131c102fb480c3c3446624db0df"
+          def get(url):
+              return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent":"OptLevi/0.13 (shader compatibility CI)"}),timeout=30).read()
+          info=json.loads(get("https://api.modrinth.com/v2/version_file/"+sha+"?algorithm=sha1"))
+          file=next(f for f in info["files"] if f["hashes"]["sha1"]==sha)
+          assert file["url"].startswith("https://cdn.modrinth.com/"), "Not publisher CDN"
+          raw=get(file["url"])
+          assert hashlib.sha1(raw).hexdigest()==sha
+          pathlib.Path("/tmp/BSL_v10.1.8.zip").write_bytes(raw)
+          print("Exact BSL archive verified; no pack contents stored in repo or artifacts")
+          PY
+      - name: Compile actual BSL shader programs with OptLevi translator and Mesa GLES3
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev libstb-dev zlib1g-dev
+          g++ -std=c++17 -O2 -pthread -I src/android tests/java-real-pack-gles.cpp -lEGL -lGLESv2 -lz -o /tmp/optlevi-real-pack
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-real-pack /tmp/BSL_v10.1.8.zip LOW
+
   optlevi-arm64:
     runs-on: ubuntu-24.04
     steps:
