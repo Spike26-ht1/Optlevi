@@ -1385,7 +1385,7 @@ static void installMaterialHooks(bedrockbuild::Evidence const& evidence){
     std::lock_guard lock(installMu);
     if(materialHookAttempted)return;materialHookAttempted=true;
     auto build=uniqueGameSignature("? ? ? FC ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D1 ? ? ? B9 48 D0 3B D5 F3 03 05 AA");
-    auto block=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 53 D0 3B D5 F9 03 05 AA");
+    auto block=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 53 D0 3B D5 F9 03 05 AA");
     auto vertex=evidence.tessVertexAddress;
     // Source-backed ABI of BedrockTools GetBlockForTessellation. Do
     // not call a nonunique or unavailable native function.

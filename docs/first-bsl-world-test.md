@@ -14,3 +14,7 @@ The CI fixtures check GPU readback and preview isolation, not actual Minecraft o
 ## Test 02 changes from device logs
 
 Apply also routes recognized shadow+terrain geometry graphs to the explicit live terrain test. The private Java raster path uses its own RGBA/depth semantics, and counts rejections instead of silently skipping draws. The exact TessVertex RVA comes from the provided Immersive Storms source. When available, an independent, bounded native block lookup resolves only full opaque cube faces from the actual loaded world on its callback thread, so those faces no longer require new chunk meshing. More complex geometry and unresolved state rules remain excluded. The inset remains intentionally partial; full-screen scene integration is not yet verified.
+
+### BedrockTools 1.5.12 source cross-check
+
+The provided MIT source confirms the chunk-builder signature, block name and texture coordinate layouts. Corrected a missing AArch64 instruction group in the BlockTessellatorTessellateBlockInWorld pattern. The exact game ELF check and unique executable match remain mandatory. BSL LOW-profile GLES errors were mapped back to their original shader expressions in the supplied ZIP (shadow arithmetic, frame jitter, cloud thickness and water/fog expressions); the adapter applies explicit numeric conversions without replacing the shader algorithms.

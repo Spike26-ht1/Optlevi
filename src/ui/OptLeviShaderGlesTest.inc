@@ -277,6 +277,16 @@ static std::string optTranslateBslNumeric(std::string source){
     if(source.find("BSL Shaders v10 Series")==std::string::npos)return source;
     static const std::pair<char const*,char const*> rules[]={
         {"eyeBrightnessSmooth.y / 240.0","float(eyeBrightnessSmooth.y) / 240.0"},
+        {"frameCounter * 1.618","float(frameCounter) * 1.618"},
+        {"frameCounter * 0.5","float(frameCounter) * 0.5"},
+        {"/ shadowMapResolution","/ float(shadowMapResolution)"},
+        {"2048.0 / shadowMapResolution","2048.0 / float(shadowMapResolution)"},
+        {"(i + gradNoise)","(float(i) + gradNoise)"},
+        {"CLOUD_THICKNESS * CLOUD_SCALE","float(CLOUD_THICKNESS) * CLOUD_SCALE"},
+        {"float(i + dither)","(float(i) + dither)"},
+        {"cloudBlendOpacity == 0","cloudBlendOpacity == 0.0"},
+        {"0.25 * isEyeInWater","0.25 * float(isEyeInWater)"},
+        {"isEyeInWater == 0.0","isEyeInWater == 0"},
         {"2 * pi","2.0 * pi"},
         {"mc_Entity.x / 100","mc_Entity.x / 100.0"},
         {"abs(texMinMidCoord) * 2","abs(texMinMidCoord) * 2.0"},
