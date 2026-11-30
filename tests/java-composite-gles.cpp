@@ -1359,6 +1359,7 @@ void main(){
     color=vec4(g.rg,texture(shadowcolor0,vec2(0.5)).r*occlusion,1.0);
 }
 )");
+    graphDeferred.observedWorldTest=true;
     requestPipeline({graphDeferred,graphFinal},"Captured native terrain shadow/deferred graph");
     clearScene();beforeSwap(32,32);
     require(publishJavaCamera({0,0,3},replayView,p,captureError),"Captured graph camera publish failed");
@@ -1385,8 +1386,17 @@ void main(){
         "Captured graph shadow/deferred pixels incorrect");
     actual=pixel();require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
         std::abs(int(actual[2])-153)<=2,"Captured graph overwrote native world");
+    require(presentObservedWorldTest(32,32,captureError),"Explicit test inset failed");
+    actual=pixel();
+    require(std::abs(int(actual[0])-26)<=2&&std::abs(int(actual[1])-64)<=2&&
+        std::abs(int(actual[2])-191)<=2,"Test inset did not display actual shader output");
+    glReadPixels(2,2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
+        std::abs(int(actual[2])-153)<=2,"Test inset modified native pixels outside preview");
     beforeSwap(32,32);
-    require(!status().active,"Private graph claimed complete world");
+    require(status().active&&status().message.find("partial terrain")!=std::string::npos,
+        "Explicit test not distinguished from complete world");
+    require(!presentObservedWorldTest(32,32,captureError),"Stale test frame presented");
     // Direct color is explicitly opted in. It runs after the original draw
     // against real native depth, not against a guessed end-of-world marker.
     auto directPack=replayPack;

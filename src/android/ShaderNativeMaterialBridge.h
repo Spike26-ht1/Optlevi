@@ -134,8 +134,9 @@ public:
     bool map(std::vector<mesh::BlockRule> const& rules,
              std::vector<std::array<mesh::NativeVertex,4>> const& native,
              camera::Vec const& origin,std::vector<std::array<mesh::JavaVertex,4>>& out,
-             std::string& error){
+             std::string& error,unsigned* omitted=nullptr){
         std::lock_guard lock(mu);
+        if(omitted)*omitted=0;
         if(!world||native.empty()){error="No native mesher material provenance";return false;}
         std::vector<std::array<mesh::JavaVertex,4>> result;result.reserve(native.size());
         for(auto const& quad:native){
@@ -149,28 +150,33 @@ public:
             }
             if(!nativecamera::validEye(mid)){error="Invalid native material position";return false;}
             Cell base{};for(unsigned i=0;i<3;++i)base[i]=int(std::floor(mid[i]));
-            Entry const* matched=nullptr;
+            Entry const* matched=nullptr;bool ambiguous=false;
             for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
                 auto it=blocks.find({base[0]+x,base[1]+y,base[2]+z});
                 if(it==blocks.end())continue;
                 for(auto const& e:it->second)
                     if(std::any_of(e.faces.begin(),e.faces.end(),[&](auto const& face){return sameFace(face,query);})){
                         if(matched&&(matched->name!=e.name||matched->cell!=e.cell)){
-                            error="Ambiguous native material provenance";return false;
+                            if(!omitted){error="Ambiguous native material provenance";return false;}
+                            ambiguous=true;
                         }
                         matched=&e;
                     }
             }
             int id=0;
-            if(!matched||!independentMaterial(rules,matched->name,id)){
+            if(ambiguous||!matched||!independentMaterial(rules,matched->name,id)){
+                if(omitted){++*omitted;continue;}
                 error=matched?"Unresolved native block state: "+matched->name:"No matching native mesher face";return false;
             }
             mesh::V3 center{};
             for(unsigned i=0;i<3;++i)center[i]=float(double(matched->cell[i])+0.5-origin[i]);
             std::array<mesh::JavaVertex,4> mapped{};
-            if(!mesh::translateQuad(quad,center,id,mapped,error))return false;
+            if(!mesh::translateQuad(quad,center,id,mapped,error)){
+                if(omitted){++*omitted;continue;}return false;
+            }
             result.push_back(mapped);
         }
+        if(result.empty()){error="No proven native block faces in batch";return false;}
         out=std::move(result);error.clear();return true;
     }
 };

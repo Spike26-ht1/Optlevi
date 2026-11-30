@@ -64,6 +64,9 @@ struct Pass {
     // Explicit pack contract: terrain colortex0 is display-ready color.
     // No deferred/composite graph or shadow/material emulation in this mode.
     bool directTerrainColor=false;
+    // UI-only opt-in for a partial real-world preview. Never imported
+    // from shader properties and never presented as a complete world.
+    bool observedWorldTest=false;
     // Clear=false history is reflected via enabledProbe; no history buffer
     // is usable without an actual writer in the graph.
 };
@@ -249,6 +252,9 @@ struct ObservedTerrainBuffers {
 bool observedTerrainBuffers(ObservedTerrainBuffers& out);
 // Private output only, valid on the render thread until the next swap.
 bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error);
+// Only the explicit World Test mode can copy its successful private output
+// to an inset of the native framebuffer; the rest of the frame is unchanged.
+bool presentObservedWorldTest(int width,int height,std::string& error);
 // The adapter owns stable chunk/batch identity and revision. Revision MUST
 // change if any mapped input changes (including local positions, block state,
 // light, UV, topology). Per-draw terrainOffset does not invalidate local meshes.

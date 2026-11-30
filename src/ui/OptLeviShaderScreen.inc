@@ -128,7 +128,7 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
     // One-click first-party pack: the actual Java parser and world renderer
     // are used, not the independent synthetic GLES thumbnail preview.
     if(ofButton("##nativefx","Activate NativeFX (Mobile)",
-                {left,barY+line+4*u},{w,30*u},u)){
+                {left,barY+line+4*u},{w*0.54f-3*u,30*u},u)){
         std::string file="OptLevi-NativeFX-1.1.zip";
         auto target=ofShaderpacksPath()/file;
         OptPackInfo pack;pack.path=target;pack.folder=false;
@@ -145,6 +145,30 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
             gOptImportStatus=error.empty()?
                 "Bundled NativeFX missing from mod shaderpacks folder":error;
             modmenu::android::shaderdiagnostics::record("Shader request rejected",gOptImportStatus);
+        }
+    }
+    if(ofButton("##java_world_test","World Test (BSL)",
+                {left+w*0.54f+3*u,barY+line+4*u},{w*0.46f-3*u,30*u},u,
+                !gOptShadersSelection.empty()&&gOptPreviewEnabled)){
+        auto selected=std::find_if(gOptShaderFiles.begin(),gOptShaderFiles.end(),
+            [](auto const& p){return p.path.filename().string()==gOptShadersSelection;});
+        std::vector<modmenu::android::shaderworld::Pass> passes;std::string error;
+        if(selected!=gOptShaderFiles.end()&&optBuildJavaPipeline(*selected,passes,error,gOptProfile)&&
+           !passes.empty()&&passes.front().shadowSettings&&
+           std::any_of(passes.front().geometryPrograms.begin(),passes.front().geometryPrograms.end(),
+                       [](auto const& g){return g.name=="shadow"&&g.shadow;})&&
+           std::any_of(passes.front().geometryPrograms.begin(),passes.front().geometryPrograms.end(),
+                       [](auto const& g){return g.name=="gbuffers_terrain"&&!g.shadow;})){
+            passes.front().observedWorldTest=true;
+            modmenu::android::shaderworld::requestPipeline(std::move(passes),
+                gOptShadersSelection+" [World Test]");
+            gOptSavedSelection=gOptShadersSelection;gOptSavedEnabled=gOptPreviewEnabled;
+            gOptSavedProfile=gOptProfile;
+            gOptImportStatus="World Test: partial live terrain inset. Disable and Apply to stop.";
+            gOptShadersVisible=false;
+        }else{
+            gOptImportStatus=error.empty()?"World Test requires Java terrain and shadow programs":error;
+            modmenu::android::shaderdiagnostics::record("World Test rejected",gOptImportStatus);
         }
     }
     float listTop=barY+2*line+11*u;

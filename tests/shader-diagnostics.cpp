@@ -165,6 +165,9 @@ int main(){
     rules.pop_back();
     auto altered=nativeFace;altered[0].packedUV[0]=0.1f;
     assert(!provenance.map(rules,{altered},{16,32,-16},mapped,materialError));
+    unsigned omitted=0;
+    assert(provenance.map(rules,{nativeFace,altered},{16,32,-16},mapped,materialError,&omitted));
+    assert(omitted==1&&mapped.size()==1&&mapped[0][0].entity[0]==42);
     auto conflict=entry;conflict.name="minecraft:glass";
     provenance.submit(provenance.generation(),{conflict});
     assert(!provenance.map(rules,{nativeFace},{16,32,-16},mapped,materialError));

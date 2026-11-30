@@ -1217,6 +1217,10 @@ void requestPipeline(std::vector<Pass> passes,std::string label) {
         if(p.customUniforms.size()>256)badImages=true;
         if(p.shadowSettings&&(i!=0||!shaderbridge::camera::validShadowSettings(*p.shadowSettings)))badImages=true;
         if(p.nativeTerrainPhase&&(i!=0||!p.geometryPrograms.empty()||p.shadowSettings))badImages=true;
+        if(p.observedWorldTest&&(i!=0||p.nativeTerrainPhase||p.directTerrainColor||!p.shadowSettings||
+            std::none_of(p.geometryPrograms.begin(),p.geometryPrograms.end(),[](auto const& g){return g.name=="shadow"&&g.shadow;})||
+            std::none_of(p.geometryPrograms.begin(),p.geometryPrograms.end(),[](auto const& g){return g.name=="gbuffers_terrain"&&!g.shadow;})))
+            badImages=true;
         if(p.directTerrainColor&&(i!=0||p.nativeTerrainPhase||p.shadowSettings||p.deferred||
            passes.size()!=1||!p.finalPass||p.targets!=std::vector<unsigned>{0}||
            p.geometryPrograms.size()!=1||p.geometryPrograms.front().name!="gbuffers_terrain"||
@@ -2589,7 +2593,8 @@ struct TerrainReplayState {
     ObservedTerrainBuffers info;
     std::uint64_t bytes=0,queuedBytes=0;
     bool rejected=false,graph=false,executed=false,graphOk=false;
-    unsigned skipped=0;
+    unsigned skipped=0,skippedFaces=0;
+    std::string lastError;
     GLuint nativeFbo=0;
     WorldScene scene;
     std::vector<CachedTerrainMesh> meshes;
@@ -2693,7 +2698,10 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     auto& r=terrainReplay;
     r.graph=graph;
     if(r.rejected||r.executed)return false;
-    auto fail=[&](std::string why){if(graph)++r.skipped;else r.rejected=true;error=std::move(why);return false;};
+    auto fail=[&](std::string why){
+        if(graph){++r.skipped;r.lastError=why;}else r.rejected=true;
+        error=std::move(why);return false;
+    };
     if(r.info.faces+unsigned(count/6)>262144u||r.info.batches>=1024u)
         return fail("Terrain replay exceeded per-frame geometry budget");
     GLint current=0;glGetIntegerv(GL_CURRENT_PROGRAM,&current);
@@ -2795,12 +2803,16 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
            !shaderbridge::nativecamera::chunkOrigin(depthFrame.javaCamera->eye,model,origin)){
             return fail("Java terrain requires native block metadata and correlated absolute camera");
         }
-        if(!shaderbridge::nativematerial::registry.map(selectedSource.front().blockRules,faces,origin,materialFaces,error))
-            return fail(error);
+        unsigned omitted=0;
+        auto* partial=selectedSource.front().observedWorldTest?&omitted:nullptr;
+        bool mapped=shaderbridge::nativematerial::registry.map(selectedSource.front().blockRules,faces,origin,materialFaces,error,partial);
+        r.skippedFaces+=omitted;
+        if(!mapped)return fail(error);
     }
     std::vector<mesh::JavaVertex> vertices;std::vector<std::uint32_t> indices;
     vertices.reserve(faces.size()*4);indices.reserve(faces.size()*6);
-    for(std::size_t i=0;i<faces.size();++i){
+    const auto mappedCount=needsMaterial?materialFaces.size():faces.size();
+    for(std::size_t i=0;i<mappedCount;++i){
         std::array<mesh::JavaVertex,4> mapped{};
         if(needsMaterial)mapped=materialFaces[i];
         else if(!mesh::translateQuadGeometry(faces[i],mapped,error))return fail(error);
@@ -2847,7 +2859,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         if(blended){r.scene.translucent.push_back(std::move(batch));r.scene.shadowTranslucent.push_back(std::move(caster));}
         else{r.scene.opaque.push_back(std::move(batch));r.scene.shadowOpaque.push_back(std::move(caster));}
         r.info.width=draw.width;r.info.height=draw.height;
-        ++r.info.batches;r.info.faces+=unsigned(faces.size());error.clear();return true;
+        ++r.info.batches;r.info.faces+=unsigned(mappedCount);error.clear();return true;
     }
     // No borrowed native buffers survive this call.
     SavedState saved;
@@ -3396,6 +3408,35 @@ bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error){
     return ok;
 }
 
+bool presentObservedWorldTest(int width,int height,std::string& error){
+    OwnedGpuScope owned;
+    auto const& r=terrainReplay;
+    if(selectedSource.empty()||!selectedSource.front().observedWorldTest||
+       !r.graphOk||!r.executed||!passFbo||!glIsFramebuffer(passFbo)||
+       r.ctx!=eglGetCurrentContext()||r.surface!=eglGetCurrentSurface(EGL_DRAW)||
+       width!=r.scene.width||height!=r.scene.height||width<16||height<16){
+        error="No current private Java test frame";return false;
+    }
+    {std::lock_guard lock(mu);if(pendingAction){error="Shader selection changed";return false;}}
+    SavedState saved;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
+    GLint samples=0,draw=0;glGetIntegerv(GL_SAMPLES,&samples);glGetIntegerv(GL_DRAW_BUFFER0,&draw);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,passFbo);glReadBuffer(GL_COLOR_ATTACHMENT0);
+    if(samples>1||draw!=GL_BACK||glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE||
+       glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE||glGetError()!=GL_NO_ERROR){
+        saved.restore();error="Unsupported native test preview framebuffer";return false;
+    }
+    // Center the half-size comparison image. Do not replace the whole
+    // framebuffer or claim a verified pre-HUD boundary.
+    glDisable(GL_SCISSOR_TEST);
+    int x=width/4,y=height/4;
+    glBlitFramebuffer(0,0,width,height,x,y,x+width/2,y+height/2,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+    bool ok=glGetError()==GL_NO_ERROR;
+    saved.restore();
+    if(!ok){error="Cannot display private Java test image";return false;}
+    error.clear();return true;
+}
+
 void beforeSwap(int width,int height) {
     OwnedGpuScope owned;
     EGLContext now=eglGetCurrentContext();
@@ -3407,8 +3448,10 @@ void beforeSwap(int width,int height) {
         terrainReplay.surface==surface?terrainReplay.info.batches:0;
     const bool directRejected=terrainReplay.rejected;
     const bool candidateGraph=terrainReplay.graph&&terrainReplay.ctx==now&&terrainReplay.surface==surface;
-    bool candidateOk=terrainReplay.graphOk;
+    bool candidateOk=terrainReplay.graphOk,previewOk=false;
+    const bool testSelected=!selectedSource.empty()&&selectedSource.front().observedWorldTest;
     std::string candidateError;
+    auto testStart=std::chrono::steady_clock::now();
     if(candidateGraph&&!terrainReplay.executed){
         unsigned privateFbo=0;
         candidateOk=executeObservedTerrainGraph(privateFbo,candidateError);
@@ -3416,6 +3459,14 @@ void beforeSwap(int width,int height) {
             "Actual captured terrain through shadow + world + final stages, private output; batches="+
             std::to_string(terrainReplay.info.batches)+" skipped="+std::to_string(terrainReplay.skipped),true);
     }
+    if(candidateGraph&&candidateOk&&testSelected)
+        previewOk=presentObservedWorldTest(width,height,candidateError);
+    const auto testCounts="batches="+std::to_string(terrainReplay.info.batches)+
+        " faces="+std::to_string(terrainReplay.info.faces)+
+        " skipped batches="+std::to_string(terrainReplay.skipped)+
+        " unmatched faces="+std::to_string(terrainReplay.skippedFaces);
+    if(!candidateOk&&!terrainReplay.lastError.empty())
+        candidateError+="; last draw: "+terrainReplay.lastError;
     if(terrainReplay.fbo&&terrainReplay.info.batches&&!terrainReplay.rejected)
         shaderdiagnostics::record("Java terrain replay",
             "Translated geometry drawn into private G-buffer; batches="+
@@ -3470,6 +3521,24 @@ void beforeSwap(int width,int height) {
         {std::lock_guard lock(mu);++renderMetrics.waitingFrames;}
         renderedFrame=false;
         statusMessage(false,"Incomplete native world transaction; vanilla preserved");
+        return;
+    }
+    if((testSelected&&action==0)||(action==1&&!selectedSource.empty()&&selectedSource.front().observedWorldTest)){
+        consumeDepth.rendered=candidateOk;
+        requestedActive=previewOk;
+        {
+            std::lock_guard lock(mu);
+            renderMetrics.width=width;renderMetrics.height=height;
+            if(previewOk){
+                ++renderMetrics.presentedFrames;
+                auto ms=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-testStart).count();
+                renderMetrics.lastCpuMs=ms;
+                renderMetrics.averageCpuMs=renderMetrics.presentedFrames==1?ms:renderMetrics.averageCpuMs*0.9f+ms*0.1f;
+            }else ++renderMetrics.waitingFrames;
+        }
+        statusMessage(previewOk,previewOk?"World Test inset (partial terrain; not full BSL): "+testCounts:
+            "World Test waiting: "+(candidateError.empty()?std::string("enter Overworld and load fresh chunks"):candidateError)+
+            "; vanilla preserved; "+testCounts);
         return;
     }
     if(candidateGraph&&action==0){

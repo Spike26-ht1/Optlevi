@@ -1,0 +1,12 @@
+# First BSL world test (ARM64 / Bedrock 1.26.66.1)
+
+Use the complete OptLevi build from this branch, with an original BSL Java ZIP imported through the shader menu. This is an explicit, partial live-world test, not a full Java-compatible renderer. No MaterialBinLoader changes are required.
+
+1. Back up your worlds and keep the previously working OptLevi package. Import the new .levipack via LeviLauncher and enable it.
+2. Open an Overworld test world. Use a low render distance and a simple terrain area. Open Shaders, import BSL, select it and choose a low profile if offered by the actual pack.
+3. Press **World Test (BSL)** (not the synthetic Test GLES Shader button and not Apply). The menu closes. Load newly meshed terrain by walking into fresh chunks; pre-existing meshes may lack provenance.
+4. If the actual translated graph succeeds, the center half-size inset shows the current captured terrain after Java shadow, G-buffer, deferred and final stages. The rest of the native frame remains visible. Unproven faces are omitted, not assigned invented material IDs. The inset may cover part of the HUD; no pre-HUD boundary is asserted.
+5. To stop, reopen Shaders, switch Shaders to Disabled and press Apply. If the game becomes unstable, disable OptLevi in LeviLauncher.
+6. Save the renderer log through Shaders > Log > Save log to Downloads. Record the selected BSL version/profile, whether the inset appeared, missing geometry or wrong colors, and stability. If the renderer reports a missing input, the native game remains visible; do not interpret that as successful BSL.
+
+The CI fixtures check GPU readback and preview isolation, not actual Minecraft or proprietary BSL execution. State-specific block mapping, sky, hand, entities, off-camera casters, complete scene coverage and pre-HUD integration remain incomplete.
