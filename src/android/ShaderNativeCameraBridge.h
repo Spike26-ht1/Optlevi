@@ -8,8 +8,7 @@
 #include <optional>
 #include <limits>
 #if defined(__ANDROID__)
-#include <sys/uio.h>
-#include <sys/syscall.h>
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -42,12 +41,22 @@ public:
 // Read only two small fields, never retain native object pointers. A
 // failed/blocked self-read leaves the shader camera unavailable.
 inline bool readRendererEye(void* level,camera::Vec& output){
-#if defined(__ANDROID__) && defined(SYS_process_vm_readv)
+#if defined(__ANDROID__)
+    if(!level)return false;
+    // Use ordinary file I/O instead of invoking an unverified raw syscall
+    // under Android's seccomp policy. If SELinux denies self-memory access,
+    // disable this camera source; do not attempt a permission bypass.
+    struct SelfMemory {
+        int fd=open("/proc/self/mem",O_RDONLY|O_CLOEXEC);
+        ~SelfMemory(){if(fd>=0)close(fd);}
+    };
+    static SelfMemory mem;
+    if(mem.fd<0)return false;
     auto read=[](std::uintptr_t base,std::size_t offset,void* dst,std::size_t n){
         if(!base||base>std::numeric_limits<std::uintptr_t>::max()-offset||
-           base+offset>std::numeric_limits<std::uintptr_t>::max()-n)return false;
-        iovec local{dst,n},remote{reinterpret_cast<void*>(base+offset),n};
-        return syscall(SYS_process_vm_readv,getpid(),&local,1,&remote,1,0)==long(n);
+           base+offset>std::numeric_limits<std::uintptr_t>::max()-n||
+           base+offset+n>std::uint64_t(std::numeric_limits<off_t>::max()))return false;
+        return pread(mem.fd,dst,n,static_cast<off_t>(base+offset))==static_cast<ssize_t>(n);
     };
     std::uintptr_t renderer=0;
     std::array<float,3> position{};
