@@ -2848,6 +2848,9 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         glGetIntegerv(GL_CULL_FACE_MODE,&cull);glGetIntegerv(GL_FRONT_FACE,&front);
         raster.cullMode=unsigned(cull);raster.frontFace=unsigned(front);
         raster.depthFunc=GL_LEQUAL;
+        raster.equationRgb=raster.equationAlpha=GL_FUNC_ADD;
+        raster.srcRgb=raster.srcAlpha=GL_ONE;
+        raster.dstRgb=raster.dstAlpha=GL_ZERO;
         if(nativeScissor){std::array<int,4> box{};glGetIntegerv(GL_SCISSOR_BOX,box.data());raster.scissor=box;}
         if(blended){
             auto read=[&](GLenum name,unsigned& out){GLint v=0;glGetIntegerv(name,&v);out=unsigned(v);};

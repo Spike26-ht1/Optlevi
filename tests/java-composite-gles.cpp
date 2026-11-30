@@ -1369,6 +1369,10 @@ void main(){
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,replayTextures[1]);
     glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,replayTextures[0]);
     glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);
+    // Native alpha color masking and a polygon offset must not prevent
+    // independent Java G-buffer/shadow geometry from being submitted.
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
     if(!replayObservedTerrainDraw(rp,6,1,GL_TRIANGLES,GL_UNSIGNED_SHORT,2,0,captureError)){
         std::cerr<<"Captured graph batch: "<<captureError<<"\n";
         require(false,"Captured graph batch failed");
@@ -1378,6 +1382,12 @@ void main(){
         std::cerr<<"Captured graph execution: "<<captureError<<"\n";
         require(false,"Captured graph execution failed");
     }
+    GLboolean colorMask[4]{};
+    glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
+    require(colorMask[0]&&colorMask[1]&&colorMask[2]&&!colorMask[3]&&
+        glIsEnabled(GL_POLYGON_OFFSET_FILL),"Private graph leaked native raster state");
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glDisable(GL_POLYGON_OFFSET_FILL);
     require(graphFbo!=0&&glIsFramebuffer(graphFbo),"Missing private graph output");
     glBindFramebuffer(GL_FRAMEBUFFER,graphFbo);glReadBuffer(GL_COLOR_ATTACHMENT0);
     glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
