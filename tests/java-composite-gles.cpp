@@ -1213,8 +1213,9 @@ precision highp float;
 in vec4 tint;
 in vec2 uv,lightUV;
 uniform sampler2D s_MatTexture,s_LightMapTexture;
+uniform vec4 FogColor;
 layout(location=0) out vec4 color;
-void main(){color=tint*texture(s_MatTexture,uv)*texture(s_LightMapTexture,lightUV);}
+void main(){color=mix(tint*texture(s_MatTexture,uv)*texture(s_LightMapTexture,lightUV),FogColor,0.00001);}
 )");
     GLuint rp=glCreateProgram();glAttachShader(rp,rv);glAttachShader(rp,rf);glLinkProgram(rp);
     glDeleteShader(rv);glDeleteShader(rf);
@@ -1325,6 +1326,67 @@ void main(){color=tint*texture(s_MatTexture,uv)*texture(s_LightMapTexture,lightU
     require(!replayObservedTerrainDraw(rp,6,1,GL_TRIANGLES,GL_UNSIGNED_SHORT,2,0,captureError)&&
         captureError.find("native block metadata")!=std::string::npos&&
         !observedTerrainBuffers(replayOutput),"Missing block identity was fabricated");
+    // Exercise the same captured GLES quad as a real shadow caster and
+    // opaque G-buffer producer, then run deferred and final shader stages.
+    // This fixture is original synthetic GLSL, not a BSL/device claim.
+    Pass graphDeferred=deferred;
+    graphDeferred.geometryPrograms={replayTerrain};
+    auto graphSettings=settings;
+    graphSettings.resolution=32;graphSettings.distance=4;
+    graphSettings.nearPlane=-10;graphSettings.farPlane=10;
+    graphSettings.rotation=-90;graphSettings.interval=0;
+    graphDeferred.shadowSettings=graphSettings;
+    graphDeferred.geometryPrograms.push_back({"shadow",R"(#version 300 es
+precision highp float;
+in vec4 optPosition;
+uniform mat4 optModelViewProjection;
+uniform vec3 optTerrainOffset;
+void main(){gl_Position=optModelViewProjection*vec4(optPosition.xyz+optTerrainOffset,1.0);}
+)",R"(#version 300 es
+precision highp float;
+layout(location=0) out vec4 optRouteTarget0;
+void main(){optRouteTarget0=vec4(0.75,0.5,0.25,1.0);}
+)",true});
+    Pass graphFinal=end;
+    graphFinal.fragment=fragment(R"(
+uniform sampler2D colortex0;
+uniform sampler2D shadowcolor0;
+uniform highp sampler2DShadow shadowtex0;
+layout(location=0) out vec4 color;
+void main(){
+    vec4 g=texture(colortex0,texcoord);
+    float occlusion=1.0-texture(shadowtex0,vec3(0.5,0.5,0.9));
+    color=vec4(g.rg,texture(shadowcolor0,vec2(0.5)).r*occlusion,1.0);
+}
+)");
+    requestPipeline({graphDeferred,graphFinal},"Captured native terrain shadow/deferred graph");
+    clearScene();beforeSwap(32,32);
+    require(publishJavaCamera({0,0,3},replayView,p,captureError),"Captured graph camera publish failed");
+    require(publishWorldUniforms({realSun},captureError),"Captured graph sun publish failed");
+    glUseProgram(rp);glBindVertexArray(replayVao);
+    glUniform4f(glGetUniformLocation(rp,"FogColor"),0.2f,0.4f,0.6f,1.0f);
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,replayTextures[1]);
+    glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,replayTextures[0]);
+    glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);
+    if(!replayObservedTerrainDraw(rp,6,1,GL_TRIANGLES,GL_UNSIGNED_SHORT,2,0,captureError)){
+        std::cerr<<"Captured graph batch: "<<captureError<<"\n";
+        require(false,"Captured graph batch failed");
+    }
+    unsigned graphFbo=0;
+    if(!executeObservedTerrainGraph(graphFbo,captureError)){
+        std::cerr<<"Captured graph execution: "<<captureError<<"\n";
+        require(false,"Captured graph execution failed");
+    }
+    require(graphFbo!=0&&glIsFramebuffer(graphFbo),"Missing private graph output");
+    glBindFramebuffer(GL_FRAMEBUFFER,graphFbo);glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(glGetError()==GL_NO_ERROR&&std::abs(int(actual[0])-26)<=2&&
+        std::abs(int(actual[1])-64)<=2&&std::abs(int(actual[2])-191)<=2,
+        "Captured graph shadow/deferred pixels incorrect");
+    actual=pixel();require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
+        std::abs(int(actual[2])-153)<=2,"Captured graph overwrote native world");
+    beforeSwap(32,32);
+    require(!status().active,"Private graph claimed complete world");
     // Direct color is explicitly opted in. It runs after the original draw
     // against real native depth, not against a guessed end-of-world marker.
     auto directPack=replayPack;

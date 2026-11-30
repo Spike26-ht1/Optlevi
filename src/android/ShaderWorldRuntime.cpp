@@ -2588,7 +2588,7 @@ struct TerrainReplayState {
     std::vector<GLuint> colors;
     ObservedTerrainBuffers info;
     std::uint64_t bytes=0,queuedBytes=0;
-    bool rejected=false,graph=false,executed=false;
+    bool rejected=false,graph=false,executed=false,graphOk=false;
     unsigned skipped=0;
     GLuint nativeFbo=0;
     WorldScene scene;
@@ -2841,6 +2841,8 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         draw.vao=temporary.vao;draw.count=temporary.count;draw.indexType=GL_UNSIGNED_INT;
         batch.geometry=draw;
         auto caster=draw;caster.program="shadow";
+        // Keep the camera matrices needed by pack uniforms, but the legacy
+        // gl_ModelViewProjectionMatrix is replaced by renderShadowScene.
         r.meshes.push_back(temporary);r.queuedBytes+=temporary.bytes;terrainMeshBytes+=temporary.bytes;
         if(blended){r.scene.translucent.push_back(std::move(batch));r.scene.shadowTranslucent.push_back(std::move(caster));}
         else{r.scene.opaque.push_back(std::move(batch));r.scene.shadowOpaque.push_back(std::move(caster));}
@@ -3387,6 +3389,7 @@ bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error){
     }
     saved.restore();
     if(ok)framebuffer=passFbo;
+    r.graphOk=ok;
     // Only an explicit native provider may claim or present a complete frame.
     requestedActive=false;
     worldSceneRendered=false;
@@ -3404,7 +3407,7 @@ void beforeSwap(int width,int height) {
         terrainReplay.surface==surface?terrainReplay.info.batches:0;
     const bool directRejected=terrainReplay.rejected;
     const bool candidateGraph=terrainReplay.graph&&terrainReplay.ctx==now&&terrainReplay.surface==surface;
-    bool candidateOk=false;
+    bool candidateOk=terrainReplay.graphOk;
     std::string candidateError;
     if(candidateGraph&&!terrainReplay.executed){
         unsigned privateFbo=0;
