@@ -24,3 +24,5 @@ The provided BedrockTools 1.5.12 Motion Blur source (`src/modules/visual/motionb
 ### Native biome inputs
 
 BedrockTools 1.5.12 (MIT, Copyright (c) 2026 RadiantByte), DebugMenu, `Signatures.cpp`, `World.hpp` and `Render.hpp` establish the biome getter and name field layout. The client callback reads the actual player's biome in a loaded chunk; only recognized vanilla cross-edition names resolve symbolic `in(biome, BIOME_...)` expressions. No numeric Java registry ID is guessed. Missing or add-on biome names remain unavailable. The ordinary BlockSourceGetBlock and GetBlockForTessellation fallback calls use their separate signatures. Eye light, held light, player effects and camera-head offset still require independent producers.
+
+The independent BSL preflight now additionally exercises the original LOW-profile shadow, opaque and translucent programs, deferred passes and final output with a controlled mapped stone/water scene. All fixture values live only in the host test. This tests real shader execution and readback, but does not stand in for native Android inputs or prove device compatibility.

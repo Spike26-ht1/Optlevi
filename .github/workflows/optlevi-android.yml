@@ -115,7 +115,7 @@ jobs:
           mkdir -p /tmp/optlevi-headers/stb
           curl -fsSL --retry 3 -o /tmp/optlevi-headers/stb/stb_image.h https://raw.githubusercontent.com/nothings/stb/5736b15f7ea0ffb08dd38af21067c314d6a3aae9/stb_image.h
           g++ -std=c++17 -O2 -pthread -I /tmp/optlevi-headers -I src/android tests/java-real-pack-gles.cpp -lEGL -lGLESv2 -lz -o /tmp/optlevi-real-pack
-          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-real-pack /tmp/BSL_v10.1.8.zip LOW
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-real-pack /tmp/BSL_v10.1.8.zip LOW --draw-bsl
 
   optlevi-arm64:
     runs-on: ubuntu-24.04
