@@ -56,13 +56,18 @@ nativecamera::Mailbox cameraMailbox;
 nativecamera::EnvironmentMailbox environmentMailbox;
 std::atomic<std::uintptr_t> currentDimension{0};
 using GetBlockFn=const void*(*)(void*,const nativematerial::Cell*,std::int32_t);
+using GetPlainBlockFn=const void*(*)(void*,const nativematerial::Cell&);
+using GetBiomeFn=void*(*)(void*,const nativematerial::Cell&);
 std::atomic<GetBlockFn> getBlockForLookup{nullptr};
+std::atomic<GetPlainBlockFn> plainBlockForLookup{nullptr};
+std::atomic<GetBiomeFn> getBiomeForLookup{nullptr};
 std::atomic<unsigned> cameraSamples{0},environmentSamples{0};
 // Only query live world objects on the world callback thread, after the
 // original call. Region/chunk getter offsets are from Immersive Storms.
 void serviceMaterialQueries(std::uintptr_t renderer){
     auto getBlock=getBlockForLookup.load(std::memory_order_acquire);
-    if(!getBlock||!captureRequested())return;
+    auto plain=plainBlockForLookup.load(std::memory_order_acquire);
+    if((!getBlock&&!plain)||!captureRequested())return;
     std::uint64_t epoch=0;
     auto cells=nativematerial::registry.takeQueries(epoch,384);
     if(cells.empty())return;
@@ -83,12 +88,40 @@ void serviceMaterialQueries(std::uintptr_t renderer){
     for(auto const& cell:cells){
         std::string name;
         if(cell[1]>=low&&cell[1]<high&&getChunk(source,cell)){
-            auto block=getBlock(source,&cell,0);
+            auto block=getBlock?getBlock(source,&cell,0):plain(source,cell);
             if(block)name=nativematerial::blockName(block);
         }
         results.emplace_back(cell,std::move(name));
     }
     nativematerial::registry.submitQueries(epoch,results);
+}
+// Read the biome of the local player (not the third-person camera)
+// on the same client callback that owns the world data. This follows
+// BedrockTools DebugMenu with the loaded-chunk and height checks from
+// Immersive Storms. No native object is retained across threads.
+std::string samplePlayerBiome(void* player,std::uintptr_t dimension){
+    auto getBiome=getBiomeForLookup.load(std::memory_order_acquire);
+    if(!getBiome||!player||!dimension)return {};
+    std::uintptr_t state=0,region=0,vtable=0,chunkFn=0;
+    std::array<float,3> position{};
+    std::int16_t low=0,high=0;
+    if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x228,&state,sizeof(state))||
+       !nativecamera::readSelf(state,0,position.data(),sizeof(position))||
+       !nativecamera::validEye({position[0],position[1],position[2]})||
+       !nativecamera::readSelf(dimension,0xd0,&region,sizeof(region))||
+       !nativecamera::readSelf(region,0x42,&low,sizeof(low))||
+       !nativecamera::readSelf(region,0x40,&high,sizeof(high))||low>=high||
+       !nativecamera::readSelf(region,0,&vtable,sizeof(vtable))||
+       !nativecamera::readSelf(vtable,0x138,&chunkFn,sizeof(chunkFn))||!chunkFn)return {};
+    nativematerial::Cell cell{int(std::floor(position[0])),int(std::floor(position[1])),int(std::floor(position[2]))};
+    if(cell[1]<low||cell[1]>=high)return {};
+    Dl_info info{};
+    if(!dladdr(reinterpret_cast<void*>(chunkFn),&info)||!info.dli_fname||
+       std::string_view(info.dli_fname).find("libminecraftpe.so")==std::string_view::npos)return {};
+    using GetChunk=void*(*)(void*,const nativematerial::Cell&);
+    auto* source=reinterpret_cast<void*>(region);
+    if(!reinterpret_cast<GetChunk>(chunkFn)(source,cell))return {};
+    return nativematerial::biomeName(getBiome(source,cell));
 }
 using ClientUpdateFn=bool(*)(void*,bool,bool);
 std::atomic<ClientUpdateFn> clientUpdateOriginal{nullptr};
@@ -119,7 +152,9 @@ bool clientUpdateObserver(void* client,bool a,bool b){
     nativecamera::Environment env;
     if(nativecamera::environment(worldGetters.ticks(reinterpret_cast<void*>(level)),
         worldGetters.timeOfDay(d,1.0f),worldGetters.rain(w,1.0f),worldGetters.lightning(w,1.0f),env)){
-        env.dimension=dimension;environmentMailbox.publish(env);++environmentSamples;
+        env.dimension=dimension;
+        env.biome=samplePlayerBiome(player,dimension);
+        environmentMailbox.publish(env);++environmentSamples;
     }else environmentMailbox.clear();
     return result;
 }
@@ -678,6 +713,9 @@ void captureNativeJavaCamera(GLuint program){
             integer("worldTime",env->ticks);integer("worldDay",env->day);integer("moonPhase",env->moon);
             if(publishWorldUniforms(values,error))frame.captureCount+=unsigned(values.size());
             else note("Native time/weather handoff: "+error);
+            if(!env->biome.empty()&&publishNativeBiome(env->biome,error)){
+                ++frame.captureCount;note("Native biome: "+env->biome);
+            }
         }
     }else note("Native camera handoff: "+error);
 }
@@ -1424,6 +1462,11 @@ static void installEnvironmentHook(bedrockbuild::Evidence const& e){
     if(e.status!=bedrockbuild::Status::ExactBuild)return;
     std::lock_guard lock(installMu);
     if(environmentHookAttempted)return;environmentHookAttempted=true;
+    // BedrockTools 1.5.12 SignatureId::BlockSourceGetBiome; exact ELF
+    // and unique executable match are required before using the getter.
+    auto biome=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? 91 55 D0 3B D5 F3 03 00 AA F4 03 01 AA ? ? ? F9 ? ? ? F9 ? ? ? F9 ? ? ? F9 00 01 3F D6");
+    getBiomeForLookup.store(reinterpret_cast<GetBiomeFn>(biome),std::memory_order_release);
+    shaderdiagnostics::record("Native biome",biome?"Unique biome getter resolved":"Biome getter unavailable");
     auto ticks=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? 91 55 D0 3B D5 ? ? ? F9 ? ? ? F8 ? ? ? F9 ? ? ? F9 00 01 3F D6 ? ? ? F9");
     if(!ticks||!e.clientUpdateAddress||!e.localPlayerAddress||!e.dimensionIdAddress||
        !e.timeOfDayAddress||!e.rainLevelAddress||!e.lightningLevelAddress){
@@ -1456,14 +1499,16 @@ static void installMaterialHooks(bedrockbuild::Evidence const& evidence){
     // Source-backed ABI of BedrockTools GetBlockForTessellation. Do
     // not call a nonunique or unavailable native function.
     auto lookup=uniqueGameSignature("? ? ? 71 ? ? ? 54 ? ? ? 35 ? ? ? F9 ? ? ? F9 40 00 1F D6 ? ? ? F9 ? ? ? F9");
-    if(!lookup)lookup=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 56 D0 3B D5 ? ? ? F9 ? ? ? F9 ? ? ? B9 ? ? ? 79 1F 01 09 6B ? ? ? 54 ? ? ? 79 F3 03 00 AA 1F 01 09 6B ? ? ? 54 E0 03 00 91");
-    if(lookup){
+    std::uintptr_t plain=0;
+    if(!lookup)plain=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 56 D0 3B D5 ? ? ? F9 ? ? ? F9 ? ? ? B9 ? ? ? 79 1F 01 09 6B ? ? ? 54 ? ? ? 79 F3 03 00 AA 1F 01 09 6B ? ? ? 54 E0 03 00 91");
+    if(lookup||plain){
         getBlockForLookup.store(reinterpret_cast<GetBlockFn>(lookup),std::memory_order_release);
+        plainBlockForLookup.store(reinterpret_cast<GetPlainBlockFn>(plain),std::memory_order_release);
         nativematerial::registry.enableQueries(true);
     }
     shaderdiagnostics::record("Native materials","Exact-build candidates: builder="+std::to_string(bool(build))+
         "; block="+std::to_string(bool(block))+"; vertex RVA="+std::to_string(bool(vertex))+
-        "; world block lookup="+std::to_string(bool(lookup)));
+        "; world block lookup="+std::to_string(bool(lookup||plain)));
     if(!block||!vertex)return;
     auto hook=[&](std::uintptr_t address,auto detour,auto& original,void*& target){
         void* trampoline=nullptr;void* p=reinterpret_cast<void*>(address);
@@ -1537,6 +1582,10 @@ void uninstallRenderLevelObserver(){
         }
     };
     environmentMailbox.clear();currentDimension.store(0,std::memory_order_release);
+    getBiomeForLookup.store(nullptr,std::memory_order_release);
+    getBlockForLookup.store(nullptr,std::memory_order_release);
+    plainBlockForLookup.store(nullptr,std::memory_order_release);
+    nativematerial::registry.enableQueries(false);
     remove(clientUpdateTarget,clientUpdateObserver,clientUpdateOriginal);
     remove(meshBuildTarget,meshBuildObserver,meshBuildOriginal);
     remove(tessBlockTarget,tessBlockObserver,tessBlockOriginal);

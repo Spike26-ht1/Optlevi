@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <string>
+#include <string_view>
 #if defined(__ANDROID__)
 #include <fcntl.h>
 #include <unistd.h>
@@ -102,6 +104,45 @@ inline bool readRendererEye(void* level,camera::Vec& output){
     (void)level;(void)output;return false;
 #endif
 }
+// Bedrock and Java sometimes use different registry names. Compare
+// named biomes, not their edition-dependent numeric runtime IDs.
+// Only known vanilla names/aliases are accepted; add-on biomes stay unknown.
+inline std::string biomeSymbol(std::string_view name){
+    if(name.substr(0,10)=="minecraft:")name.remove_prefix(10);
+    static constexpr std::pair<std::string_view,std::string_view> aliases[]={
+        {"ice_plains","snowy_plains"},{"ice_plains_spikes","ice_spikes"},
+        {"cold_beach","snowy_beach"},{"cold_taiga","snowy_taiga"},
+        {"cold_taiga_mutated","snowy_taiga"},{"extreme_hills","windswept_hills"},
+        {"extreme_hills_plus_trees","windswept_forest"},{"extreme_hills_mutated","windswept_gravelly_hills"},
+        {"stone_beach","stony_shore"},{"mega_taiga","old_growth_pine_taiga"},
+        {"redwood_taiga_mutated","old_growth_spruce_taiga"},
+        {"mesa","badlands"},{"mesa_bryce","eroded_badlands"},{"mesa_plateau_stone","wooded_badlands"},
+        {"swampland","swamp"},{"mushroom_island","mushroom_fields"},
+        {"savanna_mutated","windswept_savanna"},{"jungle_edge","sparse_jungle"},
+        {"roofed_forest","dark_forest"},{"flower_forest","flower_forest"},
+        {"hell","nether_wastes"},{"sky","the_end"}
+    };
+    for(auto const& a:aliases)if(name==a.first){name=a.second;break;}
+    static constexpr std::string_view known[]={
+        "grove","frozen_ocean","frozen_river","snowy_plains","snowy_beach","snowy_taiga",
+        "ice_spikes","frozen_peaks","jagged_peaks","snowy_slopes","windswept_hills","stony_shore",
+        "windswept_forest","windswept_gravelly_hills","taiga","old_growth_spruce_taiga",
+        "old_growth_pine_taiga","desert","badlands","wooded_badlands","eroded_badlands",
+        "swamp","mangrove_swamp","mushroom_fields","savanna","savanna_plateau","windswept_savanna",
+        "jungle","sparse_jungle","bamboo_jungle","soul_sand_valley","crimson_forest","warped_forest",
+        "basalt_deltas","nether_wastes","plains","sunflower_plains","forest","birch_forest",
+        "old_growth_birch_forest","dark_forest","flower_forest","cherry_grove","meadow",
+        "river","beach","ocean","deep_ocean","warm_ocean","lukewarm_ocean","cold_ocean",
+        "deep_lukewarm_ocean","deep_cold_ocean","deep_frozen_ocean","dripstone_caves","lush_caves",
+        "deep_dark","stony_peaks","pale_garden","the_end"
+    };
+    for(auto n:known)if(name==n){
+        std::string result="BIOME_";
+        for(char ch:name)result+=char(ch>='a'&&ch<='z'?ch-'a'+'A':ch);
+        return result;
+    }
+    return {};
+}
 // Java sky-angle convention, computed from the real game day ticks.
 // Tick 6000 is noon (sunAngle=.25), 18000 midnight (.75).
 inline float javaSunAngle(int ticks){
@@ -118,6 +159,7 @@ struct Environment {
     std::uintptr_t dimension=0;
     int ticks=0,day=0,moon=0;
     float sunAngle=0,rain=0,thunder=0;
+    std::string biome;
 };
 inline bool environment(int ticks,float nativeAngle,float rain,float lightning,Environment& out){
     if(ticks<0||!std::isfinite(nativeAngle)||nativeAngle<0||nativeAngle>1||

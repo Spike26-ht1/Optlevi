@@ -133,6 +133,8 @@ bool publishWorldUniforms(std::vector<WorldUniform> const& values,std::string& e
 // The adapter supplies verified Java-coordinate absolute eye and actual
 // camera-relative model-view/projection, together, on the render thread.
 // Publishes coherent geometry and composite matrices for this frame only.
+// Named native biome for custom symbolic comparisons; no guessed registry ID.
+bool publishNativeBiome(std::string const& name,std::string& error);
 bool publishJavaCamera(shaderbridge::camera::Vec const& eye,
     shaderbridge::camera::Matrix const& view,shaderbridge::camera::Matrix const& projection,
     std::string& error);

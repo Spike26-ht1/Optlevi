@@ -168,6 +168,16 @@ struct Evaluation {
         if(op=="#")return n.number;
         if(op[0]=='$')return get(op.substr(1));
         auto arg=[&](unsigned i){return eval(r,n.args[i],depth+1);};
+        if(op=="in"&&n.args.size()>1&&r.nodes[n.args[0]].op=="$biome"){
+            bool symbolic=true,matched=false,known=true;
+            for(unsigned i=1;i<n.args.size();++i){
+                auto const& name=r.nodes[n.args[i]].op;
+                if(name.rfind("$BIOME_",0)!=0){symbolic=false;break;}
+                auto v=input("biome-match:"+name.substr(1));
+                if(!v)known=false;else matched|=*v!=0.0;
+            }
+            if(symbolic&&known)return matched?1.0:0.0;
+        }
         auto a=arg(0);if(!a)return {};
         if(op=="if")return arg(*a!=0?1:2);
         if(op=="&&"&&*a==0)return 0;

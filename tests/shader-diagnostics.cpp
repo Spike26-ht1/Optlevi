@@ -8,11 +8,35 @@
 #include "ShaderNativeCameraBridge.h"
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderMeshMapping.h"
+#include "ShaderPackUniforms.h"
 #include <cassert>
 #include <iostream>
 #include <thread>
 int main(){
     using namespace modmenu::android::shaderdiagnostics;
+    {
+        namespace nc=modmenu::android::shaderbridge::nativecamera;
+        namespace cu=modmenu::android::shaderworld::custom;
+        assert(nc::biomeSymbol("minecraft:ice_plains")=="BIOME_SNOWY_PLAINS");
+        assert(nc::biomeSymbol("mesa")=="BIOME_BADLANDS");
+        assert(nc::biomeSymbol("minecraft:plains")=="BIOME_PLAINS");
+        assert(nc::biomeSymbol("addon:desert").empty());
+        assert(nc::biomeSymbol("unknown").empty());
+        std::vector<cu::Rule> rules;std::string error;
+        assert(cu::parse("uniform.float.isHot=if(in(biome, BIOME_DESERT, BIOME_BADLANDS), 1, 0)\n",rules,error));
+        cu::Smooth previous;
+        auto eval=[&](std::string const& biome){
+            cu::Evaluation e{rules,[&](std::string const& key)->cu::Number{
+                auto symbol=nc::biomeSymbol(biome);
+                if(!symbol.empty()&&key.rfind("biome-match:",0)==0)return key.substr(12)==symbol?1.0:0.0;
+                return {};
+            },previous,0};
+            return e.get("isHot");
+        };
+        assert(eval("mesa")==1.0);
+        assert(eval("plains")==0.0);
+        assert(!eval("addon:desert"));
+    }
     Journal j;
     j.add("world","candidate A",true);
     j.add("world","candidate B",true);

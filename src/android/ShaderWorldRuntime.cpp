@@ -99,6 +99,7 @@ struct DepthFrame {
     std::array<SceneColorSnapshot,kBuffers+2> colors{}; // scene and shadow
     std::vector<WorldUniform> uniforms,derived,previousCamera,customValues,shadowValues;
     std::optional<shaderbridge::camera::FrameCamera> javaCamera;
+    std::string nativeBiomeSymbol;
     custom::Smooth smoothPrevious,smoothNext;
     std::chrono::steady_clock::time_point previousTime{},frameTime{};
 };
@@ -186,7 +187,7 @@ struct ConsumeDepthFrame {
         }
         for(auto& d:depthFrame.images)d.fresh=false;
         for(auto& d:depthFrame.colors)d.fresh=false;
-        depthFrame.javaCamera.reset();
+        depthFrame.javaCamera.reset();depthFrame.nativeBiomeSymbol.clear();
         depthFrame.uniforms.clear();depthFrame.derived.clear();depthFrame.customValues.clear();depthFrame.shadowValues.clear();
         if(rendered){depthFrame.smoothPrevious=std::move(depthFrame.smoothNext);depthFrame.previousTime=depthFrame.frameTime;}
         else {depthFrame.smoothPrevious.clear();depthFrame.previousTime={};}
@@ -391,6 +392,9 @@ void refreshCustomUniforms(){
     double ticks=depthFrame.previousTime==std::chrono::steady_clock::time_point{}?0:
         20*std::chrono::duration<double>(depthFrame.frameTime-depthFrame.previousTime).count();
     auto lookup=[](std::string const& key)->custom::Number{
+        if(key.rfind("biome-match:",0)==0&&!depthFrame.nativeBiomeSymbol.empty()){
+            return key.substr(12)==depthFrame.nativeBiomeSymbol?1.0:0.0;
+        }
         if(auto builtin=frameBuiltin(key))
             return builtin->glType==GL_INT?double(builtin->ints[0]):double(builtin->floats[0]);
         auto dot=key.find('.');auto name=key.substr(0,dot);
@@ -1405,6 +1409,18 @@ bool publishWorldUniforms(std::vector<WorldUniform> const& values,std::string& e
         depthFrame.javaCamera.reset();
     depthFrame.uniforms=std::move(next);deriveCamera();refreshCustomUniforms();
     return true;
+}
+
+bool publishNativeBiome(std::string const& name,std::string& error){
+    if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
+       eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!captureRequested()){
+        error="Native biome requires current render context";return false;
+    }
+    syncDepthContext();
+    depthFrame.nativeBiomeSymbol=shaderbridge::nativecamera::biomeSymbol(name);
+    refreshCustomUniforms();
+    if(depthFrame.nativeBiomeSymbol.empty()){error="Unknown native biome";return false;}
+    error.clear();return true;
 }
 
 bool publishJavaCamera(shaderbridge::camera::Vec const& eye,

@@ -263,21 +263,20 @@ inline Registry registry;
 // Read the bounded libc++ string representation used by the ARM64 native
 // game. No C++ object from the game is retained; invalid/ambiguous layouts
 // are rejected. Offsets and signatures are based on the BedrockTools SDK.
-inline std::string blockName(void const* block){
-    std::uintptr_t type=0;
+template<class Valid>
+inline std::string readNativeName(std::uintptr_t object,std::size_t offset,Valid valid){
     std::array<unsigned char,24> raw{};
-    if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(block),0x68,&type,sizeof(type))||
-       !nativecamera::readSelf(type,0xd0,raw.data(),raw.size()))return {};
+    if(!nativecamera::readSelf(object,offset,raw.data(),raw.size()))return {};
     std::string found;
     auto accept=[&](std::string value){
-        if(!canonical(value))return true;
+        if(!valid(value))return true;
         if(!found.empty()&&found!=value){found.clear();return false;}
         found=std::move(value);return true;
     };
     auto longString=[&](unsigned sizeAt,unsigned ptrAt){
         std::uint64_t size=0,ptr=0;
         std::memcpy(&size,raw.data()+sizeAt,8);std::memcpy(&ptr,raw.data()+ptrAt,8);
-        if(size<11||size>128)return true;
+        if(size==0||size>128)return true;
         std::string value(std::size_t(size),'\0');
         if(!nativecamera::readSelf(std::uintptr_t(ptr),0,value.data(),value.size()))return true;
         return accept(std::move(value));
@@ -289,5 +288,15 @@ inline std::string blockName(void const* block){
         auto n=unsigned(raw[23]);if(n<=22&&!accept(std::string(reinterpret_cast<char*>(raw.data()),n)))return {};
     }else if(!longString(8,0))return {};
     return found;
+}
+inline std::string blockName(void const* block){
+    std::uintptr_t type=0;
+    if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(block),0x68,&type,sizeof(type)))return {};
+    return readNativeName(type,0xd0,canonical);
+}
+inline std::string biomeName(void const* biome){
+    // BedrockTools DebugMenu reads Biome::mHash (0x190) + HashedString::mString (8).
+    return readNativeName(reinterpret_cast<std::uintptr_t>(biome),0x198,
+        [](std::string_view name){return !nativecamera::biomeSymbol(name).empty();});
 }
 }
