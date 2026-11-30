@@ -2138,17 +2138,16 @@ bool assembleIndexedTerrainQuads(std::vector<mesh::NativeVertex> const& vertices
     output=std::move(result);error.clear();return true;
 }
 
-bool capturePackedTerrainQuads(PackedTerrainSource const& source,
-    std::vector<TerrainFaceMetadata> const& metadata,
-    std::vector<TerrainQuad>& output,std::string& error){
+static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t faceCount,
+    std::vector<std::array<mesh::NativeVertex,4>>& output,std::string& error){
     OwnedGpuScope owned;
     using namespace shaderbridge::meshsample;
     if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
        eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!captureRequested()){
         error="Packed terrain capture requires the selected render context";return false;
     }
-    if(metadata.empty()||metadata.size()>16384||source.lightComponent>1){
-        error="Invalid packed terrain metadata";return false;
+    if(!faceCount||faceCount>16384||source.lightComponent>1){
+        error="Invalid packed terrain face count";return false;
     }
     for(unsigned i=0;i<3;++i)if(!std::isfinite(source.scale[i])||source.scale[i]<=0||
         !std::isfinite(source.translation[i])){
@@ -2222,7 +2221,7 @@ bool capturePackedTerrainQuads(PackedTerrainSource const& source,
         if(ok)used+=length;return ok;
     };
     std::vector<unsigned char> raw;
-    auto count=metadata.size()*6;
+    auto count=faceCount*6;
     if(!read(GLuint(ebo),source.indexOffset,count*indexBytes,raw)){
         error="Cannot read packed terrain indices";return false;
     }
@@ -2265,22 +2264,44 @@ bool capturePackedTerrainQuads(PackedTerrainSource const& source,
         v.packedLight=float(u16(light+source.lightComponent*2))/65535.0f;
         decoded[i]=true;
     }
-    return assembleIndexedTerrainQuads(vertices,indices,0,metadata,output,error);
+    std::vector<std::array<mesh::NativeVertex,4>> faces;
+    faces.reserve(faceCount);
+    for(std::size_t i=0;i<faceCount;++i){
+        std::array<std::uint32_t,6> pair{};
+        std::copy_n(indices.begin()+i*6,6,pair.begin());
+        std::array<std::size_t,4> order{};
+        if(!mesh::indexedQuad(pair,0,vertices.size(),order)){
+            error="Invalid indexed quad topology at face "+std::to_string(i);return false;
+        }
+        std::array<mesh::NativeVertex,4> face{};
+        for(unsigned k=0;k<4;++k)face[k]=vertices[order[k]];
+        faces.push_back(face);
+    }
+    output=std::move(faces);error.clear();return true;
 }
 
-static bool uploadTerrainMesh(std::vector<TerrainQuad> const& faces,GLenum usage,
-    CachedTerrainMesh& result,std::string& error){
-    if(faces.empty()||faces.size()>16384){error="Unsupported terrain batch size";return false;}
-    std::vector<mesh::JavaVertex> vertices;
-    std::vector<std::uint32_t> indices;
-    vertices.reserve(faces.size()*4);indices.reserve(faces.size()*6);
-    for(auto const& face:faces){
-        std::array<mesh::JavaVertex,4> mapped{};
-        if(!translateTerrainQuad(face.canonicalName,face.states,face.vertices,face.center,mapped,error))return false;
-        auto base=std::uint32_t(vertices.size());
-        vertices.insert(vertices.end(),mapped.begin(),mapped.end());
-        for(auto i:{0u,1u,2u,0u,2u,3u})indices.push_back(base+i);
+bool capturePackedTerrainQuads(PackedTerrainSource const& source,
+    std::vector<TerrainFaceMetadata> const& metadata,
+    std::vector<TerrainQuad>& output,std::string& error){
+    std::vector<std::array<mesh::NativeVertex,4>> faces;
+    if(!readPackedTerrainFaces(source,metadata.size(),faces,error))return false;
+    std::vector<TerrainQuad> result;
+    result.reserve(faces.size());
+    for(std::size_t i=0;i<faces.size();++i){
+        auto const& meta=metadata[i];
+        if(meta.canonicalName.empty()||meta.canonicalName.size()>256||
+           meta.canonicalName.find(':')==std::string::npos){
+            error="Missing canonical block identity for face "+std::to_string(i);return false;
+        }
+        result.push_back({meta.canonicalName,meta.states,faces[i],meta.center});
     }
+    output=std::move(result);error.clear();return true;
+}
+
+static bool uploadMappedTerrainMesh(std::vector<mesh::JavaVertex> const& vertices,
+    std::vector<std::uint32_t> const& indices,GLenum usage,unsigned attributeMask,
+    CachedTerrainMesh& result,std::string& error){
+    if(vertices.empty()||indices.empty()){error="Empty mapped terrain";return false;}
     auto bytes=std::uint64_t(vertices.size())*sizeof(mesh::JavaVertex)+
         std::uint64_t(indices.size())*sizeof(std::uint32_t);
     if(bytes>kTerrainMeshLimit||
@@ -2308,6 +2329,7 @@ static bool uploadTerrainMesh(std::vector<TerrainQuad> const& faces,GLenum usage
         {4,offsetof(V,midUV)},{4,offsetof(V,tangent)},{3,offsetof(V,midBlock)}
     }};
     for(unsigned i=0;i<attrs.size();++i){
+        if(!(attributeMask&(1u<<i)))continue;
         glVertexAttribPointer(i,attrs[i].first,GL_FLOAT,GL_FALSE,sizeof(V),
             reinterpret_cast<void const*>(attrs[i].second));
         glEnableVertexAttribArray(i);
@@ -2316,6 +2338,22 @@ static bool uploadTerrainMesh(std::vector<TerrainQuad> const& faces,GLenum usage
     if(!ok){cleanup();error="Mapped terrain buffer upload failed";return false;}
     restore();result.vao=vao;result.vbo=vbo;result.ebo=ebo;
     result.bytes=bytes;result.count=int(indices.size());return true;
+}
+
+static bool uploadTerrainMesh(std::vector<TerrainQuad> const& faces,GLenum usage,
+    CachedTerrainMesh& result,std::string& error){
+    if(faces.empty()||faces.size()>16384){error="Unsupported terrain batch size";return false;}
+    std::vector<mesh::JavaVertex> vertices;
+    std::vector<std::uint32_t> indices;
+    vertices.reserve(faces.size()*4);indices.reserve(faces.size()*6);
+    for(auto const& face:faces){
+        std::array<mesh::JavaVertex,4> mapped{};
+        if(!translateTerrainQuad(face.canonicalName,face.states,face.vertices,face.center,mapped,error))return false;
+        auto base=std::uint32_t(vertices.size());
+        vertices.insert(vertices.end(),mapped.begin(),mapped.end());
+        for(auto i:{0u,1u,2u,0u,2u,3u})indices.push_back(base+i);
+    }
+    return uploadMappedTerrainMesh(vertices,indices,usage,0x1ffu,result,error);
 }
 
 bool prepareTerrainMesh(std::uint64_t batchKey,std::uint64_t revision,
@@ -2404,6 +2442,240 @@ bool drawTerrainQuads(GeometryDraw const& draw,std::vector<TerrainQuad> const& f
     auto batch=draw;batch.vao=temporary.vao;batch.count=temporary.count;
     batch.first=0;batch.indexType=GL_UNSIGNED_INT;batch.indexOffset=0;
     bool ok=drawGeometry(batch,error);deleteTerrainBuffers(temporary);return ok;
+}
+
+// This stream owns private GPU outputs. It does not label them as complete
+// Java scene resources; only a semantic phase provider can do that.
+namespace {
+struct TerrainReplayState {
+    EGLContext ctx=EGL_NO_CONTEXT;
+    EGLSurface surface=EGL_NO_SURFACE;
+    GLuint fbo=0,depth=0;
+    std::vector<GLuint> colors;
+    ObservedTerrainBuffers info;
+    std::uint64_t bytes=0;
+    bool rejected=false;
+};
+thread_local TerrainReplayState terrainReplay;
+void releaseTerrainReplay(){
+    auto& r=terrainReplay;
+    if(r.ctx!=EGL_NO_CONTEXT&&r.ctx==eglGetCurrentContext()){
+        if(r.fbo)glDeleteFramebuffers(1,&r.fbo);
+        if(r.depth)glDeleteRenderbuffers(1,&r.depth);
+        if(!r.colors.empty())glDeleteTextures(GLsizei(r.colors.size()),r.colors.data());
+    }
+    r={};
+}
+bool readNativeMatrix(GLuint program,char const* name,shaderbridge::camera::Matrix& matrix){
+    GLint count=0;glGetProgramiv(program,GL_ACTIVE_UNIFORMS,&count);
+    if(count<0||count>512)return false;
+    for(GLint i=0;i<count;++i){
+        GLchar raw[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
+        glGetActiveUniform(program,GLuint(i),sizeof(raw),&len,&size,&type,raw);
+        if(std::string_view(raw)!=name)continue;
+        if(size!=1||type!=GL_FLOAT_MAT4)return false;
+        GLint loc=glGetUniformLocation(program,raw);
+        if(loc<0)return false;
+        glGetUniformfv(program,loc,matrix.data());
+        return std::all_of(matrix.begin(),matrix.end(),[](float x){return std::isfinite(x);});
+    }
+    return false;
+}
+bool zeroMeshContext(GLuint program){
+    GLint loc=glGetUniformLocation(program,"MeshContext");
+    if(loc<0)return false;
+    // Query the actual uniform type before reading it.
+    GLint count=0;glGetProgramiv(program,GL_ACTIVE_UNIFORMS,&count);
+    if(count<0||count>512)return false;
+    for(GLint i=0;i<count;++i){
+        GLchar raw[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
+        glGetActiveUniform(program,GLuint(i),sizeof(raw),&len,&size,&type,raw);
+        if(std::string_view(raw)!="MeshContext")continue;
+        if(size!=1||type!=GL_FLOAT_VEC4)return false;
+        std::array<float,4> v{};glGetUniformfv(program,loc,v.data());
+        return std::all_of(v.begin(),v.end(),[](float x){return x==0.0f;});
+    }
+    return false;
+}
+}
+bool observedTerrainBuffers(ObservedTerrainBuffers& out){
+    auto const& r=terrainReplay;
+    if(r.rejected||!r.info.batches||r.ctx!=eglGetCurrentContext()||
+       r.surface!=eglGetCurrentSurface(EGL_DRAW))return false;
+    out=r.info;return true;
+}
+bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
+    unsigned mode,unsigned indexType,std::uintptr_t indexOffset,int baseVertex,
+    std::string& error){
+    OwnedGpuScope owned;
+    if(!captureRequested()||selectedSource.empty()||nativeFrame.token||worldSceneRendered||
+       eglGetCurrentContext()!=context||context==EGL_NO_CONTEXT||
+       eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface)return false;
+    {std::lock_guard lock(mu);if(pendingAction)return false;}
+    auto const& programs=selectedSource.front().geometryPrograms;
+    if(std::none_of(programs.begin(),programs.end(),[](auto const& g){
+        return g.name=="gbuffers_terrain"&&!g.shadow;
+    }))return false;
+    // The reflected candidate contract supports indexed, non-instanced quads.
+    if(mode!=GL_TRIANGLES||instances!=1||count<=0||count%6||count>16384*6)return false;
+    GLboolean depthWrite=GL_FALSE,colorMask[4]{};
+    glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);
+    glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
+    if(!depthWrite||!glIsEnabled(GL_DEPTH_TEST)||glIsEnabled(GL_BLEND)||
+       glIsEnabled(GL_STENCIL_TEST)||glIsEnabled(GL_RASTERIZER_DISCARD)||
+       glIsEnabled(GL_POLYGON_OFFSET_FILL)||glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE)||
+       !colorMask[0]||!colorMask[1]||!colorMask[2]||!colorMask[3])return false;
+    GLint viewport[4]{},samples=0;
+    glGetIntegerv(GL_VIEWPORT,viewport);glGetIntegerv(GL_SAMPLES,&samples);
+    if(samples||viewport[0]||viewport[1]||viewport[2]<=0||viewport[3]<=0||
+       viewport[2]>4096||viewport[3]>4096)return false;
+    if(glIsEnabled(GL_SCISSOR_TEST)){
+        GLint scissor[4]{};glGetIntegerv(GL_SCISSOR_BOX,scissor);
+        if(!std::equal(scissor,scissor+4,viewport))return false;
+    }
+    GLfloat depthRange[2]{};glGetFloatv(GL_DEPTH_RANGE,depthRange);
+    if(depthRange[0]!=0||depthRange[1]!=1)return false;
+    if(terrainReplay.ctx!=context||terrainReplay.surface!=pipelineSurface){
+        releaseTerrainReplay();terrainReplay.ctx=context;terrainReplay.surface=pipelineSurface;
+    }
+    auto& r=terrainReplay;
+    if(r.rejected)return false;
+    auto fail=[&](std::string why){r.rejected=true;error=std::move(why);return false;};
+    if(r.info.faces+unsigned(count/6)>262144u||r.info.batches>=1024u)
+        return fail("Terrain replay exceeded per-frame geometry budget");
+    GLint current=0;glGetIntegerv(GL_CURRENT_PROGRAM,&current);
+    if(GLuint(current)!=nativeProgram||!zeroMeshContext(nativeProgram))return false;
+    shaderbridge::camera::Matrix model{},view{},projection{},inverse{};
+    shaderbridge::camera::Projection validated;
+    if(!readNativeMatrix(nativeProgram,"u_model[0]",model)&&
+       !readNativeMatrix(nativeProgram,"u_model",model))return false;
+    // This observed layout stores a translation in u_model[0]. Reject a
+    // different basis; do not reinterpret arbitrary native mesh transforms.
+    for(unsigned i=0;i<12;++i)if(std::abs(model[i]-(i%5==0?1.0f:0.0f))>1e-5f)return false;
+    if(std::abs(model[15]-1.0f)>1e-5f||
+       !readNativeMatrix(nativeProgram,"u_view",view)||
+       !readNativeMatrix(nativeProgram,"u_proj",projection)||
+       !shaderbridge::camera::directProjection(projection,validated)||
+       !shaderbridge::camera::invert(view,inverse))return false;
+    GeometryHandle g;
+    if(!acquireGeometryProgram("gbuffers_terrain",g,error))
+        return fail(error);
+    // Real geometry can derive all of these attributes. Block IDs and block
+    // centers are not inferred, and their VAO slots remain disabled.
+    constexpr unsigned geometricMask=0xdfu;
+    for(auto const& attr:g.attributes)
+        if(attr.second>=9||!(geometricMask&(1u<<attr.second)))
+            return fail("Java terrain requires native block metadata: "+attr.first);
+    if(g.targets.empty()||g.targets.size()>kBuffers)return fail("Invalid terrain output routes");
+    PackedTerrainSource source;
+    auto attr=[&](char const* name,unsigned& dst){
+        GLint a=glGetAttribLocation(nativeProgram,name);
+        if(a<0)return false;dst=unsigned(a);return true;
+    };
+    if(!attr("a_position",source.position)||!attr("a_color0",source.color)||
+       !attr("a_texcoord0",source.uv)||!attr("a_texcoord1",source.light))return false;
+    source.scale={1,1,1};source.indexType=indexType;source.indexOffset=indexOffset;
+    source.baseVertex=baseVertex;
+    // Packed UV/light decoding is the RenderChunk convention already used by
+    // the verified provider path. Do not publish absolute Java camera state.
+    GeometryDraw draw;draw.program="gbuffers_terrain";draw.width=viewport[2];draw.height=viewport[3];
+    auto mv=shaderbridge::camera::multiply(view,model);
+    auto matrix=[&](char const* name,shaderbridge::camera::Matrix const& value){
+        WorldUniform u;u.name=name;u.glType=GL_FLOAT_MAT4;u.floats=value;draw.uniforms.push_back(u);
+    };
+    matrix("optModelView",mv);matrix("optProjection",projection);
+    matrix("optModelViewProjection",shaderbridge::camera::multiply(projection,mv));
+    WorldUniform normal;normal.name="optNormalMatrix";normal.glType=GL_FLOAT_MAT3;
+    for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)
+        normal.floats[col*3+row]=inverse[row*4+col];
+    draw.uniforms.push_back(normal);
+    std::vector<NativeSamplerMapping> mappings;
+    GLint uniforms=0;glGetProgramiv(g.program,GL_ACTIVE_UNIFORMS,&uniforms);
+    if(uniforms<0||uniforms>512)return fail("Invalid Java terrain uniform count");
+    for(GLint i=0;i<uniforms;++i){
+        GLchar name[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
+        glGetActiveUniform(g.program,GLuint(i),sizeof(name),&len,&size,&type,name);
+        if(type!=GL_SAMPLER_2D||size!=1)continue;
+        std::string_view n(name);
+        if(n=="texture"||n=="tex"||n=="gtexture"||n=="optAtlas")
+            mappings.push_back({"s_MatTexture",name});
+        else if(n=="lightmap"||n=="optLightmap")
+            mappings.push_back({"s_LightMapTexture",name});
+    }
+    if(!mappings.empty()&&!captureGeometryTextures(nativeProgram,mappings,draw,error))return fail(error);
+    std::vector<std::array<mesh::NativeVertex,4>> faces;
+    if(!readPackedTerrainFaces(source,std::size_t(count/6),faces,error))return fail(error);
+    std::vector<mesh::JavaVertex> vertices;std::vector<std::uint32_t> indices;
+    vertices.reserve(faces.size()*4);indices.reserve(faces.size()*6);
+    for(auto const& face:faces){
+        std::array<mesh::JavaVertex,4> mapped{};
+        if(!mesh::translateQuadGeometry(face,mapped,error))return fail(error);
+        auto base=std::uint32_t(vertices.size());
+        vertices.insert(vertices.end(),mapped.begin(),mapped.end());
+        for(auto i:{0u,1u,2u,0u,2u,3u})indices.push_back(base+i);
+    }
+    // No borrowed native buffers survive this call.
+    SavedState saved;
+    GLint oldRenderbuffer=0;glGetIntegerv(GL_RENDERBUFFER_BINDING,&oldRenderbuffer);
+    struct Restore {
+        SavedState& state;GLint rb;
+        ~Restore(){glBindRenderbuffer(GL_RENDERBUFFER,GLuint(rb));state.restore();}
+    } restore{saved,oldRenderbuffer};
+    if(!r.fbo){
+        GLint maxDraw=0,maxColor=0;
+        glGetIntegerv(GL_MAX_DRAW_BUFFERS,&maxDraw);glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS,&maxColor);
+        if(g.targets.size()>std::size_t(std::min(maxDraw,maxColor)))return fail("Terrain G-buffer route limit");
+        std::vector<FormatInfo> formats;
+        std::uint64_t bytesPerPixel=4;
+        for(unsigned target:g.targets){
+            FormatInfo fmt{};
+            for(auto const& entry:selectedSource.front().colorFormats)
+                if(entry.first==target)fmt=resolveColorFormat(entry.second);
+            if(!fmt.bytes)return fail("Unsupported terrain G-buffer format");
+            for(auto const& scale:selectedSource.front().bufferScales)
+                if(scale.index==target&&(scale.width!=1||scale.height!=1))
+                    return fail("Scaled terrain G-buffer is unsupported");
+            formats.push_back(fmt);bytesPerPixel+=fmt.bytes;
+        }
+        r.bytes=std::uint64_t(draw.width)*draw.height*bytesPerPixel;
+        if(r.bytes>32ull*1024*1024||
+           r.bytes+colorTargetBytes+packGpuBytes+terrainMeshBytes+depthBytes()>kMemoryLimit)
+            return fail("Terrain G-buffer memory budget exceeded");
+        glGenFramebuffers(1,&r.fbo);glBindFramebuffer(GL_FRAMEBUFFER,r.fbo);
+        glGenRenderbuffers(1,&r.depth);glBindRenderbuffer(GL_RENDERBUFFER,r.depth);
+        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,draw.width,draw.height);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,r.depth);
+        glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
+        r.colors.resize(g.targets.size());
+        std::vector<GLenum> routes;
+        for(unsigned i=0;i<g.targets.size();++i){
+            if(!allocateTexture(r.colors[i],draw.width,draw.height,formats[i]))
+                return fail("Cannot allocate terrain G-buffer color");
+            GLenum attachment=GL_COLOR_ATTACHMENT0+i;
+            glFramebufferTexture2D(GL_FRAMEBUFFER,attachment,GL_TEXTURE_2D,r.colors[i],0);
+            routes.push_back(attachment);
+        }
+        glDrawBuffers(GLsizei(routes.size()),routes.data());glReadBuffer(GL_COLOR_ATTACHMENT0);
+        if(!r.fbo||!r.depth||glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)
+            return fail("Incomplete terrain G-buffer");
+        glDisable(GL_SCISSOR_TEST);
+        const GLfloat zero[4]={0,0,0,0},farDepth=1;
+        for(unsigned i=0;i<routes.size();++i)glClearBufferfv(GL_COLOR,i,zero);
+        glClearBufferfv(GL_DEPTH,0,&farDepth);
+        r.info.framebuffer=r.fbo;r.info.width=draw.width;r.info.height=draw.height;r.info.targets=g.targets;
+    }else if(r.info.width!=draw.width||r.info.height!=draw.height||r.info.targets!=g.targets)
+        return fail("Terrain G-buffer shape changed within frame");
+    auto meshBytes=std::uint64_t(vertices.size())*sizeof(mesh::JavaVertex)+indices.size()*sizeof(std::uint32_t);
+    if(r.bytes+meshBytes+colorTargetBytes+packGpuBytes+terrainMeshBytes+depthBytes()>kMemoryLimit)
+        return fail("Terrain replay mesh budget exceeded");
+    CachedTerrainMesh temporary;
+    if(!uploadMappedTerrainMesh(vertices,indices,GL_STREAM_DRAW,geometricMask,temporary,error))return fail(error);
+    draw.framebuffer=r.fbo;draw.vao=temporary.vao;draw.count=temporary.count;draw.indexType=GL_UNSIGNED_INT;
+    glDisable(GL_SCISSOR_TEST);
+    bool ok=drawGeometry(draw,error);deleteTerrainBuffers(temporary);
+    if(!ok)return fail(error);
+    ++r.info.batches;r.info.faces+=unsigned(faces.size());
+    error.clear();return true;
 }
 
 bool beginJavaFrame(int width,int height,std::string& error){
@@ -2840,6 +3112,14 @@ void beforeSwap(int width,int height) {
     EGLContext now=eglGetCurrentContext();
     if(now==EGL_NO_CONTEXT)return;
     auto surface=eglGetCurrentSurface(EGL_DRAW);
+    // The private, incomplete terrain stream is never presented at swap.
+    // A future verified provider can consume it before this boundary.
+    if(terrainReplay.info.batches&&!terrainReplay.rejected)
+        shaderdiagnostics::record("Java terrain replay",
+            "Translated geometry drawn into private G-buffer; batches="+
+            std::to_string(terrainReplay.info.batches)+" faces="+
+            std::to_string(terrainReplay.info.faces),true);
+    releaseTerrainReplay();
     syncDepthContext();
     ConsumeDepthFrame consumeDepth;
     struct EndDeferredFrame {

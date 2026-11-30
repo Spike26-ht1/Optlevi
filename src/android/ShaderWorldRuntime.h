@@ -226,6 +226,22 @@ bool capturePackedTerrainQuads(PackedTerrainSource const& source,
 // The native adapter supplies verified faces and per-draw inputs. Uses
 // the selected geometry/shadow program with a generated mapped VAO.
 bool drawTerrainQuads(GeometryDraw const& draw,std::vector<TerrainQuad> const& faces,std::string& error);
+// Execute the selected translated terrain program immediately while the real
+// native packed buffers and samplers are still bound. Only geometry-derived
+// inputs are available; material IDs, absolute camera, and phase semantics
+// are never invented. Results stay in a private framebuffer.
+bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
+    unsigned mode,unsigned indexType,std::uintptr_t indexOffset,int baseVertex,
+    std::string& error);
+struct ObservedTerrainBuffers {
+    unsigned framebuffer=0;
+    int width=0,height=0;
+    std::vector<unsigned> targets; // attachment slot -> Java colortex index
+    unsigned batches=0,faces=0;
+};
+// Borrowed only on the owning EGL context and until swap. NOT a verified
+// complete world G-buffer. No deferred phase or shadow resource is implied.
+bool observedTerrainBuffers(ObservedTerrainBuffers& out);
 // The adapter owns stable chunk/batch identity and revision. Revision MUST
 // change if any mapped input changes (including local positions, block state,
 // light, UV, topology). Per-draw terrainOffset does not invalidate local meshes.

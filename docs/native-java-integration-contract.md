@@ -193,3 +193,10 @@ than the non-EGL RenderLevel scope. Distinguishing opaque from translucent,
 capturing the true pre-HUD FBO and registering the real geometry provider
 remain separate, required milestones. A hook may still be rejected by
 another mod or the game; users should test only with backed-up worlds.
+
+
+## Live translated terrain replay (implementation, not phase certification)
+
+On the exact 1.26.66.1 build, the GLES bridge now invokes a candidate terrain replay while the native draw's buffers and sampler state are bound. This path compiles the selected pack's actual `gbuffers_terrain` shader, decodes its indexed packed quads, derives geometric vertex attributes, and submits Java geometry to an owned multi-attachment framebuffer with real depth. It does not require a CPU model of the whole world. It does not supply fake IDs or centers: programs with active `mc_Entity` or `at_midBlock` are rejected until a native metadata provider exists. It uses observed native matrices for this isolated replay only, not published Java camera coordinates. The explicit provider retains priority. The native framebuffer and original draw are preserved.
+
+The output is accessible on the same EGL thread through `observedTerrainBuffers` until swap, and is not marked as a verified complete Java world. This is a functional geometry submission path, not complete BSL compatibility. A verified semantic provider still has to supply block metadata, phase boundaries, absolute camera and complete world/hand/translucent/shadow batches before the BSL deferred/final graph can be presented. The initial implementation stages packed geometry synchronously with bounded memory and draw budgets; chunk revision caching and mobile performance validation remain necessary.

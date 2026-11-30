@@ -819,6 +819,21 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                     (renderStageDepth>0?512u:0u);
                 frame.geometrySurvey.observe(sample);
             }
+            // Execute actual translated geometry synchronously, while native
+            // buffers and sampler bindings still belong to this draw.
+            // An explicit provider takes precedence over the candidate path.
+            if(!nativeDrawObserver.load(std::memory_order_acquire)&&
+               latestBuildEvidence.find("exact 1.26.66.1 ELF ID matched")!=std::string::npos&&
+               !frame.terrainPrograms.empty()&&evidence.indexed){
+                GLint program=0;glGetIntegerv(GL_CURRENT_PROGRAM,&program);
+                if(std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),
+                             GLuint(program))!=frame.terrainPrograms.end()){
+                    std::string error;
+                    if(!replayObservedTerrainDraw(GLuint(program),evidence.count,evidence.instances,
+                            evidence.mode,evidence.indexType,evidence.indexOffset,evidence.baseVertex,error)&&!error.empty())
+                        note("Java terrain replay: "+error);
+                }
+            }
             if(auto observer=nativeDrawObserver.load(std::memory_order_acquire)){
                 GLint p=0,fbo=0;
                 glGetIntegerv(GL_CURRENT_PROGRAM,&p);

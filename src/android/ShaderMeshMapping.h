@@ -182,9 +182,10 @@ inline V2 lightmapCenters(float packed){
 // Only the explicitly identified packed RenderChunk quad layout from the
 // supplied Custom Buffers example. Caller verifies vertex ordering, block
 // center and canonical Java state; arbitrary models need a separate adapter.
-inline bool translateQuad(std::array<NativeVertex,4> const& vertices,V3 center,int id,
-                          std::array<JavaVertex,4>& output,std::string& error){
-    if(id<0||id>16777216){error="Invalid Java block ID";return false;}
+// Geometric attributes are independent of a block's identity and center.
+// A caller must not enable mc_Entity or at_midBlock for this result.
+inline bool translateQuadGeometry(std::array<NativeVertex,4> const& vertices,
+                                  std::array<JavaVertex,4>& output,std::string& error){
     std::array<V2,4> uv{};V2 mid{};
     for(unsigned i=0;i<4;++i){
         auto const& v=vertices[i];
@@ -221,10 +222,20 @@ inline bool translateQuad(std::array<NativeVertex,4> const& vertices,V3 center,i
         // Java's 16 light levels, as expected by BSL's lightmap remap.
         auto lm=lightmapCenters(v.packedLight);
         j.uv1={lm[0],lm[1],0,1};
-        j.entity={float(id),0,0,1};j.midUV={mid[0],mid[1],0,1};
+        j.midUV={mid[0],mid[1],0,1};
         j.tangent={tangent[0],tangent[1],tangent[2],handedness};
-        j.midBlock=mul(sub(center,v.position),64);
-        for(float p:j.midBlock)if(!std::isfinite(p)){error="Nonfinite block center";return false;}
+    }
+    output=result;return true;
+}
+inline bool translateQuad(std::array<NativeVertex,4> const& vertices,V3 center,int id,
+                          std::array<JavaVertex,4>& output,std::string& error){
+    if(id<0||id>16777216){error="Invalid Java block ID";return false;}
+    std::array<JavaVertex,4> result{};
+    if(!translateQuadGeometry(vertices,result,error))return false;
+    for(unsigned i=0;i<4;++i){
+        result[i].entity={float(id),0,0,1};
+        result[i].midBlock=mul(sub(center,vertices[i].position),64);
+        for(float p:result[i].midBlock)if(!std::isfinite(p)){error="Nonfinite block center";return false;}
     }
     output=result;return true;
 }

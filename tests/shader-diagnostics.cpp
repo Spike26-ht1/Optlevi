@@ -5,6 +5,7 @@
 #include "ShaderBedrockBuildProbe.h"
 #include "ShaderCameraMath.h"
 #include "ShaderNativeMeshSample.h"
+#include "ShaderMeshMapping.h"
 #include <cassert>
 #include <iostream>
 #include <thread>
@@ -90,6 +91,29 @@ int main(){
     assert(meshsample::half(0x3c00)==1.0f&&meshsample::half(0xc000)==-2.0f);
     assert(meshsample::half(0x0001)==std::ldexp(1.0f,-24));
     assert(std::isinf(meshsample::half(0x7c00)));
+    // The geometry-only path never assigns a block identity or center.
+    namespace mesh=modmenu::android::shaderworld::mesh;
+    std::array<mesh::NativeVertex,4> quad{{
+        {{0,0,0},{1,1,1,1},{0.1f,0.1f},0.0f},
+        {{1,0,0},{1,1,1,1},{0.2f,0.1f},0.0f},
+        {{1,1,0},{1,1,1,1},{0.2f,0.2f},0.0f},
+        {{0,1,0},{1,1,1,1},{0.1f,0.2f},0.0f}
+    }};
+    std::array<mesh::JavaVertex,4> geometry{},complete{};
+    assert(mesh::translateQuadGeometry(quad,geometry,error));
+    assert(mesh::translateQuad(quad,{0.5f,0.5f,0},42,complete,error));
+    for(unsigned i=0;i<4;++i){
+        assert(geometry[i].position==complete[i].position);
+        assert(geometry[i].normal==complete[i].normal);
+        assert(geometry[i].tangent==complete[i].tangent);
+        assert(geometry[i].uv0==complete[i].uv0);
+        assert(geometry[i].uv1==complete[i].uv1);
+        assert(geometry[i].entity==mesh::V4{});
+        assert(geometry[i].midBlock==mesh::V3{});
+        assert(complete[i].entity[0]==42);
+    }
+    auto degenerate=quad;degenerate[1]=degenerate[0];
+    assert(!mesh::translateQuadGeometry(degenerate,geometry,error));
     HookTrace trace;
     trace.add({TraceKind::Bind,1,2,3,0});
     trace.add({TraceKind::Draw,7,3,4,2});
