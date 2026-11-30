@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include <string_view>
 #include <tuple>
 
@@ -88,18 +89,84 @@ inline bool normalizeFace(Face const& raw,Cell const& cell,Face& out){
     }
     if(found)out=result;return found;
 }
+// Infer a cell only from a complete, outward-facing unit cube face.
+// All material names are still obtained from the actual world, not UV guesses.
+inline bool fullCubeOwner(std::array<mesh::NativeVertex,4> const& quad,
+                          camera::Vec const& origin,bool clockwise,Cell& out){
+    if(!nativecamera::validEye(origin))return false;
+    std::array<camera::Vec,4> pos{};
+    camera::Vec lo{},hi{},mid{};
+    for(unsigned k=0;k<3;++k){
+        lo[k]=std::numeric_limits<double>::infinity();hi[k]=-lo[k];
+        for(unsigned i=0;i<4;++i){
+            auto x=origin[k]+double(quad[i].position[k]);
+            if(!std::isfinite(x)||std::abs(x-std::round(x))>0.016)return false;
+            pos[i][k]=std::round(x);lo[k]=std::min(lo[k],pos[i][k]);hi[k]=std::max(hi[k],pos[i][k]);mid[k]+=pos[i][k]*0.25;
+        }
+    }
+    int plane=-1;
+    for(unsigned k=0;k<3;++k){
+        if(hi[k]==lo[k]){if(plane>=0)return false;plane=int(k);}
+        else if(hi[k]-lo[k]!=1)return false;
+    }
+    if(plane<0)return false;
+    for(unsigned i=0;i<4;++i)for(unsigned j=i+1;j<4;++j)if(pos[i]==pos[j])return false;
+    mesh::V3 a{},b{};
+    for(unsigned k=0;k<3;++k){a[k]=float(pos[1][k]-pos[0][k]);b[k]=float(pos[2][k]-pos[0][k]);}
+    auto n=mesh::cross(a,b);
+    if(std::abs(n[unsigned(plane)])!=1)return false;
+    mid[unsigned(plane)]-=0.5*(clockwise?-1.0:1.0)*n[unsigned(plane)];
+    if(!nativecamera::validEye(mid))return false;
+    for(unsigned k=0;k<3;++k)out[k]=int(std::floor(mid[k]));
+    return validCell(out);
+}
 class Registry {
     std::mutex mu;
     std::atomic<std::uint64_t> epoch{0};
     std::uintptr_t world=0,dimension=0;
     std::unordered_map<Cell,std::vector<Entry>,CellHash> blocks;
     std::size_t faces=0;
+    struct QueryValue {std::string name;nativecamera::Clock::time_point time;};
+    std::unordered_map<Cell,QueryValue,CellHash> queried;
+    std::unordered_set<Cell,CellHash> requests;
+    std::atomic<bool> queryEnabled{false};
+    static constexpr std::size_t queryLimit=16384;
+    static constexpr auto queryAge=std::chrono::seconds(3);
 public:
+    void enableQueries(bool on){queryEnabled.store(on,std::memory_order_release);}
+    std::vector<Cell> takeQueries(std::uint64_t& version,std::size_t budget){
+        std::lock_guard lock(mu);version=generation();
+        std::vector<Cell> out;
+        if(!world||!queryEnabled.load())return out;
+        for(auto it=requests.begin();it!=requests.end()&&out.size()<budget;){
+            out.push_back(*it);it=requests.erase(it);
+        }
+        return out;
+    }
+    void submitQueries(std::uint64_t version,std::vector<std::pair<Cell,std::string>> const& values){
+        std::lock_guard lock(mu);
+        if(!world||version!=generation()||values.empty())return;
+        auto now=nativecamera::Clock::now();
+        for(auto it=queried.begin();it!=queried.end();) {
+            if(now-it->second.time>queryAge)it=queried.erase(it);else ++it;
+        }
+        for(auto const& [cell,name]:values){
+            if(!validCell(cell)||(!name.empty()&&!canonical(name)))continue;
+            if(queried.size()>=queryLimit&&!queried.count(cell))continue;
+            queried[cell]={name,now};
+        }
+    }
+    std::string queryReport(){
+        std::lock_guard lock(mu);
+        return "block lookup="+std::string(queryEnabled.load()?"enabled":"unavailable")+
+            "; queued="+std::to_string(requests.size())+" cached="+std::to_string(queried.size())+
+            "; meshed blocks="+std::to_string(blocks.size());
+    }
     std::uint64_t generation()const{return epoch.load(std::memory_order_acquire);}
     void worldChanged(std::uintptr_t w,std::uintptr_t d){
         std::lock_guard lock(mu);
         if(w==world&&d==dimension)return;
-        blocks.clear();faces=0;world=w;dimension=d;
+        blocks.clear();queried.clear();requests.clear();faces=0;world=w;dimension=d;
         epoch.fetch_add(1,std::memory_order_release);
     }
     void submit(std::uint64_t version,std::vector<Entry> const& data){
@@ -134,7 +201,7 @@ public:
     bool map(std::vector<mesh::BlockRule> const& rules,
              std::vector<std::array<mesh::NativeVertex,4>> const& native,
              camera::Vec const& origin,std::vector<std::array<mesh::JavaVertex,4>>& out,
-             std::string& error,unsigned* omitted=nullptr){
+             std::string& error,unsigned* omitted=nullptr,bool cubeLookup=false,bool clockwise=false){
         std::lock_guard lock(mu);
         if(omitted)*omitted=0;
         if(!world||native.empty()){error="No native mesher material provenance";return false;}
@@ -163,13 +230,24 @@ public:
                         matched=&e;
                     }
             }
-            int id=0;
-            if(ambiguous||!matched||!independentMaterial(rules,matched->name,id)){
+            int id=0;Cell owner{};
+            bool materialKnown=false;
+            if(!ambiguous&&matched){
+                owner=matched->cell;materialKnown=independentMaterial(rules,matched->name,id);
+            }else if(!ambiguous&&cubeLookup&&queryEnabled.load()&&fullCubeOwner(quad,origin,clockwise,owner)){
+                auto now=nativecamera::Clock::now();
+                auto lookup=queried.find(owner);
+                if(lookup!=queried.end()&&now-lookup->second.time<=queryAge){
+                    materialKnown=independentMaterial(rules,lookup->second.name,id);
+                }else if(requests.size()<queryLimit)requests.insert(owner);
+            }
+            if(!materialKnown){
                 if(omitted){++*omitted;continue;}
-                error=matched?"Unresolved native block state: "+matched->name:"No matching native mesher face";return false;
+                error=ambiguous?"Ambiguous native material provenance":matched?
+                    "Unresolved native block state: "+matched->name:"No matching native mesher face";return false;
             }
             mesh::V3 center{};
-            for(unsigned i=0;i<3;++i)center[i]=float(double(matched->cell[i])+0.5-origin[i]);
+            for(unsigned i=0;i<3;++i)center[i]=float(double(owner[i])+0.5-origin[i]);
             std::array<mesh::JavaVertex,4> mapped{};
             if(!mesh::translateQuad(quad,center,id,mapped,error)){
                 if(omitted){++*omitted;continue;}return false;

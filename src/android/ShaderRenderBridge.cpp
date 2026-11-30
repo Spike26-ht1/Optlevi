@@ -55,6 +55,41 @@ std::atomic<unsigned> providerDraws{0};
 nativecamera::Mailbox cameraMailbox;
 nativecamera::EnvironmentMailbox environmentMailbox;
 std::atomic<std::uintptr_t> currentDimension{0};
+using GetBlockFn=const void*(*)(void*,const nativematerial::Cell*,std::int32_t);
+std::atomic<GetBlockFn> getBlockForLookup{nullptr};
+std::atomic<unsigned> cameraSamples{0},environmentSamples{0};
+// Only query live world objects on the world callback thread, after the
+// original call. Region/chunk getter offsets are from Immersive Storms.
+void serviceMaterialQueries(std::uintptr_t renderer){
+    auto getBlock=getBlockForLookup.load(std::memory_order_acquire);
+    if(!getBlock||!captureRequested())return;
+    std::uint64_t epoch=0;
+    auto cells=nativematerial::registry.takeQueries(epoch,384);
+    if(cells.empty())return;
+    std::uintptr_t region=0,vtable=0,chunkAddress=0;
+    std::int16_t low=0,high=0;
+    if(!nativecamera::readSelf(renderer,0x958,&region,sizeof(region))||
+       !nativecamera::readSelf(region,0,&vtable,sizeof(vtable))||
+       !nativecamera::readSelf(vtable,0x138,&chunkAddress,sizeof(chunkAddress))||
+       !nativecamera::readSelf(region,0x42,&low,sizeof(low))||
+       !nativecamera::readSelf(region,0x40,&high,sizeof(high))||low>=high||!chunkAddress)return;
+    Dl_info info{};
+    if(!dladdr(reinterpret_cast<void*>(chunkAddress),&info)||!info.dli_fname||
+       std::string_view(info.dli_fname).find("libminecraftpe.so")==std::string_view::npos)return;
+    using GetChunkFn=void*(*)(void*,const nativematerial::Cell&);
+    auto getChunk=reinterpret_cast<GetChunkFn>(chunkAddress);
+    std::vector<std::pair<nativematerial::Cell,std::string>> results;results.reserve(cells.size());
+    auto* source=reinterpret_cast<void*>(region);
+    for(auto const& cell:cells){
+        std::string name;
+        if(cell[1]>=low&&cell[1]<high&&getChunk(source,cell)){
+            auto block=getBlock(source,&cell,0);
+            if(block)name=nativematerial::blockName(block);
+        }
+        results.emplace_back(cell,std::move(name));
+    }
+    nativematerial::registry.submitQueries(epoch,results);
+}
 using ClientUpdateFn=bool(*)(void*,bool,bool);
 std::atomic<ClientUpdateFn> clientUpdateOriginal{nullptr};
 void* clientUpdateTarget=nullptr;
@@ -84,7 +119,7 @@ bool clientUpdateObserver(void* client,bool a,bool b){
     nativecamera::Environment env;
     if(nativecamera::environment(worldGetters.ticks(reinterpret_cast<void*>(level)),
         worldGetters.timeOfDay(d,1.0f),worldGetters.rain(w,1.0f),worldGetters.lightning(w,1.0f),env)){
-        env.dimension=dimension;environmentMailbox.publish(env);
+        env.dimension=dimension;environmentMailbox.publish(env);++environmentSamples;
     }else environmentMailbox.clear();
     return result;
 }
@@ -119,7 +154,7 @@ void meshBuildObserver(void* builder,void* result,bool a,std::int32_t b,bool c,c
 bool tessBlockObserver(void* tess,void* meshTess,const void* block,const nativematerial::Cell* pos,
                        std::uint64_t faces,const void* extra){
     auto original=tessBlockOriginal.load(std::memory_order_acquire);if(!original)return false;
-    if(!meshBuildDepth||!captureRequested()||capturedBlock||!meshTess||!pos||!block||
+    if(!captureRequested()||capturedBlock||!meshTess||!pos||!block||
        meshEntries.size()>=8192)
         return original(tess,meshTess,block,pos,faces,extra);
     CapturedBlock observed;
@@ -129,6 +164,7 @@ bool tessBlockObserver(void* tess,void* meshTess,const void* block,const nativem
         return original(tess,meshTess,block,pos,faces,extra);
     observed.entry.name=nativematerial::blockName(block);
     if(observed.entry.name.empty())return original(tess,meshTess,block,pos,faces,extra);
+    auto generation=nativematerial::registry.generation();
     capturedBlock=&observed;
     bool ok=original(tess,meshTess,block,pos,faces,extra);
     capturedBlock=nullptr;
@@ -138,7 +174,10 @@ bool tessBlockObserver(void* tess,void* meshTess,const void* block,const nativem
             std::copy_n(observed.vertices.begin()+i,4,raw.begin());
             if(nativematerial::normalizeFace(raw,observed.entry.cell,face))observed.entry.faces.push_back(face);
         }
-        if(!observed.entry.faces.empty())meshEntries.push_back(std::move(observed.entry));
+        if(!observed.entry.faces.empty()){
+            if(meshBuildDepth)meshEntries.push_back(std::move(observed.entry));
+            else nativematerial::registry.submit(generation,{observed.entry});
+        }
     }
     return ok;
 }
@@ -210,6 +249,7 @@ void renderLevelObserver(void* renderer,void* screen,void* frameInfo){
                nativecamera::readSelf(playerRenderer,0x968,&dimension,sizeof(dimension))&&dimension){
                 currentDimension.store(dimension,std::memory_order_release);
                 nativematerial::registry.worldChanged(reinterpret_cast<std::uintptr_t>(renderer),dimension);
+                serviceMaterialQueries(playerRenderer);
             }else{
                 currentDimension.store(0,std::memory_order_release);
                 nativematerial::registry.worldChanged(0,0);
@@ -217,7 +257,7 @@ void renderLevelObserver(void* renderer,void* screen,void* frameInfo){
         }
         if(captureRequested()&&renderLevelDepth==1){
             camera::Vec eye{};
-            if(screen&&nativecamera::readRendererEye(renderer,eye))cameraMailbox.publish(eye);
+            if(screen&&nativecamera::readRendererEye(renderer,eye)){cameraMailbox.publish(eye);++cameraSamples;}
             else cameraMailbox.clear();
         }else if(renderLevelDepth==1)cameraMailbox.clear();
     }
@@ -1346,10 +1386,19 @@ static void installMaterialHooks(bedrockbuild::Evidence const& evidence){
     if(materialHookAttempted)return;materialHookAttempted=true;
     auto build=uniqueGameSignature("? ? ? FC ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D1 ? ? ? B9 48 D0 3B D5 F3 03 05 AA");
     auto block=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 53 D0 3B D5 F9 03 05 AA");
-    auto vertex=uniqueGameSignature("? ? ? D1 ? ? ? FD ? ? ? 6D ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 5B D0 3B D5 ? ? ? F9 ? ? ? F9");
-    if(!build||!block||!vertex){
-        shaderdiagnostics::record("Native materials","Mesher signatures unavailable or nonunique; vanilla preserved");return;
+    auto vertex=evidence.tessVertexAddress;
+    // Source-backed ABI of BedrockTools GetBlockForTessellation. Do
+    // not call a nonunique or unavailable native function.
+    auto lookup=uniqueGameSignature("? ? ? 71 ? ? ? 54 ? ? ? 35 ? ? ? F9 ? ? ? F9 40 00 1F D6 ? ? ? F9 ? ? ? F9");
+    if(!lookup)lookup=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 56 D0 3B D5 ? ? ? F9 ? ? ? F9 ? ? ? B9 ? ? ? 79 1F 01 09 6B ? ? ? 54 ? ? ? 79 F3 03 00 AA 1F 01 09 6B ? ? ? 54 E0 03 00 91");
+    if(lookup){
+        getBlockForLookup.store(reinterpret_cast<GetBlockFn>(lookup),std::memory_order_release);
+        nativematerial::registry.enableQueries(true);
     }
+    shaderdiagnostics::record("Native materials","Exact-build candidates: builder="+std::to_string(bool(build))+
+        "; block="+std::to_string(bool(block))+"; vertex RVA="+std::to_string(bool(vertex))+
+        "; world block lookup="+std::to_string(bool(lookup)));
+    if(!block||!vertex)return;
     auto hook=[&](std::uintptr_t address,auto detour,auto& original,void*& target){
         void* trampoline=nullptr;void* p=reinterpret_cast<void*>(address);
         if(pl::memory::hook(p,reinterpret_cast<void*>(detour),&trampoline)!=0)return false;
@@ -1358,9 +1407,11 @@ static void installMaterialHooks(bedrockbuild::Evidence const& evidence){
         target=p;return true;
     };
     bool ok=hook(vertex,tessVertexObserver,tessVertexOriginal,tessVertexTarget)&&
-        hook(block,tessBlockObserver,tessBlockOriginal,tessBlockTarget)&&
-        hook(build,meshBuildObserver,meshBuildOriginal,meshBuildTarget);
-    shaderdiagnostics::record("Native materials",ok?"Mesher face provenance capture installed":"Mesher hook installation incomplete; material capture unavailable");
+        hook(block,tessBlockObserver,tessBlockOriginal,tessBlockTarget);
+    bool batch=ok&&build&&hook(build,meshBuildObserver,meshBuildOriginal,meshBuildTarget);
+    shaderdiagnostics::record("Native materials",ok?(batch?"Mesher face provenance capture installed":
+        "Per-block face provenance installed without builder dependency"):
+        "Mesher hook unavailable; independent world lookup remains separate");
 }
 void setNativeDrawObserver(NativeDrawObserver observer){
     nativeDrawObserver.store(observer,std::memory_order_release);
@@ -1484,6 +1535,9 @@ PresentGuard::PresentGuard(){
         current+="\n"+latestBuildEvidence;
         current+="\n"+renderLevelReport();
         current+="\n"+renderStageReport();
+        current+="\nNative camera samples="+std::to_string(cameraSamples.load())+
+            "; celestial samples="+std::to_string(environmentSamples.load())+
+            "\nNative materials: "+nativematerial::registry.queryReport();
         current+="\n"+worldThreadCorrelation.report();
         current+="\n"+frame.geometrySurvey.report();
         if(!frame.markerCount)current+="\nNo verified OptLevi phase-marker material was observed.";

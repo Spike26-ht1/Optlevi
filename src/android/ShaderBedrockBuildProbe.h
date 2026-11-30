@@ -30,6 +30,7 @@ inline constexpr std::uintptr_t dimensionIdRva=0x0fd8344cu;
 inline constexpr std::uintptr_t timeOfDayRva=0x10b3f3e8u;
 inline constexpr std::uintptr_t rainLevelRva=0x10aa12acu;
 inline constexpr std::uintptr_t lightningLevelRva=0x10aa1284u;
+inline constexpr std::uintptr_t tessVertexRva=0x0ac2b308u;
 
 inline std::uint32_t readLe32(const std::uint8_t* p){
     return std::uint32_t(p[0])|(std::uint32_t(p[1])<<8)|
@@ -77,7 +78,7 @@ struct Evidence {
     // Observational RenderStage callback: executable-range verified only.
     std::uintptr_t verifiedRenderStageAddress=0;
     std::uintptr_t clientUpdateAddress=0,localPlayerAddress=0,dimensionIdAddress=0;
-    std::uintptr_t timeOfDayAddress=0,rainLevelAddress=0,lightningLevelAddress=0;
+    std::uintptr_t timeOfDayAddress=0,rainLevelAddress=0,lightningLevelAddress=0,tessVertexAddress=0;
     // ELF file segment sizes, not live terrain buffers or world geometry.
     std::uint64_t executableFileBytes=0,writableFileBytes=0,readOnlyFileBytes=0;
     std::uint64_t imageMemoryBytes=0;
@@ -153,6 +154,7 @@ inline Evidence inspect(){
             address(timeOfDayRva,evidence.timeOfDayAddress);
             address(rainLevelRva,evidence.rainLevelAddress);
             address(lightningLevelRva,evidence.lightningLevelAddress);
+            address(tessVertexRva,evidence.tessVertexAddress);
             evidence.renderMesh|=in(renderMeshRva);
             evidence.materialName|=in(materialNameRva);
         }
