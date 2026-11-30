@@ -59,7 +59,7 @@ int main(){
     require(d!=EGL_NO_DISPLAY&&eglInitialize(d,&major,&minor),"EGL initialize");
     require(eglBindAPI(EGL_OPENGL_ES_API),"EGL ES API");
     const EGLint attrs[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,0x40,
-      EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
+      EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_DEPTH_SIZE,24,EGL_NONE};
     EGLConfig config{};EGLint found=0;
     require(eglChooseConfig(d,attrs,&config,1,&found)&&found==1,"Choose GLES3 config");
     const EGLint surfAttrs[]={EGL_WIDTH,32,EGL_HEIGHT,32,EGL_NONE};
@@ -1403,6 +1403,33 @@ void main(){
     glReadPixels(2,2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
     require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
         std::abs(int(actual[2])-153)<=2,"Test inset modified native pixels outside preview");
+    // Now render actual matching native depth without changing the vanilla
+    // color, plus one nearer occluder. The pre-clear path must change only
+    // the matched terrain pixels, not the nearer occluder or background.
+    clearScene();
+    glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,32,32);
+    glDisable(GL_SCISSOR_TEST);glDisable(GL_CULL_FACE);glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);
+    glClearDepthf(1.0f);glClear(GL_DEPTH_BUFFER_BIT);
+    glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+    glUseProgram(rp);glBindVertexArray(replayVao);
+    glDrawElements(GL_TRIANGLES,6,GL_UNSIGNED_SHORT,reinterpret_cast<void*>(2));
+    glEnable(GL_SCISSOR_TEST);glScissor(10,10,4,4);glClearDepthf(0.1f);
+    glClear(GL_DEPTH_BUFFER_BIT);glClearDepthf(1.0f);glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    if(!presentObservedTerrainDepthMatched(0,32,32,captureError)){
+        std::cerr<<"Depth-matched presentation: "<<captureError<<"\n";
+        require(false,"Depth-matched presentation failed");
+    }
+    actual=pixel();
+    require(std::abs(int(actual[0])-26)<=2&&std::abs(int(actual[1])-64)<=2&&
+        std::abs(int(actual[2])-191)<=2,"Matching native depth did not get actual Java shader color");
+    glReadPixels(11,11,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
+        std::abs(int(actual[2])-153)<=2,"Nearer native occluder overwritten");
+    glReadPixels(2,2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
+        std::abs(int(actual[2])-153)<=2,"Unmatched background overwritten");
     beforeSwap(32,32);
     require(status().active&&status().message.find("partial terrain")!=std::string::npos,
         "Explicit test not distinguished from complete world");

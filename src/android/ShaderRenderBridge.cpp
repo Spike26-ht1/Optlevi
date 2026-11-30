@@ -325,6 +325,8 @@ struct Frame {
     nativecamera::FrameMatch cameraMatch;
     bool cameraPublished=false;
     unsigned cameraAttempts=0;
+    bool worldClearSeen=false,depthBoundaryAttempted=false;
+    GLuint worldClearFbo=0,worldClearProgram=0;
     GLuint terrainFramebuffer=0;
     int terrainWidth=0,terrainHeight=0;
     std::vector<GLuint> terrainPrograms;
@@ -1112,6 +1114,43 @@ bool traceAllowed(){
 }
 thread_local unsigned phaseNesting=0;
 struct PhaseGuard { PhaseGuard(){++phaseNesting;} ~PhaseGuard(){--phaseNesting;} };
+// BedrockTools 1.5.12 motionblur.cpp identifies a full-size color clear
+// followed by a depth-only clear on the same world framebuffer. Here it
+// is only a candidate for depth-tested terrain output, never proof that
+// the complete Java world or HUD boundary has been supplied.
+void observeWorldClear(GLbitfield mask){
+    if(!traceAllowed()||latestBuildEvidence.find("exact 1.26.66.1 ELF ID matched")==std::string::npos||
+       nativeDrawObserver.load(std::memory_order_acquire))return;
+    GLint fbo=0,program=0,vp[4]{},box[4]{};
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
+    glGetIntegerv(GL_CURRENT_PROGRAM,&program);
+    glGetIntegerv(GL_VIEWPORT,vp);
+    EGLint w=0,h=0;auto display=eglGetCurrentDisplay();
+    if(display==EGL_NO_DISPLAY||!eglQuerySurface(display,frame.surface,EGL_WIDTH,&w)||
+       !eglQuerySurface(display,frame.surface,EGL_HEIGHT,&h)||w<64||h<64||
+       vp[0]||vp[1]||vp[2]!=w||vp[3]!=h)return;
+    if(glIsEnabled(GL_SCISSOR_TEST)){
+        glGetIntegerv(GL_SCISSOR_BOX,box);
+        if(box[0]>0||box[1]>0||box[0]+box[2]<w||box[1]+box[3]<h)return;
+    }
+    if(mask&GL_COLOR_BUFFER_BIT){
+        if(!frame.depthBoundaryAttempted){
+            frame.worldClearSeen=true;frame.worldClearFbo=GLuint(fbo);frame.worldClearProgram=GLuint(program);
+        }
+        return;
+    }
+    if(!(mask&GL_DEPTH_BUFFER_BIT)||frame.depthBoundaryAttempted||!frame.worldClearSeen||
+       !frame.terrainCandidate||!frame.cameraPublished||frame.worldClearFbo!=GLuint(fbo)||
+       frame.terrainFramebuffer!=GLuint(fbo)||frame.terrainWidth!=w||frame.terrainHeight!=h||
+       !program||GLuint(program)==frame.worldClearProgram)return;
+    GLboolean depthWrite=GL_FALSE;glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);
+    if(!depthWrite)return;
+    frame.depthBoundaryAttempted=true;
+    std::string error;
+    if(!presentObservedTerrainDepthMatched(GLuint(fbo),w,h,error))
+        note("Candidate depth boundary: "+error);
+    else note("Candidate depth boundary: partial Java terrain depth matched");
+}
 using ClearFn=void(*)(GLbitfield);
 ClearFn ClearOriginal[2]{};
 void clear(unsigned slot,ClearFn original,GLbitfield mask){
@@ -1122,11 +1161,36 @@ void clear(unsigned slot,ClearFn original,GLbitfield mask){
         coverageClear.accepted[slot].fetch_add(1,std::memory_order_relaxed);
         GLint fbo=0;glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
         frame.trace.add({TraceKind::Clear,unsigned(fbo),mask,0,0});
+        observeWorldClear(mask);
     }
     original(mask);
 }
 void ClearDirect(GLbitfield m){clear(0,ClearOriginal[0],m);}
 void ClearResolved(GLbitfield m){clear(1,ClearOriginal[1],m);}
+using ClearBufferFvFn=void(*)(GLenum,GLint,const GLfloat*);
+using ClearBufferFiFn=void(*)(GLenum,GLint,GLfloat,GLint);
+ClearBufferFvFn ClearBufferFvOriginal[2]{};
+ClearBufferFiFn ClearBufferFiOriginal[2]{};
+void clearBufferFv(ClearBufferFvFn original,GLenum buffer,GLint draw,const GLfloat* value){
+    if(ownedGpuWork()){original(buffer,draw,value);return;}
+    PhaseGuard guard;
+    if(phaseNesting==1&&draw==0&&traceAllowed()){
+        GLbitfield mask=buffer==GL_DEPTH?GL_DEPTH_BUFFER_BIT:buffer==GL_COLOR?GL_COLOR_BUFFER_BIT:0;
+        if(mask)observeWorldClear(mask);
+    }
+    original(buffer,draw,value);
+}
+void clearBufferFi(ClearBufferFiFn original,GLenum buffer,GLint draw,GLfloat depth,GLint stencil){
+    if(ownedGpuWork()){original(buffer,draw,depth,stencil);return;}
+    PhaseGuard guard;
+    if(phaseNesting==1&&draw==0&&buffer==GL_DEPTH_STENCIL&&traceAllowed())
+        observeWorldClear(GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
+    original(buffer,draw,depth,stencil);
+}
+void ClearBufferFvDirect(GLenum b,GLint i,const GLfloat* v){clearBufferFv(ClearBufferFvOriginal[0],b,i,v);}
+void ClearBufferFvResolved(GLenum b,GLint i,const GLfloat* v){clearBufferFv(ClearBufferFvOriginal[1],b,i,v);}
+void ClearBufferFiDirect(GLenum b,GLint i,GLfloat v,GLint s){clearBufferFi(ClearBufferFiOriginal[0],b,i,v,s);}
+void ClearBufferFiResolved(GLenum b,GLint i,GLfloat v,GLint s){clearBufferFi(ClearBufferFiOriginal[1],b,i,v,s);}
 using BlitFn=void(*)(GLint,GLint,GLint,GLint,GLint,GLint,GLint,GLint,GLbitfield,GLenum);
 BlitFn BlitOriginal[2]{};
 void blit(unsigned slot,BlitFn original,GLint a,GLint b,GLint c,GLint d,GLint e,GLint f,GLint g,GLint h,GLbitfield mask,GLenum filter){
@@ -1230,6 +1294,8 @@ void installContextHooks(){
     count+=hookEntry(glesLibrary,"glBindFramebuffer",BindFramebufferDirect,BindFramebufferResolved,BindFramebufferOriginal);
     count+=hookEntry(glesLibrary,"glDrawRangeElements",DrawRangeElementsDirect,DrawRangeElementsResolved,DrawRangeElementsOriginal);
     count+=hookEntry(glesLibrary,"glClear",ClearDirect,ClearResolved,ClearOriginal);
+    count+=hookEntry(glesLibrary,"glClearBufferfv",ClearBufferFvDirect,ClearBufferFvResolved,ClearBufferFvOriginal);
+    count+=hookEntry(glesLibrary,"glClearBufferfi",ClearBufferFiDirect,ClearBufferFiResolved,ClearBufferFiOriginal);
     count+=hookEntry(glesLibrary,"glBlitFramebuffer",BlitDirect,BlitResolved,BlitOriginal);
     if(major>3||(major==3&&minor>=2)){
         count+=hookEntry(glesLibrary,"glDrawElementsBaseVertex",DrawElementsBaseVertexDirect,DrawElementsBaseVertexResolved,DrawElementsBaseVertexOriginal);
@@ -1451,6 +1517,8 @@ bool install(){
     count+=hookEntry(library,"glBindFramebuffer",BindFramebufferDirect,BindFramebufferResolved,BindFramebufferOriginal);
     count+=hookEntry(library,"glDrawRangeElements",DrawRangeElementsDirect,DrawRangeElementsResolved,DrawRangeElementsOriginal);
     count+=hookEntry(library,"glClear",ClearDirect,ClearResolved,ClearOriginal);
+    count+=hookEntry(library,"glClearBufferfv",ClearBufferFvDirect,ClearBufferFvResolved,ClearBufferFvOriginal);
+    count+=hookEntry(library,"glClearBufferfi",ClearBufferFiDirect,ClearBufferFiResolved,ClearBufferFiOriginal);
     count+=hookEntry(library,"glBlitFramebuffer",BlitDirect,BlitResolved,BlitOriginal);
     hookCount.store(count);
     std::lock_guard lock(reportMu);
@@ -1573,6 +1641,7 @@ PresentGuard::PresentGuard(){
     frame.programSignatures.clear();frame.drawEvidence.clear();frame.trace.reset();
     frame.geometrySurvey.reset();
     frame.cameraMatch.reset();frame.cameraPublished=false;frame.cameraAttempts=0;
+    frame.worldClearSeen=false;frame.depthBoundaryAttempted=false;frame.worldClearFbo=0;frame.worldClearProgram=0;
     frame.transformEvidence.clear();frame.transformSamples=0;
 }
 PresentGuard::~PresentGuard(){frame.inPresent=false;}

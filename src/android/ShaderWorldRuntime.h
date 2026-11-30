@@ -255,6 +255,7 @@ bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error);
 // Only the explicit World Test mode can copy its successful private output
 // to an inset of the native framebuffer; the rest of the frame is unchanged.
 bool presentObservedWorldTest(int width,int height,std::string& error);
+bool presentObservedTerrainDepthMatched(unsigned framebuffer,int width,int height,std::string& error);
 // The adapter owns stable chunk/batch identity and revision. Revision MUST
 // change if any mapped input changes (including local positions, block state,
 // light, UV, topology). Per-draw terrainOffset does not invalidate local meshes.
