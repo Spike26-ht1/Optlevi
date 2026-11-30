@@ -1700,6 +1700,22 @@ bool translateTerrainQuad(std::string const& canonicalName,mesh::State const& st
     return mesh::translateQuad(vertices,center,id,output,error);
 }
 
+// GLES 3.1+ exposes the actual bound mip's dimensions. Query only the
+// live atlas object, never a guessed resource-pack resolution.
+static bool boundAtlasSize(WorldUniform& size){
+    GLint major=0,minor=0;
+    glGetIntegerv(GL_MAJOR_VERSION,&major);glGetIntegerv(GL_MINOR_VERSION,&minor);
+    if(major<3||(major==3&&minor<1))return false;
+    using Query=void(*)(GLenum,GLint,GLenum,GLint*);
+    auto query=reinterpret_cast<Query>(eglGetProcAddress("glGetTexLevelParameteriv"));
+    if(!query)return false;
+    GLint w=0,h=0;
+    query(GL_TEXTURE_2D,0,0x1000,&w); // GL_TEXTURE_WIDTH
+    query(GL_TEXTURE_2D,0,0x1001,&h); // GL_TEXTURE_HEIGHT
+    if(w<=0||h<=0||w>32768||h>32768)return false;
+    size.name="atlasSize";size.glType=GL_INT_VEC2;size.ints[0]=w;size.ints[1]=h;return true;
+}
+
 bool captureGeometryTextures(unsigned nativeProgram,
     std::vector<NativeSamplerMapping> const& mappings,GeometryDraw& draw,std::string& error){
     OwnedGpuScope owned;
@@ -1719,6 +1735,7 @@ bool captureGeometryTextures(unsigned nativeProgram,
     }
     struct Restore {GLenum active;~Restore(){glActiveTexture(active);}} restore{GLenum(active)};
     auto textures=draw.textures2D;auto samplers=draw.samplers2D;
+    auto uniforms=draw.uniforms;
     for(auto const& map:mappings){
         if(map.nativeName.empty()||map.javaName.empty()||map.nativeName.size()>127||map.javaName.size()>127||
            std::any_of(textures.begin(),textures.end(),[&](auto const& x){return x.first==map.javaName;})||
@@ -1741,14 +1758,30 @@ bool captureGeometryTextures(unsigned nativeProgram,
             glGetIntegerv(GL_SAMPLER_BINDING,&sampler);
             if(!object||!glIsTexture(GLuint(object))||(sampler&&!glIsSampler(GLuint(sampler))))break;
             textures.emplace_back(map.javaName,GLuint(object));
-            samplers.emplace_back(map.javaName,GLuint(sampler));found=true;break;
+            samplers.emplace_back(map.javaName,GLuint(sampler));
+            if(map.nativeName=="s_MatTexture"){
+                WorldUniform dimensions;
+                if(boundAtlasSize(dimensions)){
+                    auto old=std::find_if(uniforms.begin(),uniforms.end(),
+                        [](auto const& u){return u.name=="atlasSize";});
+                    if(old!=uniforms.end()){
+                        if(old->glType!=GL_INT_VEC2||old->ints[0]!=dimensions.ints[0]||
+                           old->ints[1]!=dimensions.ints[1]){
+                            error="Native atlas size conflicts with supplied geometry uniform";return false;
+                        }
+                    }else uniforms.push_back(dimensions);
+                }
+            }
+            found=true;break;
         }
         if(!found){error="Missing or unsupported native sampler: "+map.nativeName;return false;}
     }
     if(textures.size()>16||samplers.size()>16||glGetError()!=GL_NO_ERROR){
         error="Native texture capture exceeded budget or GLES error";return false;
     }
+    if(uniforms.size()>128){error="Native texture uniform budget exceeded";return false;}
     draw.textures2D=std::move(textures);draw.samplers2D=std::move(samplers);
+    draw.uniforms=std::move(uniforms);
     error.clear();return true;
 }
 

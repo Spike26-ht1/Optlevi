@@ -1240,6 +1240,21 @@ void main(){color=tint*texture(s_MatTexture,uv)*texture(s_LightMapTexture,lightU
     // Reverse the texture objects to match the device's atlas=1/lightmap=0.
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,replayTextures[1]);
     glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,replayTextures[0]);
+    GeometryDraw atlasCapture;
+    require(captureGeometryTextures(rp,{{"s_MatTexture","optGeometryAtlas"}},atlasCapture,captureError),
+        "Native atlas capture failed");
+    GLint glMajor=0,glMinor=0;glGetIntegerv(GL_MAJOR_VERSION,&glMajor);glGetIntegerv(GL_MINOR_VERSION,&glMinor);
+    if(glMajor>3||(glMajor==3&&glMinor>=1)){
+        auto dimensions=std::find_if(atlasCapture.uniforms.begin(),atlasCapture.uniforms.end(),
+            [](auto const& u){return u.name=="atlasSize";});
+        require(dimensions!=atlasCapture.uniforms.end()&&dimensions->glType==GL_INT_VEC2&&
+            dimensions->ints[0]==1&&dimensions->ints[1]==1,"Native atlas dimensions not captured");
+        GeometryDraw mismatch;WorldUniform wrongAtlas;
+        wrongAtlas.name="atlasSize";wrongAtlas.glType=GL_INT_VEC2;wrongAtlas.ints[0]=16;wrongAtlas.ints[1]=16;
+        mismatch.uniforms.push_back(wrongAtlas);
+        require(!captureGeometryTextures(rp,{{"s_MatTexture","optGeometryAtlas"}},mismatch,captureError)&&
+            mismatch.textures2D.empty(),"Conflicting atlas dimensions accepted");
+    }
     struct ReplayPacked {std::uint16_t p[4];std::uint8_t c[4];std::uint16_t uv[2],light[2];};
     static_assert(sizeof(ReplayPacked)==20);
     const ReplayPacked replayVertices[]={

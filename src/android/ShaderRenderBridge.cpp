@@ -170,6 +170,7 @@ struct Frame {
     bool terrainCandidate=false;
     nativecamera::FrameMatch cameraMatch;
     bool cameraPublished=false;
+    unsigned cameraAttempts=0;
     GLuint terrainFramebuffer=0;
     int terrainWidth=0,terrainHeight=0;
     std::vector<GLuint> terrainPrograms;
@@ -479,9 +480,11 @@ void sampleTerrainTransforms(GLuint program){
 // camera data copied on the RenderLevel thread. Only a coherent sample
 // confirmed by two distinct subchunks is published to the Java runtime.
 void captureNativeJavaCamera(GLuint program){
-    if(frame.cameraPublished||nativeDrawObserver.load(std::memory_order_acquire))return;
+    if(frame.cameraPublished||frame.cameraAttempts>=32||
+       nativeDrawObserver.load(std::memory_order_acquire))return;
     auto sample=cameraMailbox.latest();
     if(!sample)return;
+    ++frame.cameraAttempts;
     camera::Matrix model{},view{},projection{};
     bool hasModel=false,hasView=false,hasProjection=false;
     GLint count=0;glGetProgramiv(program,GL_ACTIVE_UNIFORMS,&count);
@@ -1284,7 +1287,7 @@ PresentGuard::PresentGuard(){
     frame.terrainCandidate=false;frame.terrainEffectReport.clear();
     frame.programSignatures.clear();frame.drawEvidence.clear();frame.trace.reset();
     frame.geometrySurvey.reset();
-    frame.cameraMatch.reset();frame.cameraPublished=false;
+    frame.cameraMatch.reset();frame.cameraPublished=false;frame.cameraAttempts=0;
     frame.transformEvidence.clear();frame.transformSamples=0;
 }
 PresentGuard::~PresentGuard(){frame.inPresent=false;}
