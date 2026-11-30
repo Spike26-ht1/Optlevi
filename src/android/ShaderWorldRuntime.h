@@ -61,6 +61,9 @@ struct Pass {
     std::optional<shaderbridge::camera::ShadowSettings> shadowSettings;
     // Explicit first-party/native terrain framebuffer effect; not Iris G-buffer semantics.
     bool nativeTerrainPhase=false;
+    // Explicit pack contract: terrain colortex0 is display-ready color.
+    // No deferred/composite graph or shadow/material emulation in this mode.
+    bool directTerrainColor=false;
     // Clear=false history is reflected via enabledProbe; no history buffer
     // is usable without an actual writer in the graph.
 };
@@ -84,6 +87,8 @@ Status status();
 // first compilation was rejected. False when Off or Disable is selected.
 bool captureRequested();
 bool nativeTerrainRequested();
+// Render-thread-only; true for explicitly opted-in color-only terrain packs.
+bool directTerrainRequested();
 // Called before leaving a recognized native terrain framebuffer. Requires
 // the actual single-sample color/depth attachment, never a fabricated depth.
 bool renderNativeTerrainPhase(unsigned framebuffer,int width,int height,std::string& error);

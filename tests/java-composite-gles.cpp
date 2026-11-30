@@ -1309,6 +1309,60 @@ void main(){color=tint*texture(s_MatTexture,uv)*texture(s_LightMapTexture,lightU
     require(!replayObservedTerrainDraw(rp,6,1,GL_TRIANGLES,GL_UNSIGNED_SHORT,2,0,captureError)&&
         captureError.find("native block metadata")!=std::string::npos&&
         !observedTerrainBuffers(replayOutput),"Missing block identity was fabricated");
+    // Direct color is explicitly opted in. It runs after the original draw
+    // against real native depth, not against a guessed end-of-world marker.
+    auto directPack=replayPack;
+    directPack.directTerrainColor=true;
+    auto& directFragment=directPack.geometryPrograms.front().fragment;
+    auto mrtDeclaration=directFragment.find("layout(location=1) out vec4 optRouteTarget2;");
+    require(mrtDeclaration!=std::string::npos,"Direct fixture MRT declaration");
+    directFragment.erase(mrtDeclaration,std::string("layout(location=1) out vec4 optRouteTarget2;").size());
+    auto mrtWrite=directFragment.find("optRouteTarget2=vec4(uv,lightUV);");
+    require(mrtWrite!=std::string::npos,"Direct fixture MRT write");
+    directFragment.erase(mrtWrite,std::string("optRouteTarget2=vec4(uv,lightUV);").size());
+    requestPipeline({directPack},"Direct native color fixture");
+    clearScene();beforeSwap(32,32);
+    GLuint nativeColor=0,nativeDepth=0,nativeTarget=0;
+    glGenTextures(1,&nativeColor);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,nativeColor);
+    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,32,32);
+    glGenRenderbuffers(1,&nativeDepth);glBindRenderbuffer(GL_RENDERBUFFER,nativeDepth);
+    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,32,32);
+    glGenFramebuffers(1,&nativeTarget);glBindFramebuffer(GL_FRAMEBUFFER,nativeTarget);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,nativeColor,0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,nativeDepth);
+    require(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"Direct native fixture FBO");
+    glBindTexture(GL_TEXTURE_2D,replayTextures[1]);glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D,replayTextures[0]);
+    glUseProgram(rp);glBindVertexArray(replayVao);glViewport(0,0,32,32);
+    glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);glDisable(GL_BLEND);
+    glClearColor(0.2f,0.4f,0.6f,1);glClearDepthf(1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    glDrawElementsInstanced(GL_TRIANGLES,6,GL_UNSIGNED_SHORT,reinterpret_cast<void*>(2),1);
+    glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(actual[0]<2&&std::abs(int(actual[1])-51)<=2&&actual[2]<2,"Native draw did not seed real depth");
+    captureError.clear();
+    bool directOk=replayObservedTerrainDraw(rp,6,1,GL_TRIANGLES,GL_UNSIGNED_SHORT,2,0,captureError);
+    if(!directOk)std::cerr<<"Direct replay failure: "<<captureError<<"\n";
+    require(directOk,"Direct Java geometry draw failed");
+    glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(glGetError()==GL_NO_ERROR&&std::abs(int(actual[0])-51)<=2&&
+        std::abs(int(actual[1])-128)<=2&&actual[2]>=253,"Direct Java shader did not change native world color");
+    glReadPixels(0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
+        std::abs(int(actual[2])-153)<=2,"Direct Java shader modified uncovered native pixels");
+    GLint depthFuncAfter=0;GLboolean depthMaskAfter=GL_FALSE;
+    glGetIntegerv(GL_DEPTH_FUNC,&depthFuncAfter);glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMaskAfter);
+    require(depthFuncAfter==GL_LESS&&depthMaskAfter,"Direct Java shader leaked native depth state");
+    // An occluding native depth must prevent the replay from coloring the target.
+    glClearDepthf(0);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);glClearDepthf(1);
+    require(replayObservedTerrainDraw(rp,6,1,GL_TRIANGLES,GL_UNSIGNED_SHORT,2,0,captureError),
+        "Occluded direct replay failed");
+    glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
+        std::abs(int(actual[2])-153)<=2,"Direct Java shader overwrote occluding depth");
+    clearScene();beforeSwap(32,32);actual=pixel();
+    require(status().active&&std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
+        std::abs(int(actual[2])-153)<=2,"Direct terrain path overwrote native HUD at swap");
+    glDeleteFramebuffers(1,&nativeTarget);glDeleteRenderbuffers(1,&nativeDepth);glDeleteTextures(1,&nativeColor);
     glUseProgram(0);glBindVertexArray(0);glBindBuffer(GL_ARRAY_BUFFER,0);
     glDeleteProgram(rp);glDeleteVertexArrays(1,&replayVao);glDeleteBuffers(1,&replayVbo);
     glDeleteBuffers(1,&replayEbo);glDeleteTextures(2,replayTextures);glActiveTexture(GL_TEXTURE0);

@@ -763,6 +763,7 @@ void describeTerrainCandidate(){
 template<class Fn,class... Args>
 void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn original,Args... args){
     if(ownedGpuWork()){original(args...);return;}
+    GLuint directReplayProgram=0;
     struct Guard { Guard(){++drawNesting;} ~Guard(){--drawNesting;} } guard;
     if(drawNesting==1&&!frame.inPresent&&captureRequested()){
         outerDraws.fetch_add(1,std::memory_order_relaxed);
@@ -829,7 +830,8 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                 if(std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),
                              GLuint(program))!=frame.terrainPrograms.end()){
                     std::string error;
-                    if(!replayObservedTerrainDraw(GLuint(program),evidence.count,evidence.instances,
+                    if(directTerrainRequested())directReplayProgram=GLuint(program);
+                    else if(!replayObservedTerrainDraw(GLuint(program),evidence.count,evidence.instances,
                             evidence.mode,evidence.indexType,evidence.indexOffset,evidence.baseVertex,error)&&!error.empty())
                         note("Java terrain replay: "+error);
                 }
@@ -854,6 +856,12 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
     }
     DeferredInputs inputs;
     original(args...);
+    if(directReplayProgram){
+        std::string error;
+        if(!replayObservedTerrainDraw(directReplayProgram,evidence.count,evidence.instances,
+                evidence.mode,evidence.indexType,evidence.indexOffset,evidence.baseVertex,error)&&!error.empty())
+            note("Direct Java terrain: "+error);
+    }
     if(drawNesting==1)noteTerrainDraw();
 }
 

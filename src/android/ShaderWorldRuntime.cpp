@@ -1192,6 +1192,11 @@ void requestPipeline(std::vector<Pass> passes,std::string label) {
         if(p.customUniforms.size()>256)badImages=true;
         if(p.shadowSettings&&(i!=0||!shaderbridge::camera::validShadowSettings(*p.shadowSettings)))badImages=true;
         if(p.nativeTerrainPhase&&(i!=0||!p.geometryPrograms.empty()||p.shadowSettings))badImages=true;
+        if(p.directTerrainColor&&(i!=0||p.nativeTerrainPhase||p.shadowSettings||p.deferred||
+           passes.size()!=1||!p.finalPass||p.targets!=std::vector<unsigned>{0}||
+           p.geometryPrograms.size()!=1||p.geometryPrograms.front().name!="gbuffers_terrain"||
+           p.geometryPrograms.front().shadow||!p.bufferScales.empty()||!p.blockRules.empty()))
+            badImages=true;
         for(auto const& rule:p.customUniforms)if(rule.nodes.empty()||rule.nodes.size()>512)badImages=true;
         if(p.blockRules.size()>32768)badImages=true;
         if(p.geometryPrograms.size()>24)badImages=true;
@@ -1247,6 +1252,11 @@ void requestDisable() {
 
 bool captureRequested(){return wantsNativeCapture.load(std::memory_order_relaxed);}
 bool nativeTerrainRequested(){return wantsNativeTerrain.load(std::memory_order_relaxed)&&captureRequested();}
+bool directTerrainRequested(){
+    return captureRequested()&&eglGetCurrentContext()!=EGL_NO_CONTEXT&&
+        eglGetCurrentContext()==context&&eglGetCurrentSurface(EGL_DRAW)==pipelineSurface&&
+        !selectedSource.empty()&&selectedSource.front().directTerrainColor;
+}
 
 Status status() {
     std::lock_guard lock(mu);
@@ -1742,8 +1752,11 @@ bool captureGeometryTextures(unsigned nativeProgram,
     error.clear();return true;
 }
 
-bool drawGeometry(GeometryDraw const& draw,std::string& error){
+static bool drawGeometryInternal(GeometryDraw const& draw,std::string& error,bool direct){
     OwnedGpuScope owned;
+    if(direct&&(!directTerrainRequested()||draw.terrainMesh||draw.useFrameCamera)){
+        error="Invalid direct terrain geometry contract";return false;
+    }
     if(draw.terrainMesh){
         if(draw.vao||draw.instances!=1||eglGetCurrentContext()!=context||
            eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!captureRequested()){
@@ -1755,7 +1768,7 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
         auto resolved=draw;
         resolved.terrainMesh=0;resolved.vao=entry->vao;resolved.count=entry->count;
         resolved.first=0;resolved.indexType=GL_UNSIGNED_INT;resolved.indexOffset=0;
-        return drawGeometry(resolved,error);
+        return drawGeometryInternal(resolved,error,false);
     }
     GeometryHandle g;
     if(!acquireGeometryProgram(draw.program,g,error))return false;
@@ -1777,8 +1790,9 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
     if(shifted&&glGetUniformLocation(g.program,"optTerrainOffset")<0){
         error="Geometry program does not support local terrain offset";return false;
     }
-    if(!draw.vao||!glIsVertexArray(draw.vao)||!draw.framebuffer||
-       !glIsFramebuffer(draw.framebuffer)||draw.width<=0||draw.height<=0||
+    if(!draw.vao||!glIsVertexArray(draw.vao)||
+       (!direct&&!draw.framebuffer)||(draw.framebuffer&&!glIsFramebuffer(draw.framebuffer))||
+       draw.width<=0||draw.height<=0||
        draw.width>4096||draw.height>4096||draw.count<=0||draw.first<0||draw.instances<=0||
        (draw.indexType&&draw.indexType!=GL_UNSIGNED_SHORT&&draw.indexType!=GL_UNSIGNED_INT)){
         error="Invalid native geometry draw";return false;
@@ -1837,19 +1851,42 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
         }
         return true;
     };
-    for(int i=0;i<maxColor;++i){
-        GLenum slot=GL_COLOR_ATTACHMENT0+i;
-        bool required=size_t(i)<g.targets.size();
-        if(!attachment(slot,required))return finish(false,"Missing geometry color target");
-        if(required)routes.push_back(slot);
+    if(direct){
+        // The original native draw has already executed. Only replace color
+        // at equal native depth; never change depth or draw-buffer routing.
+        if(g.shadow||g.targets!=std::vector<unsigned>{0})
+            return finish(false,"Direct terrain requires a single display color output");
+        GLint active=0,samples=0,depthBits=0,redBits=0,component=0;
+        glGetIntegerv(GL_DRAW_BUFFER0,&active);glGetIntegerv(GL_SAMPLES,&samples);
+        GLenum color=draw.framebuffer?GL_COLOR_ATTACHMENT0:GL_BACK;
+        GLenum depth=draw.framebuffer?GL_DEPTH_ATTACHMENT:GL_DEPTH;
+        if(samples||active!=GLint(color)||!attachment(color,true)||!attachment(depth,true))
+            return finish(false,"Direct terrain requires a native single-sample color/depth target");
+        for(int i=1;i<maxDraw;++i){
+            GLint output=0;glGetIntegerv(GL_DRAW_BUFFER0+i,&output);
+            if(output!=GL_NONE)return finish(false,"Direct terrain rejects multiple native color targets");
+        }
+        glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,depth,GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE,&depthBits);
+        glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,color,GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE,&redBits);
+        glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,color,GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE,&component);
+        if(depthBits<16||redBits!=8||component!=GL_UNSIGNED_NORMALIZED)
+            return finish(false,"Unsupported direct terrain color or depth format");
+        attachment(draw.framebuffer?GL_STENCIL_ATTACHMENT:GL_STENCIL,false);
+    }else{
+        for(int i=0;i<maxColor;++i){
+            GLenum slot=GL_COLOR_ATTACHMENT0+i;
+            bool required=size_t(i)<g.targets.size();
+            if(!attachment(slot,required))return finish(false,"Missing geometry color target");
+            if(required)routes.push_back(slot);
+        }
+        if(!attachment(GL_DEPTH_ATTACHMENT,true))return finish(false,"Missing geometry depth target");
+        attachment(GL_STENCIL_ATTACHMENT,false);
+        for(int i=0;i<maxDraw;++i){
+            GLint value=0;glGetIntegerv(GL_DRAW_BUFFER0+i,&value);
+            oldDraws.push_back(GLenum(value));
+        }
+        glDrawBuffers(GLsizei(routes.size()),routes.data());changed=true;
     }
-    if(!attachment(GL_DEPTH_ATTACHMENT,true))return finish(false,"Missing geometry depth target");
-    attachment(GL_STENCIL_ATTACHMENT,false);
-    for(int i=0;i<maxDraw;++i){
-        GLint value=0;glGetIntegerv(GL_DRAW_BUFFER0+i,&value);
-        oldDraws.push_back(GLenum(value));
-    }
-    glDrawBuffers(GLsizei(routes.size()),routes.data());changed=true;
     if(glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)
         return finish(false,"Incomplete geometry framebuffer");
     struct Input { GLint loc; GLuint texture; GLenum type; GLuint sampler; };
@@ -1868,7 +1905,7 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
                 auto pack=std::find_if(packGpu.begin(),packGpu.end(),[&](auto const& t){return t.sampler==name;});
                 if(pack!=packGpu.end())object=pack->texture;
             }
-            if(!object){
+            if(!object&&!direct){
                 int depth=depthIndex(name);
                 if(depth>=0&&depthFrame.images[unsigned(depth)].fresh)
                     object=depthFrame.images[unsigned(depth)].tex;
@@ -1934,8 +1971,8 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
     if(inputs.size()>size_t(combinedUnits)||inputs.size()>size_t(fragmentUnits))
         return finish(false,"Insufficient geometry texture units");
     if(glGetError()!=GL_NO_ERROR)return finish(false,"Native geometry validation generated GL error");
-    // The adapter controls depth/blend/culling, and owns the geometry FBO.
-    // This call never writes the game's presentation framebuffer.
+    // The standard adapter owns its FBO. Only the explicitly selected
+    // direct-color contract may use the already drawn native target.
     glUseProgram(g.program);glViewport(0,0,draw.width,draw.height);
     GLuint compare=0;
     if(std::any_of(inputs.begin(),inputs.end(),[](auto const& t){return t.type==GL_SAMPLER_2D_SHADOW;})){
@@ -1962,6 +1999,10 @@ bool drawGeometry(GeometryDraw const& draw,std::string& error){
     bool ok=bound&&glGetError()==GL_NO_ERROR;
     if(compare)glDeleteSamplers(1,&compare);
     return finish(ok,ok?"":"Native Java geometry draw failed");
+}
+
+bool drawGeometry(GeometryDraw const& draw,std::string& error){
+    return drawGeometryInternal(draw,error,false);
 }
 
 bool renderShadowScene(std::vector<GeometryDraw> const& opaque,
@@ -2526,7 +2567,7 @@ bool zeroMeshContext(GLuint program){
 }
 bool observedTerrainBuffers(ObservedTerrainBuffers& out){
     auto const& r=terrainReplay;
-    if(r.rejected||!r.info.batches||r.ctx!=eglGetCurrentContext()||
+    if(r.rejected||!r.fbo||!r.info.batches||r.ctx!=eglGetCurrentContext()||
        r.surface!=eglGetCurrentSurface(EGL_DRAW))return false;
     out=r.info;return true;
 }
@@ -2538,6 +2579,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
        eglGetCurrentContext()!=context||context==EGL_NO_CONTEXT||
        eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface)return false;
     {std::lock_guard lock(mu);if(pendingAction)return false;}
+    const bool direct=directTerrainRequested();
     auto const& programs=selectedSource.front().geometryPrograms;
     if(std::none_of(programs.begin(),programs.end(),[](auto const& g){
         return g.name=="gbuffers_terrain"&&!g.shadow;
@@ -2561,6 +2603,10 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     }
     GLfloat depthRange[2]{};glGetFloatv(GL_DEPTH_RANGE,depthRange);
     if(depthRange[0]!=0||depthRange[1]!=1)return false;
+    GLint nativeFbo=0,nativeDepthFunc=0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&nativeFbo);
+    glGetIntegerv(GL_DEPTH_FUNC,&nativeDepthFunc);
+    if(direct&&nativeDepthFunc!=GL_LESS&&nativeDepthFunc!=GL_LEQUAL)return false;
     if(terrainReplay.ctx!=context||terrainReplay.surface!=pipelineSurface){
         releaseTerrainReplay();terrainReplay.ctx=context;terrainReplay.surface=pipelineSurface;
     }
@@ -2595,6 +2641,8 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         if(attr.second>=9||!(geometricMask&(1u<<attr.second)))
             return fail("Java terrain requires native block metadata: "+attr.first);
     if(g.targets.empty()||g.targets.size()>kBuffers)return fail("Invalid terrain output routes");
+    if(direct&&g.targets!=std::vector<unsigned>{0})
+        return fail("Direct terrain color requires colortex0 only");
     PackedTerrainSource source;
     auto attr=[&](char const* name,unsigned& dst){
         GLint a=glGetAttribLocation(nativeProgram,name);
@@ -2656,7 +2704,14 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         SavedState& state;GLint rb;
         ~Restore(){glBindRenderbuffer(GL_RENDERBUFFER,GLuint(rb));state.restore();}
     } restore{saved,oldRenderbuffer};
-    if(!r.fbo){
+    if(direct){
+        // A second draw of the selected Java material changes only pixels
+        // already occupied at the same depth by the native terrain draw.
+        // No guessed end-of-world boundary or fullscreen overwrite.
+        if(r.info.batches&&(r.info.width!=draw.width||r.info.height!=draw.height))
+            return fail("Direct terrain viewport changed during frame");
+        draw.framebuffer=GLuint(nativeFbo);
+    }else if(!r.fbo){
         GLint maxDraw=0,maxColor=0;
         glGetIntegerv(GL_MAX_DRAW_BUFFERS,&maxDraw);glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS,&maxColor);
         if(g.targets.size()>std::size_t(std::min(maxDraw,maxColor)))return fail("Terrain G-buffer route limit");
@@ -2705,16 +2760,21 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         return fail("Terrain replay mesh budget exceeded");
     CachedTerrainMesh temporary;
     if(!uploadMappedTerrainMesh(vertices,indices,GL_STREAM_DRAW,geometricMask,temporary,error))return fail(error);
-    draw.framebuffer=r.fbo;draw.vao=temporary.vao;draw.count=temporary.count;draw.indexType=GL_UNSIGNED_INT;
+    if(!direct)draw.framebuffer=r.fbo;
+    draw.vao=temporary.vao;draw.count=temporary.count;draw.indexType=GL_UNSIGNED_INT;
     glDisable(GL_SCISSOR_TEST);
+    struct RestoreDepthFunc {GLint value;~RestoreDepthFunc(){glDepthFunc(GLenum(value));}}
+        restoreDepthFunc{nativeDepthFunc};
+    if(direct){glDepthFunc(GL_EQUAL);glDepthMask(GL_FALSE);}
     // Candidate replay must not set the dimensions of the verified Java
     // frame; the actual presentation/phase adapter still owns that state.
     const int oldWidth=frameViewWidth,oldHeight=frameViewHeight;
     frameViewWidth=frameViewHeight=0;
     struct RestoreDimensions {int w,h;~RestoreDimensions(){frameViewWidth=w;frameViewHeight=h;}}
         dimensions{oldWidth,oldHeight};
-    bool ok=drawGeometry(draw,error);deleteTerrainBuffers(temporary);
+    bool ok=drawGeometryInternal(draw,error,direct);deleteTerrainBuffers(temporary);
     if(!ok)return fail(error);
+    if(direct){r.info.width=draw.width;r.info.height=draw.height;}
     ++r.info.batches;r.info.faces+=unsigned(faces.size());
     error.clear();return true;
 }
@@ -3158,7 +3218,10 @@ void beforeSwap(int width,int height) {
     auto surface=eglGetCurrentSurface(EGL_DRAW);
     // The private, incomplete terrain stream is never presented at swap.
     // A future verified provider can consume it before this boundary.
-    if(terrainReplay.info.batches&&!terrainReplay.rejected)
+    const unsigned directBatches=directTerrainRequested()&&terrainReplay.ctx==now&&
+        terrainReplay.surface==surface?terrainReplay.info.batches:0;
+    const bool directRejected=terrainReplay.rejected;
+    if(terrainReplay.fbo&&terrainReplay.info.batches&&!terrainReplay.rejected)
         shaderdiagnostics::record("Java terrain replay",
             "Translated geometry drawn into private G-buffer; batches="+
             std::to_string(terrainReplay.info.batches)+" faces="+
@@ -3212,6 +3275,23 @@ void beforeSwap(int width,int height) {
         {std::lock_guard lock(mu);++renderMetrics.waitingFrames;}
         renderedFrame=false;
         statusMessage(false,"Incomplete native world transaction; vanilla preserved");
+        return;
+    }
+    if(!selectedSource.empty()&&selectedSource.front().directTerrainColor){
+        // Geometry shader output is display-ready by explicit pack contract.
+        // No final/composite pass runs over the native HUD at EGL swap.
+        bool ok=action==0&&directBatches>0;
+        requestedActive=ok;
+        {
+            std::lock_guard lock(mu);
+            renderMetrics.width=width;renderMetrics.height=height;
+            if(ok)++renderMetrics.presentedFrames;else ++renderMetrics.waitingFrames;
+        }
+        if(ok){
+            frameCounter=(frameCounter+1)%720720;
+            statusMessage(true,"Direct Java terrain color: "+selectedLabel+
+                (directRejected?" (partial submissions)":" (terrain-only; no deferred or shadows)"));
+        }else statusMessage(false,"Waiting for compatible direct Java terrain draws; vanilla preserved");
         return;
     }
     if(!selectedSource.empty()&&selectedSource.front().nativeTerrainPhase){

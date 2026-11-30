@@ -955,7 +955,7 @@ static bool optBuildJavaPipeline(
     std::string properties;
     std::vector<std::pair<std::string,std::string>> enabledRules,alphaRules;
     std::vector<modmenu::android::shaderworld::BufferScale> scales;
-    bool nativeTerrainPhase=false;
+    bool nativeTerrainPhase=false,directTerrainColor=false;
     if(optReadJavaMember(pack,"shaders/shaders.properties",properties)){
         std::istringstream input(properties);std::string line;
         while(std::getline(input,line)){
@@ -965,6 +965,11 @@ static bool optBuildJavaPipeline(
             if(eq!=std::string::npos){
                 auto last=line.find_last_not_of(" \t\r",eq-1);
                 auto key=line.substr(at,last-at+1);
+                if(key=="optlevi.directTerrainColor"){
+                    std::istringstream value(line.substr(eq+1));std::string mode,extra;
+                    if(!(value>>mode)||mode!="true"||value>>extra){error="Invalid direct terrain color property";return false;}
+                    directTerrainColor=true;continue;
+                }
                 if(key=="optlevi.nativeTerrainPhase"){
                     std::istringstream value(line.substr(eq+1));std::string mode,extra;
                     if(!(value>>mode)||mode!="true"||value>>extra){error="Invalid native terrain phase property";return false;}
@@ -1147,6 +1152,14 @@ static bool optBuildJavaPipeline(
     passes.front().colorFormats=std::move(colorFormats);
     passes.front().bufferScales=std::move(scales);
     passes.front().nativeTerrainPhase=nativeTerrainPhase;
+    passes.front().directTerrainColor=directTerrainColor;
+    if(directTerrainColor&&(nativeTerrainPhase||passes.size()!=1||!passes.front().finalPass||
+       passes.front().geometryPrograms.size()!=1||
+       passes.front().geometryPrograms.front().name!="gbuffers_terrain"||
+       passes.front().geometryPrograms.front().shadow||passes.front().shadowSettings||
+       !passes.front().blockRules.empty()||!passes.front().bufferScales.empty())){
+        error="Direct terrain color supports only a display-ready gbuffers_terrain and passthrough final";return false;
+    }
     if(nativeTerrainPhase&&(!passes.front().geometryPrograms.empty()||std::any_of(passes.begin(),passes.end(),[](auto const& p){return p.deferred;}))){
         error="Native terrain phase is only available to explicit fullscreen terrain effects";return false;
     }
