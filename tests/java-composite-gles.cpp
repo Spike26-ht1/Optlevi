@@ -1153,6 +1153,166 @@ void main(){optRouteTarget0=tint;}
     actual=pixel();
     require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
             std::abs(int(actual[2])-153)<=2,"Unprovided geometry pack changed vanilla scene");
+    // Live native-draw replay: execute the translated terrain shader using
+    // an actual packed GLES VAO, matrices and native sampler objects.
+    // Read both private color targets, and prove the game target is untouched.
+    Pass replayPack=end;
+    GeometryProgram replayTerrain{"gbuffers_terrain",R"(#version 300 es
+precision highp float;
+in vec4 optPosition, optColor, optUV0, optUV1;
+in vec3 optNormal;
+uniform mat4 optModelViewProjection;
+out vec4 tint;
+out vec2 uv,lightUV;
+out vec3 n;
+void main(){
+    gl_Position=optModelViewProjection*optPosition;
+    tint=optColor;uv=optUV0.xy;lightUV=optUV1.xy;n=optNormal;
+}
+)",R"(#version 300 es
+precision highp float;
+in vec4 tint;
+in vec2 uv,lightUV;
+in vec3 n;
+uniform sampler2D gtexture,lightmap;
+layout(location=0) out vec4 optRouteTarget0;
+layout(location=1) out vec4 optRouteTarget2;
+void main(){
+    optRouteTarget0=vec4(texture(gtexture,uv).r,texture(lightmap,lightUV).g*tint.g,abs(n.z),1);
+    optRouteTarget2=vec4(uv,lightUV);
+}
+)",false};
+    replayPack.geometryPrograms={replayTerrain};
+    requestPipeline({replayPack},"Live packed Java terrain fixture");
+    clearScene();beforeSwap(32,32);
+    auto compileReplayFixture=[](GLenum type,char const* source){
+        GLuint id=glCreateShader(type);glShaderSource(id,1,&source,nullptr);glCompileShader(id);
+        GLint ok=0;glGetShaderiv(id,GL_COMPILE_STATUS,&ok);
+        if(!ok){char log[4096]{};glGetShaderInfoLog(id,sizeof(log),nullptr,log);std::cerr<<log<<"\n";}
+        require(ok,"Native replay fixture shader compilation");return id;
+    };
+    GLuint rv=compileReplayFixture(GL_VERTEX_SHADER,R"(#version 300 es
+precision highp float;
+layout(location=3) in vec4 a_position;
+layout(location=2) in vec4 a_color0;
+layout(location=0) in vec2 a_texcoord0;
+layout(location=1) in vec2 a_texcoord1;
+uniform mat4 u_model[1],u_view,u_proj;
+uniform vec4 MeshContext;
+out vec4 tint;
+out vec2 uv,lightUV;
+void main(){
+    gl_Position=u_proj*u_view*u_model[0]*a_position+MeshContext;
+    tint=a_color0;uv=a_texcoord0;lightUV=a_texcoord1;
+}
+)");
+    GLuint rf=compileReplayFixture(GL_FRAGMENT_SHADER,R"(#version 300 es
+precision highp float;
+in vec4 tint;
+in vec2 uv,lightUV;
+uniform sampler2D s_MatTexture,s_LightMapTexture;
+layout(location=0) out vec4 color;
+void main(){color=tint*texture(s_MatTexture,uv)*texture(s_LightMapTexture,lightUV);}
+)");
+    GLuint rp=glCreateProgram();glAttachShader(rp,rv);glAttachShader(rp,rf);glLinkProgram(rp);
+    glDeleteShader(rv);glDeleteShader(rf);
+    GLint linkedReplay=0;glGetProgramiv(rp,GL_LINK_STATUS,&linkedReplay);
+    require(linkedReplay,"Native replay fixture program link");
+    glUseProgram(rp);
+    const std::array<float,16> replayView={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    auto replayModel=replayView;replayModel[14]=-3.0f;
+    glUniformMatrix4fv(glGetUniformLocation(rp,"u_model[0]"),1,GL_FALSE,replayModel.data());
+    glUniformMatrix4fv(glGetUniformLocation(rp,"u_view"),1,GL_FALSE,replayView.data());
+    glUniformMatrix4fv(glGetUniformLocation(rp,"u_proj"),1,GL_FALSE,p.data());
+    glUniform4f(glGetUniformLocation(rp,"MeshContext"),0,0,0,0);
+    GLuint replayTextures[2]{};glGenTextures(2,replayTextures);
+    const unsigned char texels[2][4]={{51,102,153,255},{255,255,255,255}};
+    for(unsigned i=0;i<2;++i){
+        glActiveTexture(GL_TEXTURE0+i);glBindSampler(i,0);glBindTexture(GL_TEXTURE_2D,replayTextures[i]);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,texels[i]);
+    }
+    glUniform1i(glGetUniformLocation(rp,"s_MatTexture"),1);
+    glUniform1i(glGetUniformLocation(rp,"s_LightMapTexture"),0);
+    // Reverse the texture objects to match the device's atlas=1/lightmap=0.
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,replayTextures[1]);
+    glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,replayTextures[0]);
+    struct ReplayPacked {std::uint16_t p[4];std::uint8_t c[4];std::uint16_t uv[2],light[2];};
+    static_assert(sizeof(ReplayPacked)==20);
+    const ReplayPacked replayVertices[]={
+        {{0xbc00,0xbc00,0,0x3c00},{0,128,0,255},{0x1000,0x1000},{0,0x34}},
+        {{0x3c00,0xbc00,0,0x3c00},{0,128,0,255},{0x2000,0x1000},{0,0x34}},
+        {{0x3c00,0x3c00,0,0x3c00},{0,128,0,255},{0x2000,0x2000},{0,0x34}},
+        {{0xbc00,0x3c00,0,0x3c00},{0,128,0,255},{0x1000,0x2000},{0,0x34}}
+    };
+    GLuint replayVao=0,replayVbo=0,replayEbo=0;
+    glGenVertexArrays(1,&replayVao);glBindVertexArray(replayVao);
+    glGenBuffers(1,&replayVbo);glBindBuffer(GL_ARRAY_BUFFER,replayVbo);
+    glBufferData(GL_ARRAY_BUFFER,sizeof(replayVertices),replayVertices,GL_STATIC_DRAW);
+    glVertexAttribPointer(3,4,GL_HALF_FLOAT,GL_FALSE,20,nullptr);
+    glVertexAttribPointer(2,4,GL_UNSIGNED_BYTE,GL_TRUE,20,reinterpret_cast<void*>(8));
+    glVertexAttribPointer(0,2,GL_UNSIGNED_SHORT,GL_TRUE,20,reinterpret_cast<void*>(12));
+    glVertexAttribPointer(1,2,GL_UNSIGNED_SHORT,GL_TRUE,20,reinterpret_cast<void*>(16));
+    for(unsigned i=0;i<4;++i)glEnableVertexAttribArray(i);
+    glGenBuffers(1,&replayEbo);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,replayEbo);
+    const std::uint16_t replayIndices[]={999,0,1,2,0,2,3};
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,sizeof(replayIndices),replayIndices,GL_STATIC_DRAW);
+    clearScene();
+    glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glDisable(GL_STENCIL_TEST);
+    glDisable(GL_SCISSOR_TEST);glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);glDisable(GL_RASTERIZER_DISCARD);
+    glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDepthRangef(0,1);glDepthFunc(GL_LESS);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    require(glGetError()==GL_NO_ERROR,"Replay fixture GL setup");
+    captureError.clear();
+    bool replayOk=replayObservedTerrainDraw(rp,6,1,GL_TRIANGLES,GL_UNSIGNED_SHORT,2,0,captureError);
+    if(!replayOk)std::cerr<<"Replay failure: "<<captureError<<"\n";
+    require(replayOk,"Actual native packed Java geometry replay failed");
+    ObservedTerrainBuffers replayOutput;
+    require(observedTerrainBuffers(replayOutput)&&replayOutput.targets==std::vector<unsigned>{0,2}&&
+        replayOutput.batches==1&&replayOutput.faces==1,"Private terrain G-buffer inventory");
+    GLint programAfter=0,vaoAfter=0,fboAfter=0,textureAfter=0;
+    glGetIntegerv(GL_CURRENT_PROGRAM,&programAfter);glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vaoAfter);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fboAfter);glGetIntegerv(GL_ACTIVE_TEXTURE,&textureAfter);
+    require(GLuint(programAfter)==rp&&GLuint(vaoAfter)==replayVao&&fboAfter==0&&
+        textureAfter==GL_TEXTURE1,"Native state leaked during translated terrain replay");
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,replayOutput.framebuffer);glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(glGetError()==GL_NO_ERROR&&std::abs(int(actual[0])-51)<=2&&
+        std::abs(int(actual[1])-128)<=2&&actual[2]>=253,"Translated terrain G-buffer color incorrect");
+    glReadBuffer(GL_COLOR_ATTACHMENT1);glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual.data());
+    require(glGetError()==GL_NO_ERROR&&actual[0]>32&&actual[0]<64&&
+        std::abs(int(actual[2])-56)<=2&&std::abs(int(actual[3])-72)<=2,
+        "Translated packed UV/light coordinates incorrect");
+    actual=pixel();require(std::abs(int(actual[0])-51)<=2&&std::abs(int(actual[1])-102)<=2&&
+        std::abs(int(actual[2])-153)<=2,"Private replay modified native backbuffer");
+    // An incomplete replay must expire, not accidentally feed the full world graph.
+    beforeSwap(32,32);
+    require(!observedTerrainBuffers(replayOutput),"Observed terrain buffers escaped the frame");
+    // Require a real block identifier in a second selected geometry shader.
+    auto metadataPack=replayPack;
+    auto& metadataVertex=metadataPack.geometryPrograms.front().vertex;
+    auto insert=metadataVertex.find("in vec4 optPosition");
+    require(insert!=std::string::npos,"Metadata fixture insertion");
+    metadataVertex.insert(insert,"in vec4 mc_Entity;\n");
+    auto tintAssignment=metadataVertex.find("tint=optColor;");
+    require(tintAssignment!=std::string::npos,"Metadata fixture assignment");
+    metadataVertex.replace(tintAssignment,std::string("tint=optColor;").size(),
+        "tint=optColor*vec4(mc_Entity.xyz,1.0);");
+    requestPipeline({metadataPack},"Real block metadata required");
+    clearScene();beforeSwap(32,32);
+    glUseProgram(rp);glBindVertexArray(replayVao);glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);glDisable(GL_BLEND);
+    captureError.clear();
+    require(!replayObservedTerrainDraw(rp,6,1,GL_TRIANGLES,GL_UNSIGNED_SHORT,2,0,captureError)&&
+        captureError.find("native block metadata")!=std::string::npos&&
+        !observedTerrainBuffers(replayOutput),"Missing block identity was fabricated");
+    glUseProgram(0);glBindVertexArray(0);glBindBuffer(GL_ARRAY_BUFFER,0);
+    glDeleteProgram(rp);glDeleteVertexArrays(1,&replayVao);glDeleteBuffers(1,&replayVbo);
+    glDeleteBuffers(1,&replayEbo);glDeleteTextures(2,replayTextures);glActiveTexture(GL_TEXTURE0);
+    glDisable(GL_DEPTH_TEST);
+    std::cout<<"Translated native packed terrain MRT replay and metadata gate: OK\n";
     // Missing geometry input must not turn into a fake color sampler.
     clearScene();
     Pass unavailable{"final",fragment(R"(
