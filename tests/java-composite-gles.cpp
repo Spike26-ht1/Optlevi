@@ -1162,11 +1162,12 @@ precision highp float;
 in vec4 optPosition, optColor, optUV0, optUV1;
 in vec3 optNormal;
 uniform mat4 optModelViewProjection,optTextureMatrix0,optTextureMatrix1;
+uniform vec3 optTerrainOffset;
 out vec4 tint;
 out vec2 uv,lightUV;
 out vec3 n;
 void main(){
-    gl_Position=optModelViewProjection*optPosition;
+    gl_Position=optModelViewProjection*vec4(optPosition.xyz+optTerrainOffset,optPosition.w);
     tint=optColor;uv=(optTextureMatrix0*optUV0).xy;
     lightUV=(optTextureMatrix1*vec4(optUV1.xy*256.0-vec2(8.0),optUV1.zw)).xy;n=optNormal;
 }

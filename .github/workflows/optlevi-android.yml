@@ -337,6 +337,12 @@ jobs:
               assert manifest["overwrite_folders"] == ["resources/minecraft_resource_packs"]
               assert manifest["icon"] == "icon.png"
               assert manifest["overwrite_files"][:2] == ["icon.png", "shaderpacks/OptLevi-NativeFX-1.1.zip"]
+              assert "shaderpacks/OptLevi-JavaTerrain-0.1.zip" in manifest["overwrite_files"]
+              from io import BytesIO
+              with ZipFile(BytesIO(z.read("OptLevi/shaderpacks/OptLevi-JavaTerrain-0.1.zip"))) as terrain:
+                  assert terrain.testzip() is None
+                  assert b"optlevi.directTerrainColor=true" in terrain.read("shaders/shaders.properties")
+                  assert "shaders/gbuffers_terrain.vsh" in terrain.namelist()
               for path in ["manifest.json", "ui/start_screen.json", "ui/pause_screen.json", "ui/_ui_defs.json", "pack_icon.png"]:
                   assert prefix + path in z.namelist(), path
               assert z.read("OptLevi/icon.png") == original

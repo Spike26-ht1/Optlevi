@@ -27,6 +27,25 @@ FONT = ROOT / "build/font/monocraft.ttf"
 FONT_LICENSE = ROOT / "build/font/OFL.txt"
 NATIVE_FX = ROOT / "build/nativefx/OptLevi-NativeFX-1.1.zip"
 NATIVE_FX_PATH = "OptLevi/shaderpacks/OptLevi-NativeFX-1.1.zip"
+DIRECT_TERRAIN = ROOT / "shaderpacks/OptLevi-JavaTerrain"
+DIRECT_TERRAIN_PATH = "OptLevi/shaderpacks/OptLevi-JavaTerrain-0.1.zip"
+
+def direct_terrain_zip():
+    import io
+    from zipfile import ZipInfo
+    result = io.BytesIO()
+    with ZipFile(result, "w") as z:
+        for path in sorted((DIRECT_TERRAIN / "shaders").rglob("*")):
+            if path.is_file():
+                entry = ZipInfo(path.relative_to(DIRECT_TERRAIN).as_posix(), (2026,11,29,0,0,0))
+                entry.compress_type = ZIP_DEFLATED
+                z.writestr(entry, path.read_bytes())
+    data = result.getvalue()
+    with ZipFile(io.BytesIO(data)) as z:
+        assert z.testzip() is None
+        assert {"shaders/gbuffers_terrain.vsh", "shaders/gbuffers_terrain.fsh",
+                "shaders/final.fsh", "shaders/final.vsh", "shaders/shaders.properties"} <= set(z.namelist())
+    return data
 
 def load_embedded_atlas():
     code = ATLAS_HEADER.read_text(encoding="utf-8")
@@ -63,7 +82,8 @@ def package(native=NATIVE, resource=UI, output=OUTPUT, reference=None, high_res_
         manifest["icon"] = "icon.png"
         manifest["overwrite_folders"] = ["resources/minecraft_resource_packs"]
         # Keep actual override entries synchronized with the files stored in the ZIP.
-        manifest["overwrite_files"] = ["icon.png", "shaderpacks/OptLevi-NativeFX-1.1.zip"]
+        manifest["overwrite_files"] = ["icon.png", "shaderpacks/OptLevi-NativeFX-1.1.zip",
+                                       "shaderpacks/OptLevi-JavaTerrain-0.1.zip"]
         if reference_font:
             manifest["overwrite_files"].append("resources/minecraft.ttf")
         icon = reference_icon or n.read("OptLevi/icon.png")
@@ -93,6 +113,7 @@ def package(native=NATIVE, resource=UI, output=OUTPUT, reference=None, high_res_
             assert {"shaders/final.fsh","shaders/composite.fsh",
                     "shaders/composite1.fsh","shaders/shaders.properties"} <= set(shader.namelist())
         out.writestr(NATIVE_FX_PATH, NATIVE_FX.read_bytes())
+        out.writestr(DIRECT_TERRAIN_PATH, direct_terrain_zip())
         out.writestr("OptLevi/resources/monocraft.ttf", FONT.read_bytes())
         out.writestr("OptLevi/resources/monocraft-OFL.txt", FONT_LICENSE.read_bytes())
         if reference_font:
@@ -108,6 +129,7 @@ def package(native=NATIVE, resource=UI, output=OUTPUT, reference=None, high_res_
         assert ATLAS_IN_PACK in names
         assert NATIVE_FX_PATH in names
         assert z.read(NATIVE_FX_PATH) == NATIVE_FX.read_bytes()
+        assert z.read(DIRECT_TERRAIN_PATH) == direct_terrain_zip()
         assert not any("OptLevi-Lab-" in name for name in names)
         assert z.read(ATLAS_IN_PACK) == load_embedded_atlas()
         assert PREFIX + "manifest.json" in names

@@ -2655,12 +2655,24 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     // Packed UV/light decoding is the RenderChunk convention already used by
     // the verified provider path. Do not publish absolute Java camera state.
     GeometryDraw draw;draw.program="gbuffers_terrain";draw.width=viewport[2];draw.height=viewport[3];
-    auto mv=shaderbridge::camera::multiply(view,model);
+    // A RenderChunk model translation belongs to the vertex position, not
+    // to the Java global gbufferModelView. This matters for shader expressions
+    // that use gl_Vertex for camera-relative geometry, not only ftransform().
+    const bool hasOffset=glGetUniformLocation(g.program,"optTerrainOffset")>=0;
+    if(hasOffset)draw.terrainOffset={model[12],model[13],model[14]};
+    auto mv=hasOffset?view:shaderbridge::camera::multiply(view,model);
     auto matrix=[&](char const* name,shaderbridge::camera::Matrix const& value){
         WorldUniform u;u.name=name;u.glType=GL_FLOAT_MAT4;u.floats=value;draw.uniforms.push_back(u);
     };
     matrix("optModelView",mv);matrix("optProjection",projection);
     matrix("optModelViewProjection",shaderbridge::camera::multiply(projection,mv));
+    // Local replay supplies only the observed camera-relative matrices and
+    // clip distances. No absolute eye, previous frame, sun or world state.
+    matrix("gbufferModelView",view);matrix("gbufferModelViewInverse",inverse);
+    matrix("gbufferProjection",projection);matrix("gbufferProjectionInverse",validated.inverse);
+    for(auto const& clip:{std::pair{"near",validated.nearClip},std::pair{"far",validated.farClip}}){
+        WorldUniform u;u.name=clip.first;u.glType=GL_FLOAT;u.floats[0]=clip.second;draw.uniforms.push_back(u);
+    }
     // Atlas coordinates were decoded to normalized values by mesh mapping.
     // The legacy Java light attribute is reconstructed in the translator;
     // its texture transform maps 0..240 to the centers of 16 light levels.

@@ -614,7 +614,7 @@ vec4 optGeometryPosition(){return vec4(optPosition.xyz+optTerrainOffset,optPosit
 // The mapped terrain ABI carries normalized texel centers. Legacy Java
 // gl_MultiTexCoord1 instead carries light levels in 0,16,...,240 units.
 vec4 optGeometryLightCoord(){return vec4(optUV1.xy*256.0-vec2(8.0),optUV1.zw);}
-vec4 optGeometryTransform(){return optProjection*optModelView*optGeometryPosition();}
+vec4 optGeometryTransform(){return optProjection*(optModelView*optGeometryPosition());}
 )GLSL")+optTranslateGlobalInitializers(optTranslateBslNumeric(std::move(clean)));
 }
 // Iris/OptiFine alphaTest.<program> compares the first fragment
