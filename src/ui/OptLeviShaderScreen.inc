@@ -149,7 +149,15 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
     }
     if(ofButton("##java_world_test","World Test (BSL)",
                 {left+w*0.54f+3*u,barY+line+4*u},{w*0.46f-3*u,30*u},u,
-                !gOptShadersSelection.empty()&&gOptPreviewEnabled)){
+                !gOptShadersSelection.empty()&&gOptPreviewEnabled))
+        ImGui::OpenPopup("##java_world_test_mode");
+    if(ImGui::BeginPopup("##java_world_test_mode")){
+        ImGui::TextWrapped("Native test uses measured inputs only. Outdoor test assumes missing player inputs: first-person, empty hands, no effects, air, full skylight, no block light.");
+        bool nativeTest=ImGui::Selectable("Native inputs only");
+        bool controlledTest=ImGui::Selectable("Confirm outdoor LOW test",false,
+            gOptProfile=="LOW"?ImGuiSelectableFlags_None:ImGuiSelectableFlags_Disabled);
+        if(nativeTest||controlledTest){
+
         auto selected=std::find_if(gOptShaderFiles.begin(),gOptShaderFiles.end(),
             [](auto const& p){return p.path.filename().string()==gOptShadersSelection;});
         std::vector<modmenu::android::shaderworld::Pass> passes;std::string error;
@@ -160,16 +168,21 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
            std::any_of(passes.front().geometryPrograms.begin(),passes.front().geometryPrograms.end(),
                        [](auto const& g){return g.name=="gbuffers_terrain"&&!g.shadow;})){
             passes.front().observedWorldTest=true;
+            passes.front().controlledWorldTest=controlledTest;
             modmenu::android::shaderworld::requestPipeline(std::move(passes),
-                gOptShadersSelection+" [World Test]");
+                gOptShadersSelection+(controlledTest?" [Controlled outdoor test]":" [Native World Test]"));
             gOptSavedSelection=gOptShadersSelection;gOptSavedEnabled=gOptPreviewEnabled;
             gOptSavedProfile=gOptProfile;
-            gOptImportStatus="World Test: partial live terrain inset. Disable and Apply to stop.";
+            gOptImportStatus=controlledTest?
+                "Controlled outdoor LOW test: assumed player inputs; actual geometry and BSL. Disable and Apply to stop.":
+                "Native World Test: partial live terrain. Disable and Apply to stop.";
             gOptShadersVisible=false;
         }else{
             gOptImportStatus=error.empty()?"World Test requires Java terrain and shadow programs":error;
             modmenu::android::shaderdiagnostics::record("World Test rejected",gOptImportStatus);
         }
+        }
+        ImGui::EndPopup();
     }
     float listTop=barY+2*line+11*u;
     dl->AddRectFilled({left,listTop},{right,bottom},ofc(0x161A1E,192));

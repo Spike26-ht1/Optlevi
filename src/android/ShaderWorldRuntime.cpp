@@ -1225,6 +1225,7 @@ void requestPipeline(std::vector<Pass> passes,std::string label) {
         if(p.customUniforms.size()>256)badImages=true;
         if(p.shadowSettings&&(i!=0||!shaderbridge::camera::validShadowSettings(*p.shadowSettings)))badImages=true;
         if(p.nativeTerrainPhase&&(i!=0||!p.geometryPrograms.empty()||p.shadowSettings))badImages=true;
+        if(p.controlledWorldTest&&(i!=0||!p.observedWorldTest))badImages=true;
         if(p.observedWorldTest&&(i!=0||p.nativeTerrainPhase||p.directTerrainColor||!p.shadowSettings||
             std::none_of(p.geometryPrograms.begin(),p.geometryPrograms.end(),[](auto const& g){return g.name=="shadow"&&g.shadow;})||
             std::none_of(p.geometryPrograms.begin(),p.geometryPrograms.end(),[](auto const& g){return g.name=="gbuffers_terrain"&&!g.shadow;})))
@@ -3463,6 +3464,36 @@ bool abortNativeWorldFrame(std::uint64_t token){
     invalidateNativeFrame();return true;
 }
 
+// Controlled on-device test inputs. These describe the setup the user
+// explicitly confirmed, not sampled Minecraft data. Native values always
+// win; no camera, celestial, biome, geometry, or texture is synthesized.
+static bool publishControlledOutdoorInputs(std::string& used,std::string& error){
+    used.clear();
+    if(selectedSource.empty()||!selectedSource.front().controlledWorldTest)return true;
+    if(!depthFrame.javaCamera||!named(depthFrame.uniforms,"sunAngle")||
+       !named(depthFrame.uniforms,"rainStrength")||depthFrame.nativeBiomeSymbol.empty()){
+        error="Controlled test still requires verified camera, celestial and native biome";return false;
+    }
+    std::vector<WorldUniform> assumptions;
+    auto missing=[&](WorldUniform v){
+        if(named(depthFrame.uniforms,v.name))return;
+        if(!used.empty())used+=", ";
+        used+=v.name;assumptions.push_back(std::move(v));
+    };
+    for(auto name:{"blindness","nightVision","darknessFactor","darknessLightFactor"}){
+        WorldUniform v;v.name=name;v.glType=GL_FLOAT;missing(v);
+    }
+    for(auto name:{"isEyeInWater","heldBlockLightValue","heldBlockLightValue2"}){
+        WorldUniform v;v.name=name;v.glType=GL_INT;missing(v);
+    }
+    for(auto name:{"eyeBrightness","eyeBrightnessSmooth"}){
+        WorldUniform v;v.name=name;v.glType=GL_INT_VEC2;v.ints={0,240,0,0};missing(v);
+    }
+    WorldUniform relative;relative.name="relativeEyePosition";relative.glType=GL_FLOAT_VEC3;
+    missing(relative);
+    return assumptions.empty()||publishWorldUniforms(assumptions,error);
+}
+
 bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error){
     OwnedGpuScope owned;
     framebuffer=0;
@@ -3473,6 +3504,9 @@ bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error){
     }
     {std::lock_guard lock(mu);if(pendingAction){error="Shader selection changed";return false;}}
     r.executed=true;
+    std::string assumed;
+    if(!publishControlledOutdoorInputs(assumed,error))return false;
+    if(!assumed.empty())shaderdiagnostics::record("Controlled outdoor test assumptions",assumed,true);
     SavedState saved;
     const bool polygonOffset=glIsEnabled(GL_POLYGON_OFFSET_FILL);
     const bool alphaCoverage=glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE);
@@ -3650,7 +3684,8 @@ void beforeSwap(int width,int height) {
     }
     if(candidateGraph&&candidateOk&&testSelected&&!liveTerrain)
         previewOk=presentObservedWorldTest(width,height,candidateError);
-    const auto testCounts="batches="+std::to_string(terrainReplay.info.batches)+
+    const bool controlledSelected=testSelected&&selectedSource.front().controlledWorldTest;
+    const auto testCounts=std::string(controlledSelected?"CONTROLLED OUTDOOR INPUTS; ":"")+"batches="+std::to_string(terrainReplay.info.batches)+
         " faces="+std::to_string(terrainReplay.info.faces)+
         " skipped batches="+std::to_string(terrainReplay.skipped)+
         " unmatched faces="+std::to_string(terrainReplay.skippedFaces);
