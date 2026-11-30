@@ -53,6 +53,41 @@ std::atomic<unsigned> providerDraws{0};
 // Exact-build world render scope. Camera fields are copied by a bounded
 // self-read after the original call; this is not an opaque phase marker.
 nativecamera::Mailbox cameraMailbox;
+nativecamera::EnvironmentMailbox environmentMailbox;
+std::atomic<std::uintptr_t> currentDimension{0};
+using ClientUpdateFn=bool(*)(void*,bool,bool);
+std::atomic<ClientUpdateFn> clientUpdateOriginal{nullptr};
+void* clientUpdateTarget=nullptr;
+bool environmentHookAttempted=false;
+struct WorldGetters {
+    void*(*player)(void*)=nullptr;
+    int(*dimensionId)(void*)=nullptr;
+    int(*ticks)(void*)=nullptr;
+    float(*timeOfDay)(void*,float)=nullptr;
+    float(*rain)(void*,float)=nullptr;
+    float(*lightning)(void*,float)=nullptr;
+} worldGetters;
+bool clientUpdateObserver(void* client,bool a,bool b){
+    auto original=clientUpdateOriginal.load(std::memory_order_acquire);if(!original)return false;
+    bool result=original(client,a,b);
+    if(!captureRequested()||!client){environmentMailbox.clear();return result;}
+    auto player=worldGetters.player(client);
+    if(!player||worldGetters.dimensionId(player)!=0){environmentMailbox.clear();return result;}
+    std::uintptr_t level=0,dimension=0,weather=0;
+    if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1f0,&level,sizeof(level))||
+       !nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1e0,&dimension,sizeof(dimension))||
+       !nativecamera::readSelf(dimension,0x1b8,&weather,sizeof(weather))||!level||!dimension||!weather){
+        environmentMailbox.clear();return result;
+    }
+    auto* d=reinterpret_cast<void*>(dimension);
+    auto* w=reinterpret_cast<void*>(weather);
+    nativecamera::Environment env;
+    if(nativecamera::environment(worldGetters.ticks(reinterpret_cast<void*>(level)),
+        worldGetters.timeOfDay(d,1.0f),worldGetters.rain(w,1.0f),worldGetters.lightning(w,1.0f),env)){
+        env.dimension=dimension;environmentMailbox.publish(env);
+    }else environmentMailbox.clear();
+    return result;
+}
 using MeshBuildFn=void(*)(void*,void*,bool,std::int32_t,bool,const void*);
 using TessBlockFn=bool(*)(void*,void*,const void*,const nativematerial::Cell*,std::uint64_t,const void*);
 using TessVertexFn=void(*)(void*,float,float,float);
@@ -172,9 +207,13 @@ void renderLevelObserver(void* renderer,void* screen,void* frameInfo){
         if(renderLevelDepth==1){
             std::uintptr_t playerRenderer=0,dimension=0;
             if(screen&&nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(renderer),0x430,&playerRenderer,sizeof(playerRenderer))&&
-               nativecamera::readSelf(playerRenderer,0x968,&dimension,sizeof(dimension))&&dimension)
+               nativecamera::readSelf(playerRenderer,0x968,&dimension,sizeof(dimension))&&dimension){
+                currentDimension.store(dimension,std::memory_order_release);
                 nativematerial::registry.worldChanged(reinterpret_cast<std::uintptr_t>(renderer),dimension);
-            else nativematerial::registry.worldChanged(0,0);
+            }else{
+                currentDimension.store(0,std::memory_order_release);
+                nativematerial::registry.worldChanged(0,0);
+            }
         }
         if(captureRequested()&&renderLevelDepth==1){
             camera::Vec eye{};
@@ -584,6 +623,20 @@ void captureNativeJavaCamera(GLuint program){
     if(publishJavaCamera(verified.eye,verified.view,verified.projection,error)){
         frame.cameraPublished=true;frame.captureCount+=7;
         note("Native absolute camera linked to current GLES terrain matrices (two subchunk origins)");
+        auto env=environmentMailbox.latest(currentDimension.load(std::memory_order_acquire));
+        if(env){
+            std::vector<WorldUniform> values;
+            auto real=[&](char const* name,float value){
+                WorldUniform u;u.name=name;u.glType=GL_FLOAT;u.floats[0]=value;values.push_back(u);
+            };
+            auto integer=[&](char const* name,int value){
+                WorldUniform u;u.name=name;u.glType=GL_INT;u.ints[0]=value;values.push_back(u);
+            };
+            real("sunAngle",env->sunAngle);real("rainStrength",env->rain);real("thunderStrength",env->thunder);
+            integer("worldTime",env->ticks);integer("worldDay",env->day);integer("moonPhase",env->moon);
+            if(publishWorldUniforms(values,error))frame.captureCount+=unsigned(values.size());
+            else note("Native time/weather handoff: "+error);
+        }
     }else note("Native camera handoff: "+error);
 }
 void captureBeforeDraw(ObservedDraw const& call){
@@ -1261,6 +1314,32 @@ static std::uintptr_t uniqueGameSignature(std::string_view pattern){
     },&search);
     return search.hits==1?search.match:0;
 }
+static void installEnvironmentHook(bedrockbuild::Evidence const& e){
+    if(e.status!=bedrockbuild::Status::ExactBuild)return;
+    std::lock_guard lock(installMu);
+    if(environmentHookAttempted)return;environmentHookAttempted=true;
+    auto ticks=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? 91 55 D0 3B D5 ? ? ? F9 ? ? ? F8 ? ? ? F9 ? ? ? F9 00 01 3F D6 ? ? ? F9");
+    if(!ticks||!e.clientUpdateAddress||!e.localPlayerAddress||!e.dimensionIdAddress||
+       !e.timeOfDayAddress||!e.rainLevelAddress||!e.lightningLevelAddress){
+        shaderdiagnostics::record("Native celestial inputs","Exact-build world getter unavailable");return;
+    }
+    worldGetters={reinterpret_cast<decltype(worldGetters.player)>(e.localPlayerAddress),
+        reinterpret_cast<decltype(worldGetters.dimensionId)>(e.dimensionIdAddress),
+        reinterpret_cast<decltype(worldGetters.ticks)>(ticks),
+        reinterpret_cast<decltype(worldGetters.timeOfDay)>(e.timeOfDayAddress),
+        reinterpret_cast<decltype(worldGetters.rain)>(e.rainLevelAddress),
+        reinterpret_cast<decltype(worldGetters.lightning)>(e.lightningLevelAddress)};
+    void* target=reinterpret_cast<void*>(e.clientUpdateAddress),*trampoline=nullptr;
+    if(pl::memory::hook(target,reinterpret_cast<void*>(clientUpdateObserver),&trampoline)==0){
+        if(trampoline){
+            clientUpdateOriginal.store(reinterpret_cast<ClientUpdateFn>(trampoline),std::memory_order_release);
+            clientUpdateTarget=target;
+            shaderdiagnostics::record("Native celestial inputs","Time/weather sampling installed on exact game build");return;
+        }
+        pl::memory::unhook(target,reinterpret_cast<void*>(clientUpdateObserver));
+    }
+    shaderdiagnostics::record("Native celestial inputs","Client update hook rejected");
+}
 static void installMaterialHooks(bedrockbuild::Evidence const& evidence){
     if(evidence.status!=bedrockbuild::Status::ExactBuild)return;
     std::lock_guard lock(installMu);
@@ -1338,6 +1417,8 @@ void uninstallRenderLevelObserver(){
             target=nullptr;original.store(nullptr,std::memory_order_release);
         }
     };
+    environmentMailbox.clear();currentDimension.store(0,std::memory_order_release);
+    remove(clientUpdateTarget,clientUpdateObserver,clientUpdateOriginal);
     remove(meshBuildTarget,meshBuildObserver,meshBuildOriginal);
     remove(tessBlockTarget,tessBlockObserver,tessBlockOriginal);
     remove(tessVertexTarget,tessVertexObserver,tessVertexOriginal);
@@ -1376,7 +1457,10 @@ PresentGuard::PresentGuard(){
         }
         installRenderLevelObserver(evidence);
         installRenderStageObserver(evidence);
-        if(captureRequested())installMaterialHooks(evidence);
+        if(captureRequested()){
+            installEnvironmentHook(evidence);
+            installMaterialHooks(evidence);
+        }
     }
     if(++buildProbeFrames>=180)buildProbeFrames=0;
     auto ctx=eglGetCurrentContext();auto surface=eglGetCurrentSurface(EGL_DRAW);

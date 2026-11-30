@@ -23,6 +23,13 @@ inline constexpr std::uintptr_t renderStageRva=0x0ac18de8u;
 inline constexpr std::uintptr_t renderLevelRva=0x0b7a3c80u;
 inline constexpr std::uintptr_t renderMeshRva=0x0b76a3ccu;
 inline constexpr std::uintptr_t materialNameRva=0x117a9438u;
+// Exact-build world getters documented in the supplied Immersive Storms source.
+inline constexpr std::uintptr_t clientUpdateRva=0x09b7b418u;
+inline constexpr std::uintptr_t localPlayerRva=0x09b7f7b0u;
+inline constexpr std::uintptr_t dimensionIdRva=0x0fd8344cu;
+inline constexpr std::uintptr_t timeOfDayRva=0x10b3f3e8u;
+inline constexpr std::uintptr_t rainLevelRva=0x10aa12acu;
+inline constexpr std::uintptr_t lightningLevelRva=0x10aa1284u;
 
 inline std::uint32_t readLe32(const std::uint8_t* p){
     return std::uint32_t(p[0])|(std::uint32_t(p[1])<<8)|
@@ -69,6 +76,8 @@ struct Evidence {
     std::uintptr_t verifiedRenderLevelAddress=0;
     // Observational RenderStage callback: executable-range verified only.
     std::uintptr_t verifiedRenderStageAddress=0;
+    std::uintptr_t clientUpdateAddress=0,localPlayerAddress=0,dimensionIdAddress=0;
+    std::uintptr_t timeOfDayAddress=0,rainLevelAddress=0,lightningLevelAddress=0;
     // ELF file segment sizes, not live terrain buffers or world geometry.
     std::uint64_t executableFileBytes=0,writableFileBytes=0,readOnlyFileBytes=0;
     std::uint64_t imageMemoryBytes=0;
@@ -135,6 +144,15 @@ inline Evidence inspect(){
             if(in(renderLevelRva))
                 evidence.verifiedRenderLevelAddress=
                     std::uintptr_t(info->dlpi_addr)+renderLevelRva;
+            auto address=[&](std::uintptr_t rva,std::uintptr_t& dst){
+                if(in(rva))dst=std::uintptr_t(info->dlpi_addr)+rva;
+            };
+            address(clientUpdateRva,evidence.clientUpdateAddress);
+            address(localPlayerRva,evidence.localPlayerAddress);
+            address(dimensionIdRva,evidence.dimensionIdAddress);
+            address(timeOfDayRva,evidence.timeOfDayAddress);
+            address(rainLevelRva,evidence.rainLevelAddress);
+            address(lightningLevelRva,evidence.lightningLevelAddress);
             evidence.renderMesh|=in(renderMeshRva);
             evidence.materialName|=in(materialNameRva);
         }

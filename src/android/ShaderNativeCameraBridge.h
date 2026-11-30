@@ -73,6 +73,50 @@ inline bool readRendererEye(void* level,camera::Vec& output){
     (void)level;(void)output;return false;
 #endif
 }
+// Java sky-angle convention, computed from the real game day ticks.
+// Tick 6000 is noon (sunAngle=.25), 18000 midnight (.75).
+inline float javaSunAngle(int ticks){
+    constexpr double pi=3.14159265358979323846;
+    double fraction=double(ticks%24000)/24000.0-0.25;
+    fraction-=std::floor(fraction);
+    double angle=(2.0*fraction+(1.0-std::cos(fraction*pi))*0.5)/3.0+0.25;
+    return float(angle-std::floor(angle));
+}
+inline double circularDifference(double a,double b){
+    auto d=std::abs(a-b);return std::min(d,1.0-d);
+}
+struct Environment {
+    std::uintptr_t dimension=0;
+    int ticks=0,day=0,moon=0;
+    float sunAngle=0,rain=0,thunder=0;
+};
+inline bool environment(int ticks,float nativeAngle,float rain,float lightning,Environment& out){
+    if(ticks<0||!std::isfinite(nativeAngle)||nativeAngle<0||nativeAngle>1||
+       !std::isfinite(rain)||rain<0||rain>1||!std::isfinite(lightning)||lightning<0||lightning>1)
+        return false;
+    float angle=javaSunAngle(ticks);
+    // The supplied native TimeOfDay sample uses cos(angle*2pi) for
+    // daylight (zero at noon). Check the actual native value against
+    // the Java tick convention before mapping the celestial uniforms.
+    double bedrock=std::fmod(double(nativeAngle)+0.25,1.0);
+    if(circularDifference(bedrock,angle)>0.08)return false;
+    out.ticks=ticks%24000;out.day=ticks/24000;out.moon=out.day%8;
+    out.sunAngle=angle;out.rain=rain;out.thunder=rain*lightning;return true;
+}
+class EnvironmentMailbox {
+    std::mutex mu;
+    Environment sample{};
+    Clock::time_point time{};
+public:
+    void publish(Environment const& value){std::lock_guard lock(mu);sample=value;time=Clock::now();}
+    void clear(){std::lock_guard lock(mu);time={};sample={};}
+    std::optional<Environment> latest(std::uintptr_t dimension){
+        std::lock_guard lock(mu);
+        if(!dimension||sample.dimension!=dimension||time==Clock::time_point{}||
+           Clock::now()-time>std::chrono::milliseconds(250))return {};
+        return sample;
+    }
+};
 inline bool chunkOrigin(camera::Vec const& eye,camera::Matrix const& model,camera::Vec& origin){
     if(!validEye(eye))return false;
     for(unsigned i=0;i<16;++i)if(!std::isfinite(model[i]))return false;

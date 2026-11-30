@@ -171,6 +171,13 @@ int main(){
     auto oldEpoch=provenance.generation();provenance.worldChanged(1,3);
     provenance.submit(oldEpoch,{entry});
     assert(!provenance.map(rules,{nativeFace},{16,32,-16},mapped,materialError));
+    nativecamera::Environment sky;
+    assert(nativecamera::environment(6000,0.0f,0.4f,0.5f,sky));
+    assert(std::abs(sky.sunAngle-0.25f)<1e-6f&&sky.ticks==6000&&sky.day==0&&
+        std::abs(sky.thunder-0.2f)<1e-6f);
+    assert(nativecamera::environment(24000*9+18000,0.5f,0,0,sky));
+    assert(std::abs(sky.sunAngle-0.75f)<1e-6f&&sky.day==9&&sky.moon==1);
+    assert(!nativecamera::environment(6000,0.5f,0,0,sky));
     HookTrace trace;
     trace.add({TraceKind::Bind,1,2,3,0});
     trace.add({TraceKind::Draw,7,3,4,2});

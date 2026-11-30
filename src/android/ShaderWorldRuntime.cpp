@@ -361,6 +361,25 @@ void refreshShadowUniforms(){
     };
     add("shadowModelView",camera.view);add("shadowProjection",camera.projection);
     add("shadowModelViewInverse",camera.viewInverse);add("shadowProjectionInverse",camera.projectionInverse);
+    // Celestial direction is derived in Java view space from the same
+    // time, rotation and camera that produced the shadow matrix.
+    auto sun=named(depthFrame.uniforms,"sunAngle");
+    auto const& view=depthFrame.javaCamera;
+    if(sun&&view){
+        auto vector=[&](char const* name,std::array<float,3> world){
+            if(named(depthFrame.uniforms,name))return;
+            WorldUniform u;u.name=name;u.glType=GL_FLOAT_VEC3;
+            for(unsigned r=0;r<3;++r)for(unsigned k=0;k<3;++k)
+                u.floats[r]+=view->view[k*4+r]*world[k];
+            depthFrame.shadowValues.push_back(u);
+        };
+        float sign=sun->floats[0]>0.5f?-1.0f:1.0f;
+        std::array<float,3> light{100*camera.view[2],100*camera.view[6],100*camera.view[10]};
+        vector("shadowLightPosition",light);
+        vector("sunPosition",{sign*light[0],sign*light[1],sign*light[2]});
+        vector("moonPosition",{-sign*light[0],-sign*light[1],-sign*light[2]});
+        vector("upPosition",{0,100,0});
+    }
 }
 void refreshCustomUniforms(){
     refreshShadowUniforms();
@@ -1397,6 +1416,15 @@ bool publishJavaCamera(shaderbridge::camera::Vec const& eye,
     WorldUniform pos;pos.name="cameraPosition";pos.glType=GL_FLOAT_VEC3;
     for(unsigned i=0;i<3;++i)pos.floats[i]=float(eye[i]);
     values.push_back(pos);
+    WorldUniform frac;frac.name="cameraPositionFract";frac.glType=GL_FLOAT_VEC3;
+    WorldUniform whole;whole.name="cameraPositionInt";whole.glType=GL_INT_VEC3;
+    for(unsigned i=0;i<3;++i){
+        double floor=std::floor(eye[i]);
+        frac.floats[i]=float(eye[i]-floor);whole.ints[i]=int(floor);
+    }
+    values.push_back(frac);values.push_back(whole);
+    WorldUniform altitude;altitude.name="eyeAltitude";altitude.glType=GL_FLOAT;
+    altitude.floats[0]=float(eye[1]);values.push_back(altitude);
     for(auto const& clip:std::array<std::pair<char const*,float>,2>{{{"near",f.nearClip},{"far",f.farClip}}}){
         WorldUniform u;u.name=clip.first;u.glType=GL_FLOAT;u.floats[0]=clip.second;values.push_back(u);
     }
