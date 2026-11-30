@@ -156,6 +156,9 @@ int main(int argc,char** argv){
         }
         std::cout<<"\n";glDeleteProgram(p);
     }
+    std::cout<<"Declared main buffer clears="<<passes.front().declaredBufferClears<<"; formats:";
+    for(auto const& entry:passes.front().colorFormats)std::cout<<" "<<entry.first<<":"<<entry.second;
+    std::cout<<"\n";
     auto sources=passes.front().geometryPrograms;
     passes.front().observedWorldTest=true;
     requestPipeline(std::move(passes),"Actual Java pack geometry compile");

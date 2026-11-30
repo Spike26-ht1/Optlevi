@@ -1058,7 +1058,9 @@ bool validateStage(bool deferred,int width,int height,std::string& error){
 bool seedScene(unsigned index,int width,int height,std::string& error){
     auto const& d=depthFrame.colors[index];
     if(!d.fresh||d.width!=width||d.height!=height||d.format.internal!=colorFormats[index].internal){
-        error="Missing or mismatched native scene colortex"+std::to_string(index);return false;
+        error="Missing or mismatched native scene colortex"+std::to_string(index)+
+            " (fresh="+std::to_string(d.fresh)+", size="+std::to_string(d.width)+"x"+std::to_string(d.height)+
+            ", actual format="+std::to_string(d.format.internal)+", expected="+std::to_string(colorFormats[index].internal)+")";return false;
     }
     glBindFramebuffer(GL_FRAMEBUFFER,passFbo);
     GLint maxDraw=0,maxColor=0;

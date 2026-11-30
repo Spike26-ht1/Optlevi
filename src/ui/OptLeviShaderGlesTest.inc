@@ -1177,7 +1177,13 @@ static bool optBuildJavaPipeline(
     // clearing missing geometry attachments for packs with custom clear
     // colors, or geometry-local persistence directives not yet supported.
     bool defaultClears=!nativeTerrainPhase&&!directTerrainColor&&!colorFormats.empty();
-    auto customColor=[](std::string const& source){return source.find("ClearColor")!=std::string::npos;};
+    auto customColor=[](std::string const& source){
+        for(unsigned n=0;n<16;++n)
+            if(source.find("colortex"+std::to_string(n)+"ClearColor")!=std::string::npos)return true;
+        for(auto name:{"gcolor","gdepth","gnormal","composite","gaux1","gaux2","gaux3","gaux4"})
+            if(source.find(std::string(name)+"ClearColor")!=std::string::npos)return true;
+        return false; // shadowcolor clear metadata is independent
+    };
     for(auto const& p:passes)
         defaultClears=defaultClears&&!customColor(p.vertex)&&!customColor(p.fragment);
     for(auto const& g:passes.front().geometryPrograms){
