@@ -1173,6 +1173,22 @@ static bool optBuildJavaPipeline(
             error="block.properties: "+error;return false;
         }
     }
+    // Default clear colors are standardized by Iris. Do not opt into
+    // clearing missing geometry attachments for packs with custom clear
+    // colors, or geometry-local persistence directives not yet supported.
+    bool defaultClears=!nativeTerrainPhase&&!directTerrainColor&&!colorFormats.empty();
+    auto customColor=[](std::string const& source){return source.find("ClearColor")!=std::string::npos;};
+    for(auto const& p:passes)
+        defaultClears=defaultClears&&!customColor(p.vertex)&&!customColor(p.fragment);
+    for(auto const& g:passes.front().geometryPrograms){
+        defaultClears=defaultClears&&!customColor(g.vertex)&&!customColor(g.fragment);
+        for(auto const* source:{&g.vertex,&g.fragment}){
+            std::string compact;
+            for(char ch:*source)if(ch!=' '&&ch!='\t'&&ch!='\r')compact+=ch;
+            if(compact.find("Clear=false")!=std::string::npos)defaultClears=false;
+        }
+    }
+    passes.front().declaredBufferClears=defaultClears;
     passes.front().colorFormats=std::move(colorFormats);
     passes.front().bufferScales=std::move(scales);
     passes.front().nativeTerrainPhase=nativeTerrainPhase;

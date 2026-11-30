@@ -1210,7 +1210,7 @@ void requestPipeline(std::vector<Pass> passes,std::string label) {
         auto const& p=passes[i];
         total+=p.fragment.size()+p.vertex.size()+p.enabledProbe.size();
         if(i!=0&&(!p.packTextures.empty()||!p.colorFormats.empty()||!p.bufferScales.empty()||
-                 !p.geometryPrograms.empty()||!p.blockRules.empty()||!p.customUniforms.empty()))badImages=true;
+                 !p.geometryPrograms.empty()||!p.blockRules.empty()||!p.customUniforms.empty()||p.declaredBufferClears))badImages=true;
         if(p.bufferScales.size()>kBuffers)badImages=true;
         std::array<bool,kBuffers> scalesSeen{};
         for(auto const& scale:p.bufferScales){
@@ -3078,6 +3078,30 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
     // arbitrary requested samplers that would turn into fake buffers.
     if(!inspect(scene.opaque)||!inspect(scene.hand)||!inspect(scene.translucent))return false;
     if(!used[0]){error="No actual main scene color producer";return false;}
+    // Iris clears declared attachments at frame start, including a buffer
+    // whose geometry writer is disabled by the current pack profile. A
+    // clear value is real pack-defined state, not an invented G-buffer.
+    // Keep history attachments and scaled postprocess-only targets separate.
+    auto allocated=used;
+    if(selectedSource.front().declaredBufferClears){
+        auto persistent=historyNeeded;
+        if(pipeline.empty()||waitingForResources){
+            for(auto const& pass:selectedSource){
+                bool enabled=true;std::uint32_t mip=0,history=0;
+                if(!evaluateEnabled(pass,enabled,mip,history,error))return false;
+                if(enabled)for(unsigned i=0;i<kBuffers;++i)
+                    persistent[i]|=(history&(std::uint32_t(1)<<i))!=0;
+            }
+        }
+        for(auto const& entry:selectedSource.front().colorFormats){
+            auto i=entry.first;
+            bool scaled=std::any_of(selectedSource.front().bufferScales.begin(),
+                selectedSource.front().bufferScales.end(),[&](auto const& scale){
+                    return scale.index==i&&(scale.width!=1.0f||scale.height!=1.0f);
+                });
+            if(i<kBuffers&&i!=0&&!persistent[i]&&!scaled&&formats[i].bytes)allocated[i]=true;
+        }
+    }
     SavedState saved;
     GLint oldDepthFunc=GL_LESS,srcRgb=0,dstRgb=0,srcAlpha=0,dstAlpha=0,eqRgb=0,eqAlpha=0;
     GLfloat oldRange[2]{},oldBlendColor[4]{};
@@ -3117,7 +3141,7 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
     for(unsigned i=0;i<3;++i)oldBytes+=depthFrame.images[i].bytes;
     for(unsigned i=0;i<kBuffers;++i){
         oldBytes+=depthFrame.colors[i].bytes;
-        if(used[i])bytes+=pixels*formats[i].bytes;
+        if(allocated[i])bytes+=pixels*formats[i].bytes;
     }
     if(colorTargetBytes+packGpuBytes+terrainMeshBytes+depthBytes()-oldBytes+bytes>kMemoryLimit){
         error="Java world geometry targets exceed GPU memory budget";return finish(false);
@@ -3150,7 +3174,7 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
     const GLenum first=GL_COLOR_ATTACHMENT0;
     for(unsigned i=0;i<kBuffers;++i){
         auto& d=depthFrame.colors[i];
-        if(!used[i]){releaseColor(d);continue;}
+        if(!allocated[i]){releaseColor(d);continue;}
         if(!d.tex||!d.fbo||d.width!=scene.width||d.height!=scene.height||d.format.internal!=formats[i].internal){
             releaseColor(d);d.format=formats[i];
             if(!allocateTexture(d.tex,scene.width,scene.height,d.format)){
@@ -3224,7 +3248,7 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
     if(!drawStage(scene.hand,false))return finish(false);
     if(!captureSceneDepth(DepthPhase::BeforeTranslucent,depth.fbo,GL_DEPTH_COMPONENT24,scene.width,scene.height,error))
         return finish(false);
-    for(unsigned i=0;i<kBuffers;++i)if(used[i]){
+    for(unsigned i=0;i<kBuffers;++i)if(allocated[i]){
         auto& d=depthFrame.colors[i];d.fresh=true;d.serial=++snapshotSerial;
     }
     // depthtex0 is the currently rendered main depth texture; at the

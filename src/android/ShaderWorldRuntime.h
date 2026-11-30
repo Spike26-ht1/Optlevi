@@ -67,6 +67,9 @@ struct Pass {
     // UI-only opt-in for a partial real-world preview. Never imported
     // from shader properties and never presented as a complete world.
     bool observedWorldTest=false;
+    // Imported Java pack with default Iris clear semantics on explicitly
+    // declared color attachments. Never set by external native providers.
+    bool declaredBufferClears=false;
     // Clear=false history is reflected via enabledProbe; no history buffer
     // is usable without an actual writer in the graph.
 };
