@@ -317,26 +317,33 @@ struct EntryCoverage {
     std::atomic<unsigned> calls[2]{};
     std::atomic<unsigned> accepted[2]{};
 };
-EntryCoverage coverageDrawElements{"glDrawElements"};
-EntryCoverage coverageDrawArrays{"glDrawArrays"};
-EntryCoverage coverageDrawElementsInstanced{"glDrawElementsInstanced"};
-EntryCoverage coverageDrawArraysInstanced{"glDrawArraysInstanced"};
-EntryCoverage coverageBindFramebuffer{"glBindFramebuffer"};
-EntryCoverage coverageDrawRangeElements{"glDrawRangeElements"};
-EntryCoverage coverageClear{"glClear"};
-EntryCoverage coverageBlit{"glBlitFramebuffer"};
-EntryCoverage coverageDrawElementsBaseVertex{"glDrawElementsBaseVertex"};
-EntryCoverage coverageDrawElementsInstancedBaseVertex{"glDrawElementsInstancedBaseVertex"};
-EntryCoverage coverageDrawElementsBaseVertexOES{"glDrawElementsBaseVertexOES"};
-EntryCoverage coverageDrawElementsInstancedBaseVertexOES{"glDrawElementsInstancedBaseVertexOES"};
-EntryCoverage coverageDrawElementsBaseVertexEXT{"glDrawElementsBaseVertexEXT"};
-EntryCoverage coverageDrawElementsInstancedBaseVertexEXT{"glDrawElementsInstancedBaseVertexEXT"};
-EntryCoverage* const coverageEntries[]={&coverageDrawElements,&coverageDrawArrays,&coverageDrawElementsInstanced,&coverageDrawArraysInstanced,&coverageBindFramebuffer,&coverageDrawRangeElements,&coverageClear,&coverageBlit,&coverageDrawElementsBaseVertex,&coverageDrawElementsInstancedBaseVertex,&coverageDrawElementsBaseVertexOES,&coverageDrawElementsInstancedBaseVertexOES,&coverageDrawElementsBaseVertexEXT,&coverageDrawElementsInstancedBaseVertexEXT};
-EntryCoverage& coverageFor(char const* name){
-    for(auto* entry:coverageEntries)if(std::string_view(entry->name)==name)return *entry;
-    // Every hookEntry call below belongs to the fixed inventory.
-    std::abort();
-}
+// Single inventory for the hook slots and diagnostic report.
+// Installation takes the actual slot by reference: a missing entry is a
+// compile-time error, never a fatal name lookup at mod enable.
+#define OPTLEVI_GLES_COVERAGE(X) \
+    X(DrawElements, "glDrawElements") \
+    X(DrawArrays, "glDrawArrays") \
+    X(DrawElementsInstanced, "glDrawElementsInstanced") \
+    X(DrawArraysInstanced, "glDrawArraysInstanced") \
+    X(BindFramebuffer, "glBindFramebuffer") \
+    X(DrawRangeElements, "glDrawRangeElements") \
+    X(Clear, "glClear") \
+    X(ClearBufferFv, "glClearBufferfv") \
+    X(ClearBufferFi, "glClearBufferfi") \
+    X(Blit, "glBlitFramebuffer") \
+    X(DrawElementsBaseVertex, "glDrawElementsBaseVertex") \
+    X(DrawElementsInstancedBaseVertex, "glDrawElementsInstancedBaseVertex") \
+    X(DrawElementsBaseVertexOES, "glDrawElementsBaseVertexOES") \
+    X(DrawElementsInstancedBaseVertexOES, "glDrawElementsInstancedBaseVertexOES") \
+    X(DrawElementsBaseVertexEXT, "glDrawElementsBaseVertexEXT") \
+    X(DrawElementsInstancedBaseVertexEXT, "glDrawElementsInstancedBaseVertexEXT")
+#define OPTLEVI_DEFINE_COVERAGE(name, api) EntryCoverage coverage##name{api};
+OPTLEVI_GLES_COVERAGE(OPTLEVI_DEFINE_COVERAGE)
+#undef OPTLEVI_DEFINE_COVERAGE
+#define OPTLEVI_COVERAGE_SLOT(name, api) &coverage##name,
+EntryCoverage* const coverageEntries[]={OPTLEVI_GLES_COVERAGE(OPTLEVI_COVERAGE_SLOT)};
+#undef OPTLEVI_COVERAGE_SLOT
+#undef OPTLEVI_GLES_COVERAGE
 std::string coverageReport(){
     std::lock_guard lock(installMu);
     std::string out="\nGLES entry coverage (capture-active outer calls; accepted context, not verified world phase):";
@@ -1209,26 +1216,31 @@ using ClearBufferFvFn=void(*)(GLenum,GLint,const GLfloat*);
 using ClearBufferFiFn=void(*)(GLenum,GLint,GLfloat,GLint);
 ClearBufferFvFn ClearBufferFvOriginal[2]{};
 ClearBufferFiFn ClearBufferFiOriginal[2]{};
-void clearBufferFv(ClearBufferFvFn original,GLenum buffer,GLint draw,const GLfloat* value){
+void clearBufferFv(unsigned slot,ClearBufferFvFn original,GLenum buffer,GLint draw,const GLfloat* value){
     if(ownedGpuWork()){original(buffer,draw,value);return;}
     PhaseGuard guard;
+    if(phaseNesting==1&&!drawNesting&&!frame.inPresent&&captureRequested())coverageClearBufferFv.calls[slot].fetch_add(1,std::memory_order_relaxed);
     if(phaseNesting==1&&draw==0&&traceAllowed()){
+        coverageClearBufferFv.accepted[slot].fetch_add(1,std::memory_order_relaxed);
         GLbitfield mask=buffer==GL_DEPTH?GL_DEPTH_BUFFER_BIT:buffer==GL_COLOR?GL_COLOR_BUFFER_BIT:0;
         if(mask)observeWorldClear(mask);
     }
     original(buffer,draw,value);
 }
-void clearBufferFi(ClearBufferFiFn original,GLenum buffer,GLint draw,GLfloat depth,GLint stencil){
+void clearBufferFi(unsigned slot,ClearBufferFiFn original,GLenum buffer,GLint draw,GLfloat depth,GLint stencil){
     if(ownedGpuWork()){original(buffer,draw,depth,stencil);return;}
     PhaseGuard guard;
-    if(phaseNesting==1&&draw==0&&buffer==GL_DEPTH_STENCIL&&traceAllowed())
+    if(phaseNesting==1&&!drawNesting&&!frame.inPresent&&captureRequested())coverageClearBufferFi.calls[slot].fetch_add(1,std::memory_order_relaxed);
+    if(phaseNesting==1&&draw==0&&buffer==GL_DEPTH_STENCIL&&traceAllowed()){
+        coverageClearBufferFi.accepted[slot].fetch_add(1,std::memory_order_relaxed);
         observeWorldClear(GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
+    }
     original(buffer,draw,depth,stencil);
 }
-void ClearBufferFvDirect(GLenum b,GLint i,const GLfloat* v){clearBufferFv(ClearBufferFvOriginal[0],b,i,v);}
-void ClearBufferFvResolved(GLenum b,GLint i,const GLfloat* v){clearBufferFv(ClearBufferFvOriginal[1],b,i,v);}
-void ClearBufferFiDirect(GLenum b,GLint i,GLfloat v,GLint s){clearBufferFi(ClearBufferFiOriginal[0],b,i,v,s);}
-void ClearBufferFiResolved(GLenum b,GLint i,GLfloat v,GLint s){clearBufferFi(ClearBufferFiOriginal[1],b,i,v,s);}
+void ClearBufferFvDirect(GLenum b,GLint i,const GLfloat* v){clearBufferFv(0,ClearBufferFvOriginal[0],b,i,v);}
+void ClearBufferFvResolved(GLenum b,GLint i,const GLfloat* v){clearBufferFv(1,ClearBufferFvOriginal[1],b,i,v);}
+void ClearBufferFiDirect(GLenum b,GLint i,GLfloat v,GLint s){clearBufferFi(0,ClearBufferFiOriginal[0],b,i,v,s);}
+void ClearBufferFiResolved(GLenum b,GLint i,GLfloat v,GLint s){clearBufferFi(1,ClearBufferFiOriginal[1],b,i,v,s);}
 using BlitFn=void(*)(GLint,GLint,GLint,GLint,GLint,GLint,GLint,GLint,GLbitfield,GLenum);
 BlitFn BlitOriginal[2]{};
 void blit(unsigned slot,BlitFn original,GLint a,GLint b,GLint c,GLint d,GLint e,GLint f,GLint g,GLint h,GLbitfield mask,GLenum filter){
@@ -1270,10 +1282,10 @@ OPTLEVI_DRAW_ENTRY(DrawElementsInstancedBaseVertexEXT,(GLenum m,GLsizei n,GLenum
 #undef OPTLEVI_UNWRAP
 
 template<class Fn>
-unsigned hookEntry(void* library,char const* name,Fn direct,Fn resolved,Fn (&original)[2]){
+unsigned hookEntry(void* library,EntryCoverage& coverage,Fn direct,Fn resolved,Fn (&original)[2]){
+    const char* name=coverage.name;
     void* targets[2]={dlsym(library,name),reinterpret_cast<void*>(eglGetProcAddress(name))};
     Fn detours[2]={direct,resolved};
-    auto& coverage=coverageFor(name);
     unsigned count=0;
     for(unsigned i=0;i<2;++i){
         std::string label=std::string(name)+(i?" [EGL resolved]":" [GLES export]");
@@ -1325,27 +1337,27 @@ void installContextHooks(){
     unsigned count=0;
     // Retry unresolved core entrypoints after EGL initialization without
     // replacing already-installed trampolines.
-    count+=hookEntry(glesLibrary,"glDrawElements",DrawElementsDirect,DrawElementsResolved,DrawElementsOriginal);
-    count+=hookEntry(glesLibrary,"glDrawArrays",DrawArraysDirect,DrawArraysResolved,DrawArraysOriginal);
-    count+=hookEntry(glesLibrary,"glDrawElementsInstanced",DrawElementsInstancedDirect,DrawElementsInstancedResolved,DrawElementsInstancedOriginal);
-    count+=hookEntry(glesLibrary,"glDrawArraysInstanced",DrawArraysInstancedDirect,DrawArraysInstancedResolved,DrawArraysInstancedOriginal);
-    count+=hookEntry(glesLibrary,"glBindFramebuffer",BindFramebufferDirect,BindFramebufferResolved,BindFramebufferOriginal);
-    count+=hookEntry(glesLibrary,"glDrawRangeElements",DrawRangeElementsDirect,DrawRangeElementsResolved,DrawRangeElementsOriginal);
-    count+=hookEntry(glesLibrary,"glClear",ClearDirect,ClearResolved,ClearOriginal);
-    count+=hookEntry(glesLibrary,"glClearBufferfv",ClearBufferFvDirect,ClearBufferFvResolved,ClearBufferFvOriginal);
-    count+=hookEntry(glesLibrary,"glClearBufferfi",ClearBufferFiDirect,ClearBufferFiResolved,ClearBufferFiOriginal);
-    count+=hookEntry(glesLibrary,"glBlitFramebuffer",BlitDirect,BlitResolved,BlitOriginal);
+    count+=hookEntry(glesLibrary,coverageDrawElements,DrawElementsDirect,DrawElementsResolved,DrawElementsOriginal);
+    count+=hookEntry(glesLibrary,coverageDrawArrays,DrawArraysDirect,DrawArraysResolved,DrawArraysOriginal);
+    count+=hookEntry(glesLibrary,coverageDrawElementsInstanced,DrawElementsInstancedDirect,DrawElementsInstancedResolved,DrawElementsInstancedOriginal);
+    count+=hookEntry(glesLibrary,coverageDrawArraysInstanced,DrawArraysInstancedDirect,DrawArraysInstancedResolved,DrawArraysInstancedOriginal);
+    count+=hookEntry(glesLibrary,coverageBindFramebuffer,BindFramebufferDirect,BindFramebufferResolved,BindFramebufferOriginal);
+    count+=hookEntry(glesLibrary,coverageDrawRangeElements,DrawRangeElementsDirect,DrawRangeElementsResolved,DrawRangeElementsOriginal);
+    count+=hookEntry(glesLibrary,coverageClear,ClearDirect,ClearResolved,ClearOriginal);
+    count+=hookEntry(glesLibrary,coverageClearBufferFv,ClearBufferFvDirect,ClearBufferFvResolved,ClearBufferFvOriginal);
+    count+=hookEntry(glesLibrary,coverageClearBufferFi,ClearBufferFiDirect,ClearBufferFiResolved,ClearBufferFiOriginal);
+    count+=hookEntry(glesLibrary,coverageBlit,BlitDirect,BlitResolved,BlitOriginal);
     if(major>3||(major==3&&minor>=2)){
-        count+=hookEntry(glesLibrary,"glDrawElementsBaseVertex",DrawElementsBaseVertexDirect,DrawElementsBaseVertexResolved,DrawElementsBaseVertexOriginal);
-        count+=hookEntry(glesLibrary,"glDrawElementsInstancedBaseVertex",DrawElementsInstancedBaseVertexDirect,DrawElementsInstancedBaseVertexResolved,DrawElementsInstancedBaseVertexOriginal);
+        count+=hookEntry(glesLibrary,coverageDrawElementsBaseVertex,DrawElementsBaseVertexDirect,DrawElementsBaseVertexResolved,DrawElementsBaseVertexOriginal);
+        count+=hookEntry(glesLibrary,coverageDrawElementsInstancedBaseVertex,DrawElementsInstancedBaseVertexDirect,DrawElementsInstancedBaseVertexResolved,DrawElementsInstancedBaseVertexOriginal);
     }
     if(oes){
-        count+=hookEntry(glesLibrary,"glDrawElementsBaseVertexOES",DrawElementsBaseVertexOESDirect,DrawElementsBaseVertexOESResolved,DrawElementsBaseVertexOESOriginal);
-        count+=hookEntry(glesLibrary,"glDrawElementsInstancedBaseVertexOES",DrawElementsInstancedBaseVertexOESDirect,DrawElementsInstancedBaseVertexOESResolved,DrawElementsInstancedBaseVertexOESOriginal);
+        count+=hookEntry(glesLibrary,coverageDrawElementsBaseVertexOES,DrawElementsBaseVertexOESDirect,DrawElementsBaseVertexOESResolved,DrawElementsBaseVertexOESOriginal);
+        count+=hookEntry(glesLibrary,coverageDrawElementsInstancedBaseVertexOES,DrawElementsInstancedBaseVertexOESDirect,DrawElementsInstancedBaseVertexOESResolved,DrawElementsInstancedBaseVertexOESOriginal);
     }
     if(ext){
-        count+=hookEntry(glesLibrary,"glDrawElementsBaseVertexEXT",DrawElementsBaseVertexEXTDirect,DrawElementsBaseVertexEXTResolved,DrawElementsBaseVertexEXTOriginal);
-        count+=hookEntry(glesLibrary,"glDrawElementsInstancedBaseVertexEXT",DrawElementsInstancedBaseVertexEXTDirect,DrawElementsInstancedBaseVertexEXTResolved,DrawElementsInstancedBaseVertexEXTOriginal);
+        count+=hookEntry(glesLibrary,coverageDrawElementsBaseVertexEXT,DrawElementsBaseVertexEXTDirect,DrawElementsBaseVertexEXTResolved,DrawElementsBaseVertexEXTOriginal);
+        count+=hookEntry(glesLibrary,coverageDrawElementsInstancedBaseVertexEXT,DrawElementsInstancedBaseVertexEXTDirect,DrawElementsInstancedBaseVertexEXTResolved,DrawElementsInstancedBaseVertexEXTOriginal);
     }
     hookCount.fetch_add(count);
     shaderdiagnostics::record("Hooks","Context GLES "+std::to_string(major)+"."+std::to_string(minor)+
@@ -1555,16 +1567,15 @@ bool install(){
     if(!library){std::lock_guard lock(reportMu);lastReport="Native draw bridge: GLES library unavailable";shaderdiagnostics::record("Hooks",lastReport);return false;}
     glesLibrary=library;
     unsigned count=0;
-    count+=hookEntry(library,"glDrawElements",DrawElementsDirect,DrawElementsResolved,DrawElementsOriginal);
-    count+=hookEntry(library,"glDrawArrays",DrawArraysDirect,DrawArraysResolved,DrawArraysOriginal);
-    count+=hookEntry(library,"glDrawElementsInstanced",DrawElementsInstancedDirect,DrawElementsInstancedResolved,DrawElementsInstancedOriginal);
-    count+=hookEntry(library,"glDrawArraysInstanced",DrawArraysInstancedDirect,DrawArraysInstancedResolved,DrawArraysInstancedOriginal);
-    count+=hookEntry(library,"glBindFramebuffer",BindFramebufferDirect,BindFramebufferResolved,BindFramebufferOriginal);
-    count+=hookEntry(library,"glDrawRangeElements",DrawRangeElementsDirect,DrawRangeElementsResolved,DrawRangeElementsOriginal);
-    count+=hookEntry(library,"glClear",ClearDirect,ClearResolved,ClearOriginal);
-    count+=hookEntry(library,"glClearBufferfv",ClearBufferFvDirect,ClearBufferFvResolved,ClearBufferFvOriginal);
-    count+=hookEntry(library,"glClearBufferfi",ClearBufferFiDirect,ClearBufferFiResolved,ClearBufferFiOriginal);
-    count+=hookEntry(library,"glBlitFramebuffer",BlitDirect,BlitResolved,BlitOriginal);
+    count+=hookEntry(library,coverageDrawElements,DrawElementsDirect,DrawElementsResolved,DrawElementsOriginal);
+    count+=hookEntry(library,coverageDrawArrays,DrawArraysDirect,DrawArraysResolved,DrawArraysOriginal);
+    count+=hookEntry(library,coverageDrawElementsInstanced,DrawElementsInstancedDirect,DrawElementsInstancedResolved,DrawElementsInstancedOriginal);
+    count+=hookEntry(library,coverageDrawArraysInstanced,DrawArraysInstancedDirect,DrawArraysInstancedResolved,DrawArraysInstancedOriginal);
+    count+=hookEntry(library,coverageBindFramebuffer,BindFramebufferDirect,BindFramebufferResolved,BindFramebufferOriginal);
+    count+=hookEntry(library,coverageDrawRangeElements,DrawRangeElementsDirect,DrawRangeElementsResolved,DrawRangeElementsOriginal);
+    count+=hookEntry(library,coverageClear,ClearDirect,ClearResolved,ClearOriginal);
+    // Optional clear-buffer hooks wait for a real current GLES context.
+    count+=hookEntry(library,coverageBlit,BlitDirect,BlitResolved,BlitOriginal);
     hookCount.store(count);
     std::lock_guard lock(reportMu);
     lastReport="Native GLES draw hook entrypoints: "+std::to_string(count);

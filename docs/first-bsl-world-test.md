@@ -40,3 +40,7 @@ The full original BSL controlled draw must execute twice even when no native pre
 ### Continuous host regression
 
 The original BSL LOW fixture now renders 60 consecutive 160x90 frames with alternating terrain atlas colors, checks every transition using synchronized pixel readback, and reports measured host throughput excluding the first frame. It also exercises the actual controlled outdoor helper, checks rejection of missing mandatory camera/biome data, and verifies that a supplied nightVision value takes priority over assumed values. This is a controlled offscreen scene and is not a Minecraft Android performance benchmark.
+
+### Test 02 startup crash fix
+
+The Android tombstone Build ID `708a2c35c359a47c95171d07ec2ccc9e10af0340` and MD5 matched the shipped Test 02 native binary. Its abort stack resolved to the GLES hook inventory lookup while registering `glClearBufferfv`. The clear-buffer entrypoints were absent from the fixed inventory. Use one macro inventory for typed coverage references and diagnostics, remove the fatal lookup, and register the two optional clear-buffer functions only once a GLES context is current. The source regression checks every registration site, including the new clear-buffer hooks. Host shader rendering tests do not exercise LeviLauncher's native enable lifecycle; the startup fix must still be checked on Android.

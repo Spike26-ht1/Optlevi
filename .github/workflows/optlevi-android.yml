@@ -36,6 +36,7 @@ on:
       - "scripts/test-java-world-test.py"
       - "tests/java-composite-gles.cpp"
       - "tests/java-real-pack-gles.cpp"
+      - "tests/test-gles-hook-inventory.py"
       - "src/android/ShaderWorldRuntime.*"
       - "src/android/ShaderImportBridge.*"
       - "src/ui/OptLeviShaderGlesTest.inc"
@@ -128,6 +129,9 @@ jobs:
 
       - name: Validate safe material and geometry resource audit
         run: python3 tests/test-gold-mine-research.py
+
+      - name: Validate startup GLES hook inventory
+        run: python3 tests/test-gles-hook-inventory.py
 
       - name: Test bounded renderer diagnostic journal
         run: |
