@@ -2613,6 +2613,13 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     };
     matrix("optModelView",mv);matrix("optProjection",projection);
     matrix("optModelViewProjection",shaderbridge::camera::multiply(projection,mv));
+    // Atlas coordinates were decoded to normalized values by mesh mapping.
+    // The legacy Java light attribute is reconstructed in the translator;
+    // its texture transform maps 0..240 to the centers of 16 light levels.
+    const shaderbridge::camera::Matrix atlasMatrix{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    const shaderbridge::camera::Matrix lightMatrix{
+        1.0f/256,0,0,0,0,1.0f/256,0,0,0,0,1,0,8.0f/256,8.0f/256,0,1};
+    matrix("optTextureMatrix0",atlasMatrix);matrix("optTextureMatrix1",lightMatrix);
     WorldUniform normal;normal.name="optNormalMatrix";normal.glType=GL_FLOAT_MAT3;
     for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)
         normal.floats[col*3+row]=inverse[row*4+col];
@@ -2625,7 +2632,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         glGetActiveUniform(g.program,GLuint(i),sizeof(name),&len,&size,&type,name);
         if(type!=GL_SAMPLER_2D||size!=1)continue;
         std::string_view n(name);
-        if(n=="texture"||n=="tex"||n=="gtexture"||n=="optAtlas")
+        if(n=="texture"||n=="tex"||n=="gtexture"||n=="optGeometryAtlas")
             mappings.push_back({"s_MatTexture",name});
         else if(n=="lightmap"||n=="optLightmap")
             mappings.push_back({"s_LightMapTexture",name});

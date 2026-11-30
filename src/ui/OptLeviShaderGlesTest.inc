@@ -533,7 +533,33 @@ static bool optTranslateRoutedComposite(std::string source,bool originalVertex,
 // native per-draw transforms and texture transforms. No screen-space vertex
 // synthesis or identity camera is permitted.
 static std::string optGeometryLegacyNames(std::string source){
-    optReplaceIdentifier(source,"texture","optGeometryAtlas");
+    // Legacy packs name their material sampler "texture"; modern GLSL
+    // also has a built-in texture(...) function. Only rename the variable
+    // token, not a function invocation (including whitespace/comments).
+    auto ident=[](char ch){return (ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||
+                                  (ch>='0'&&ch<='9')||ch=='_';};
+    size_t pos=0;
+    while((pos=source.find("texture",pos))!=std::string::npos){
+        size_t end=pos+7;
+        if((pos&&ident(source[pos-1]))||(end<source.size()&&ident(source[end]))){pos=end;continue;}
+        size_t next=end;
+        while(next<source.size()){
+            if(source[next]==' '||source[next]=='\t'||source[next]=='\r'||source[next]=='\n'){++next;continue;}
+            if(source.compare(next,2,"/*")==0){
+                auto close=source.find("*/",next+2);
+                if(close==std::string::npos){next=source.size();break;}
+                next=close+2;continue;
+            }
+            if(source.compare(next,2,"//")==0){
+                auto close=source.find('\n',next+2);
+                if(close==std::string::npos){next=source.size();break;}
+                next=close+1;continue;
+            }
+            break;
+        }
+        if(next<source.size()&&source[next]=='('){pos=end;continue;}
+        source.replace(pos,7,"optGeometryAtlas");pos+=16;
+    }
     optReplaceAll(source,"texture2DGradARB(","textureGrad(");
     optReplaceAll(source,"texture2DLodARB(","optTexture2DLod(");
     optReplaceAll(source,"texture2DProj(","textureProj(");
@@ -557,7 +583,7 @@ static std::string optTranslateGeometryVertex(std::string source){
     optReplaceIdentifier(clean,"gl_Color","optColor");
     optReplaceIdentifier(clean,"gl_Normal","optNormal");
     optReplaceIdentifier(clean,"gl_MultiTexCoord0","optUV0");
-    optReplaceIdentifier(clean,"gl_MultiTexCoord1","optUV1");
+    optReplaceIdentifier(clean,"gl_MultiTexCoord1","optGeometryLightCoord()");
     optReplaceIdentifier(clean,"gl_ModelViewMatrix","optModelView");
     optReplaceIdentifier(clean,"gl_ProjectionMatrix","optProjection");
     optReplaceIdentifier(clean,"gl_ModelViewProjectionMatrix","optModelViewProjection");
@@ -585,6 +611,9 @@ uniform mat4 optTextureMatrix1;
 // before any pack vertex expression, not only the final MVP transform.
 uniform vec3 optTerrainOffset;
 vec4 optGeometryPosition(){return vec4(optPosition.xyz+optTerrainOffset,optPosition.w);}
+// The mapped terrain ABI carries normalized texel centers. Legacy Java
+// gl_MultiTexCoord1 instead carries light levels in 0,16,...,240 units.
+vec4 optGeometryLightCoord(){return vec4(optUV1.xy*256.0-vec2(8.0),optUV1.zw);}
 vec4 optGeometryTransform(){return optProjection*optModelView*optGeometryPosition();}
 )GLSL")+optTranslateGlobalInitializers(optTranslateBslNumeric(std::move(clean)));
 }

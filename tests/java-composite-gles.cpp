@@ -1161,24 +1161,25 @@ void main(){optRouteTarget0=tint;}
 precision highp float;
 in vec4 optPosition, optColor, optUV0, optUV1;
 in vec3 optNormal;
-uniform mat4 optModelViewProjection;
+uniform mat4 optModelViewProjection,optTextureMatrix0,optTextureMatrix1;
 out vec4 tint;
 out vec2 uv,lightUV;
 out vec3 n;
 void main(){
     gl_Position=optModelViewProjection*optPosition;
-    tint=optColor;uv=optUV0.xy;lightUV=optUV1.xy;n=optNormal;
+    tint=optColor;uv=(optTextureMatrix0*optUV0).xy;
+    lightUV=(optTextureMatrix1*vec4(optUV1.xy*256.0-vec2(8.0),optUV1.zw)).xy;n=optNormal;
 }
 )",R"(#version 300 es
 precision highp float;
 in vec4 tint;
 in vec2 uv,lightUV;
 in vec3 n;
-uniform sampler2D gtexture,lightmap;
+uniform sampler2D optGeometryAtlas,lightmap;
 layout(location=0) out vec4 optRouteTarget0;
 layout(location=1) out vec4 optRouteTarget2;
 void main(){
-    optRouteTarget0=vec4(texture(gtexture,uv).r,texture(lightmap,lightUV).g*tint.g,abs(n.z),1);
+    optRouteTarget0=vec4(texture(optGeometryAtlas,uv).r,texture(lightmap,lightUV).g*tint.g,abs(n.z),1);
     optRouteTarget2=vec4(uv,lightUV);
 }
 )",false};

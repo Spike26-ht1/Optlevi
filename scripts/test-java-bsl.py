@@ -213,6 +213,11 @@ void main(){
     assert(optTranslateGeometryFragment("#version 120\nuniform sampler2D texture;\nvoid main(){\n/* DRAWBUFFERS:13 */\ngl_FragData[0]=texture2D(texture,vec2(0.5));gl_FragData[1]=vec4(1.0);\n}\n",geometryFragment,error));
     assert(geometryFragment.find("uniform sampler2D optGeometryAtlas;")!=std::string::npos);
     assert(geometryFragment.find("texture(optGeometryAtlas,")!=std::string::npos);
+    auto modern=optGeometryLegacyNames("uniform sampler2D texture; void main(){vec4 c=texture /*keep*/ (texture,vec2(0.5));}");
+    assert(modern.find("uniform sampler2D optGeometryAtlas;")!=std::string::npos);
+    assert(modern.find("texture /*keep*/ (optGeometryAtlas,")!=std::string::npos);
+    auto legacyLight=optTranslateGeometryVertex("#version 120\nvoid main(){gl_Position=ftransform();vec4 light=gl_TextureMatrix[1]*gl_MultiTexCoord1;}\n");
+    assert(legacyLight.find("optTextureMatrix1*optGeometryLightCoord()")!=std::string::npos);
     assert(geometryFragment.find("optRouteTarget3")!=std::string::npos);
     std::string alpha;
     assert(optAlphaCondition("GREATER 0.005",alpha,error));
