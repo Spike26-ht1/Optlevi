@@ -61,7 +61,14 @@ int main(int argc,char** argv){
         if(pass.vertex.empty()){std::cerr<<pass.name<<" missing original vertex\n";++failures;continue;}
         GLuint p=linkPair(pass.vertex,pass.fragment,error);
         if(!p){std::cerr<<pass.name<<" link/compile failed: "<<error<<"\n";++failures;continue;}
-        ++linked;std::cout<<pass.name<<" linked\n";glDeleteProgram(p);
+        ++linked;std::cout<<pass.name<<" linked; reflected uniforms:";
+        GLint count=0;glGetProgramiv(p,GL_ACTIVE_UNIFORMS,&count);
+        for(GLint i=0;i<count;++i){
+            char name[128]{};GLsizei length=0;GLint size=0;GLenum type=0;
+            glGetActiveUniform(p,GLuint(i),sizeof(name),&length,&size,&type,name);
+            std::cout<<" "<<name<<"("<<type<<","<<size<<")";
+        }
+        std::cout<<"\n";glDeleteProgram(p);
     }
     auto sources=passes.front().geometryPrograms;
     passes.front().observedWorldTest=true;

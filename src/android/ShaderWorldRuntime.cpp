@@ -2753,6 +2753,11 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     // Packed UV/light decoding is the RenderChunk convention already used by
     // the verified provider path. Do not publish absolute Java camera state.
     GeometryDraw draw;draw.program=programName;draw.width=viewport[2];draw.height=viewport[3];
+    // This draw represents RenderChunk terrain, never a block entity.
+    // Iris's non-block-entity sentinel is -1. The shadow program uses
+    // this value to distinguish ordinary blocks from block-entity draws.
+    WorldUniform blockEntity;blockEntity.name="blockEntityId";blockEntity.glType=GL_INT;
+    blockEntity.ints[0]=-1;draw.uniforms.push_back(blockEntity);
     // A RenderChunk model translation belongs to the vertex position, not
     // to the Java global gbufferModelView. This matters for shader expressions
     // that use gl_Vertex for camera-relative geometry, not only ftransform().

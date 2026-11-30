@@ -284,6 +284,7 @@ static std::string optTranslateBslNumeric(std::string source){
         {"(i + gradNoise)","(float(i) + gradNoise)"},
         {"CLOUD_THICKNESS * CLOUD_SCALE","float(CLOUD_THICKNESS) * CLOUD_SCALE"},
         {"float(i + dither)","(float(i) + dither)"},
+        {"/ sampleCount * parallaxDepth","/ float(sampleCount) * parallaxDepth"},
         {"cloudBlendOpacity == 0","cloudBlendOpacity == 0.0"},
         {"0.25 * isEyeInWater","0.25 * float(isEyeInWater)"},
         {"isEyeInWater == 0.0","isEyeInWater == 0"},
