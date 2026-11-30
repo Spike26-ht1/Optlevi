@@ -247,6 +247,8 @@ struct ObservedTerrainBuffers {
 // Borrowed only on the owning EGL context and until swap. NOT a verified
 // complete world G-buffer. No deferred phase or shadow resource is implied.
 bool observedTerrainBuffers(ObservedTerrainBuffers& out);
+// Private output only, valid on the render thread until the next swap.
+bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error);
 // The adapter owns stable chunk/batch identity and revision. Revision MUST
 // change if any mapped input changes (including local positions, block state,
 // light, UV, topology). Per-draw terrainOffset does not invalidate local meshes.
@@ -273,6 +275,7 @@ struct NativeRasterState {
     unsigned depthFunc=0,srcRgb=0,dstRgb=0,srcAlpha=0,dstAlpha=0;
     unsigned equationRgb=0,equationAlpha=0,cullMode=0,frontFace=0;
     std::array<float,4> blendColor{};
+    std::optional<std::array<int,4>> scissor;
 };
 struct WorldBatch {
     GeometryDraw geometry;
@@ -281,7 +284,7 @@ struct WorldBatch {
     std::vector<TerrainQuad> terrainFaces;
     std::optional<NativeRasterState> raster;
 };
-bool captureNativeRasterState(WorldBatch& batch,std::string& error);
+bool captureNativeRasterState(WorldBatch& batch,std::string& error,bool allowScissor=false);
 struct WorldScene {
     int width=0,height=0;
     std::array<float,4> fogClear{};

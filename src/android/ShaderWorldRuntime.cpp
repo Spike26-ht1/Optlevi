@@ -846,7 +846,7 @@ struct SavedState {
     GLint program=0,vao=0,readFbo=0,drawFbo=0;
     GLint activeTex=GL_TEXTURE0,readBuffer=GL_BACK;
     std::array<GLint,kBuffers> tex{},sampler{};
-    GLint viewport[4]{};
+    GLint viewport[4]{},scissorBox[4]{};
     GLint unpackPbo=0,unpackAlign=4,unpackRow=0,unpackSkipRows=0,unpackSkipPixels=0;
     GLboolean blend=false,depth=false,scissor=false,stencil=false,cull=false,discard=false;
     GLboolean depthMask=GL_TRUE,colorMask[4]{};
@@ -864,6 +864,7 @@ struct SavedState {
         }
         glActiveTexture(GLenum(activeTex));
         glGetIntegerv(GL_VIEWPORT,viewport);
+        glGetIntegerv(GL_SCISSOR_BOX,scissorBox);
         glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&unpackPbo);
         glGetIntegerv(GL_UNPACK_ALIGNMENT,&unpackAlign);
         glGetIntegerv(GL_UNPACK_ROW_LENGTH,&unpackRow);
@@ -885,6 +886,7 @@ struct SavedState {
         glUseProgram(GLuint(program));
         glBindVertexArray(GLuint(vao));
         glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
+        glScissor(scissorBox[0],scissorBox[1],scissorBox[2],scissorBox[3]);
         if(blend)glEnable(GL_BLEND);else glDisable(GL_BLEND);
         if(depth)glEnable(GL_DEPTH_TEST);else glDisable(GL_DEPTH_TEST);
         if(scissor)glEnable(GL_SCISSOR_TEST);else glDisable(GL_SCISSOR_TEST);
@@ -1145,7 +1147,7 @@ bool renderOpaqueStage(int width,int height,std::string& error){
     if(!drawStage(true,width,height,error))return false;
     deferredReady=true;return true;
 }
-bool renderPipeline(int width,int height,std::string& error,GLuint destination=0){
+bool renderPipeline(int width,int height,std::string& error,GLuint destination=0,bool publish=true){
     bool staged=hasDeferred();
     if(staged&&(!deferredReady||width!=textureWidth||height!=textureHeight)){
         error="Missing current-frame opaque deferred phase";return false;
@@ -1168,6 +1170,7 @@ bool renderPipeline(int width,int height,std::string& error,GLuint destination=0
         }
     }
     if(!sceneNeeded[0]&&!staged){
+        if(!publish){error="Private world graph requires mapped scene color";return false;}
         glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glReadBuffer(GL_BACK);
         glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
         glBindTexture(GL_TEXTURE_2D,textures[0][0]);
@@ -1179,12 +1182,14 @@ bool renderPipeline(int width,int height,std::string& error,GLuint destination=0
         error="Missing current-frame staged scene color";return false;
     }
     if(!drawStage(false,width,height,error))return false;
-    // Only publish the output after the final pass succeeds.
-    glBindFramebuffer(GL_READ_FRAMEBUFFER,passFbo);
-    glReadBuffer(GL_COLOR_ATTACHMENT0);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,destination);
-    glBlitFramebuffer(0,0,width,height,0,0,width,height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
-    if(glGetError()!=GL_NO_ERROR){error="Cannot present Java composite output";return false;}
+    // Private terrain candidates never replace the native world or HUD.
+    if(publish){
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,passFbo);
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,destination);
+        glBlitFramebuffer(0,0,width,height,0,0,width,height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        if(glGetError()!=GL_NO_ERROR){error="Cannot present Java composite output";return false;}
+    }
     frameCounter=(frameCounter+1)%720720;
     return true;
 }
@@ -2582,8 +2587,12 @@ struct TerrainReplayState {
     GLuint fbo=0,depth=0;
     std::vector<GLuint> colors;
     ObservedTerrainBuffers info;
-    std::uint64_t bytes=0;
-    bool rejected=false;
+    std::uint64_t bytes=0,queuedBytes=0;
+    bool rejected=false,graph=false,executed=false;
+    unsigned skipped=0;
+    GLuint nativeFbo=0;
+    WorldScene scene;
+    std::vector<CachedTerrainMesh> meshes;
 };
 thread_local TerrainReplayState terrainReplay;
 void releaseTerrainReplay(){
@@ -2592,7 +2601,9 @@ void releaseTerrainReplay(){
         if(r.fbo)glDeleteFramebuffers(1,&r.fbo);
         if(r.depth)glDeleteRenderbuffers(1,&r.depth);
         if(!r.colors.empty())glDeleteTextures(GLsizei(r.colors.size()),r.colors.data());
+        for(auto const& m:r.meshes)deleteTerrainBuffers(m);
     }
+    terrainMeshBytes-=std::min(terrainMeshBytes,r.queuedBytes);
     r={};
 }
 bool readNativeMatrix(GLuint program,char const* name,shaderbridge::camera::Matrix& matrix){
@@ -2643,6 +2654,9 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     {std::lock_guard lock(mu);if(pendingAction)return false;}
     const bool direct=directTerrainRequested();
     auto const& programs=selectedSource.front().geometryPrograms;
+    const bool graph=!direct&&selectedSource.front().shadowSettings.has_value()&&
+        std::any_of(programs.begin(),programs.end(),[](auto const& g){return g.name=="shadow"&&g.shadow;});
+    const bool blended=glIsEnabled(GL_BLEND);
     if(std::none_of(programs.begin(),programs.end(),[](auto const& g){
         return g.name=="gbuffers_terrain"&&!g.shadow;
     }))return false;
@@ -2651,7 +2665,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     GLboolean depthWrite=GL_FALSE,colorMask[4]{};
     glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);
     glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
-    if(!depthWrite||!glIsEnabled(GL_DEPTH_TEST)||glIsEnabled(GL_BLEND)||
+    if((!depthWrite&&!blended)||!glIsEnabled(GL_DEPTH_TEST)||(!graph&&blended)||
        glIsEnabled(GL_STENCIL_TEST)||glIsEnabled(GL_RASTERIZER_DISCARD)||
        glIsEnabled(GL_POLYGON_OFFSET_FILL)||glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE)||
        !colorMask[0]||!colorMask[1]||!colorMask[2]||!colorMask[3])return false;
@@ -2677,8 +2691,9 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         releaseTerrainReplay();terrainReplay.ctx=context;terrainReplay.surface=pipelineSurface;
     }
     auto& r=terrainReplay;
-    if(r.rejected)return false;
-    auto fail=[&](std::string why){r.rejected=true;error=std::move(why);return false;};
+    r.graph=graph;
+    if(r.rejected||r.executed)return false;
+    auto fail=[&](std::string why){if(graph)++r.skipped;else r.rejected=true;error=std::move(why);return false;};
     if(r.info.faces+unsigned(count/6)>262144u||r.info.batches>=1024u)
         return fail("Terrain replay exceeded per-frame geometry budget");
     GLint current=0;glGetIntegerv(GL_CURRENT_PROGRAM,&current);
@@ -2697,14 +2712,15 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
        !shaderbridge::camera::invert(view,inverse))return false;
     if(std::abs(view[3])>1e-5f||std::abs(view[7])>1e-5f||
        std::abs(view[11])>1e-5f||std::abs(view[15]-1.0f)>1e-5f)return false;
-    GeometryHandle g;
-    if(!acquireGeometryProgram("gbuffers_terrain",g,error))
-        return fail(error);
+    GeometryHandle g,shadow;
+    const std::string programName=blended?"gbuffers_water":"gbuffers_terrain";
+    if(!acquireGeometryProgram(programName,g,error))return fail(error);
+    if(graph&&!acquireGeometryProgram("shadow",shadow,error))return fail(error);
     // Real geometry can derive all of these attributes. Block IDs and block
     // centers are not inferred, and their VAO slots remain disabled.
     constexpr unsigned geometricMask=0xdfu;
     bool needsMaterial=false;
-    for(auto const& attr:g.attributes){
+    for(auto const* handle:{&g,&shadow})for(auto const& attr:handle->attributes){
         if(attr.second>=9)return fail("Unsupported Java terrain attribute: "+attr.first);
         if(!(geometricMask&(1u<<attr.second)))needsMaterial=true;
     }
@@ -2722,7 +2738,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     source.baseVertex=baseVertex;
     // Packed UV/light decoding is the RenderChunk convention already used by
     // the verified provider path. Do not publish absolute Java camera state.
-    GeometryDraw draw;draw.program="gbuffers_terrain";draw.width=viewport[2];draw.height=viewport[3];
+    GeometryDraw draw;draw.program=programName;draw.width=viewport[2];draw.height=viewport[3];
     // A RenderChunk model translation belongs to the vertex position, not
     // to the Java global gbufferModelView. This matters for shader expressions
     // that use gl_Vertex for camera-relative geometry, not only ftransform().
@@ -2753,17 +2769,21 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         normal.floats[col*3+row]=inverse[row*4+col];
     draw.uniforms.push_back(normal);
     std::vector<NativeSamplerMapping> mappings;
-    GLint uniforms=0;glGetProgramiv(g.program,GL_ACTIVE_UNIFORMS,&uniforms);
-    if(uniforms<0||uniforms>512)return fail("Invalid Java terrain uniform count");
-    for(GLint i=0;i<uniforms;++i){
-        GLchar name[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
-        glGetActiveUniform(g.program,GLuint(i),sizeof(name),&len,&size,&type,name);
-        if(type!=GL_SAMPLER_2D||size!=1)continue;
-        std::string_view n(name);
-        if(n=="texture"||n=="tex"||n=="gtexture"||n=="optGeometryAtlas")
-            mappings.push_back({"s_MatTexture",name});
-        else if(n=="lightmap"||n=="optLightmap")
-            mappings.push_back({"s_LightMapTexture",name});
+    for(auto const* handle:{&g,&shadow}){
+        if(!handle->program)continue;
+        GLint uniforms=0;glGetProgramiv(handle->program,GL_ACTIVE_UNIFORMS,&uniforms);
+        if(uniforms<0||uniforms>512)return fail("Invalid Java terrain uniform count");
+        for(GLint i=0;i<uniforms;++i){
+            GLchar name[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
+            glGetActiveUniform(handle->program,GLuint(i),sizeof(name),&len,&size,&type,name);
+            if(type!=GL_SAMPLER_2D||size!=1)continue;
+            std::string_view n(name);
+            if(std::any_of(mappings.begin(),mappings.end(),[&](auto const& m){return m.javaName==n;}))continue;
+            if(n=="texture"||n=="tex"||n=="gtexture"||n=="optGeometryAtlas")
+                mappings.push_back({"s_MatTexture",name});
+            else if(n=="lightmap"||n=="optLightmap")
+                mappings.push_back({"s_LightMapTexture",name});
+        }
     }
     if(!mappings.empty()&&!captureGeometryTextures(nativeProgram,mappings,draw,error))return fail(error);
     std::vector<std::array<mesh::NativeVertex,4>> faces;
@@ -2773,7 +2793,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         shaderbridge::camera::Vec origin{};
         if(!depthFrame.javaCamera||
            !shaderbridge::nativecamera::chunkOrigin(depthFrame.javaCamera->eye,model,origin)){
-            error="Native material mapping requires correlated absolute camera";return false;
+            return fail("Java terrain requires native block metadata and correlated absolute camera");
         }
         if(!shaderbridge::nativematerial::registry.map(selectedSource.front().blockRules,faces,origin,materialFaces,error))
             return fail(error);
@@ -2787,6 +2807,45 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         auto base=std::uint32_t(vertices.size());
         vertices.insert(vertices.end(),mapped.begin(),mapped.end());
         for(auto j:{0u,1u,2u,0u,2u,3u})indices.push_back(base+j);
+    }
+    if(graph){
+        // Collect a bounded, owned mesh once, then reuse it in the pack's
+        // real light-space and camera-space programs. Native atlas textures
+        // are frame-local and validated by the actual geometry binding path.
+        if(!depthFrame.javaCamera)return fail("Terrain graph requires correlated camera");
+        if(r.info.batches&&(r.scene.width!=draw.width||r.scene.height!=draw.height||
+            r.nativeFbo!=GLuint(nativeFbo)))return fail("Terrain graph target changed");
+        if(!hasOffset||glGetUniformLocation(shadow.program,"optTerrainOffset")<0)
+            return fail("Terrain graph requires camera-relative chunk offsets");
+        if(view!=depthFrame.javaCamera->view||projection!=depthFrame.javaCamera->projection)
+            return fail("Terrain graph camera changed within frame");
+        WorldBatch batch;
+        if(!captureNativeRasterState(batch,error,true))return fail(error);
+        if(!r.info.batches){
+            auto fogLoc=glGetUniformLocation(nativeProgram,"FogColor");
+            GLint n=0;glGetProgramiv(nativeProgram,GL_ACTIVE_UNIFORMS,&n);
+            bool found=false;
+            for(GLint i=0;i<n&&i<512;++i){
+                GLchar name[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
+                glGetActiveUniform(nativeProgram,GLuint(i),sizeof(name),&len,&size,&type,name);
+                if(std::string_view(name)=="FogColor"&&size==1&&type==GL_FLOAT_VEC4)found=true;
+            }
+            if(!found||fogLoc<0)return fail("Terrain graph requires observed fog color");
+            glGetUniformfv(nativeProgram,fogLoc,r.scene.fogClear.data());
+            r.scene.width=draw.width;r.scene.height=draw.height;r.nativeFbo=GLuint(nativeFbo);
+        }
+        auto bytes=std::uint64_t(vertices.size())*sizeof(mesh::JavaVertex)+indices.size()*sizeof(std::uint32_t);
+        if(r.queuedBytes+bytes>kTerrainMeshLimit)return fail("Terrain graph mesh budget exceeded");
+        CachedTerrainMesh temporary;
+        if(!uploadMappedTerrainMesh(vertices,indices,GL_STREAM_DRAW,needsMaterial?0x1ffu:geometricMask,temporary,error))return fail(error);
+        draw.vao=temporary.vao;draw.count=temporary.count;draw.indexType=GL_UNSIGNED_INT;
+        batch.geometry=draw;
+        auto caster=draw;caster.program="shadow";
+        r.meshes.push_back(temporary);r.queuedBytes+=temporary.bytes;terrainMeshBytes+=temporary.bytes;
+        if(blended){r.scene.translucent.push_back(std::move(batch));r.scene.shadowTranslucent.push_back(std::move(caster));}
+        else{r.scene.opaque.push_back(std::move(batch));r.scene.shadowOpaque.push_back(std::move(caster));}
+        r.info.width=draw.width;r.info.height=draw.height;
+        ++r.info.batches;r.info.faces+=unsigned(faces.size());error.clear();return true;
     }
     // No borrowed native buffers survive this call.
     SavedState saved;
@@ -2885,7 +2944,7 @@ bool beginJavaFrame(int width,int height,std::string& error){
     beginFrameTiming();
     return true;
 }
-bool captureNativeRasterState(WorldBatch& batch,std::string& error){
+bool captureNativeRasterState(WorldBatch& batch,std::string& error,bool allowScissor){
     if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
        eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!captureRequested()){
         error="Raster capture requires selected render context";return false;
@@ -2893,7 +2952,7 @@ bool captureNativeRasterState(WorldBatch& batch,std::string& error){
     // These states require a separate pass/attachment mapping. Reject them
     // instead of silently replaying a different draw.
     if(glIsEnabled(GL_STENCIL_TEST)||glIsEnabled(GL_RASTERIZER_DISCARD)||
-       glIsEnabled(GL_SCISSOR_TEST)||glIsEnabled(GL_POLYGON_OFFSET_FILL)||
+       (!allowScissor&&glIsEnabled(GL_SCISSOR_TEST))||glIsEnabled(GL_POLYGON_OFFSET_FILL)||
        glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE)){
         error="Unsupported native terrain raster state";return false;
     }
@@ -2905,6 +2964,9 @@ bool captureNativeRasterState(WorldBatch& batch,std::string& error){
         error="Unsupported native color mask or depth range";return false;
     }
     NativeRasterState r;
+    if(glIsEnabled(GL_SCISSOR_TEST)){
+        std::array<int,4> box{};glGetIntegerv(GL_SCISSOR_BOX,box.data());r.scissor=box;
+    }
     auto read=[&](GLenum name,unsigned& out){GLint v=0;glGetIntegerv(name,&v);out=unsigned(v);};
     read(GL_DEPTH_FUNC,r.depthFunc);read(GL_BLEND_SRC_RGB,r.srcRgb);read(GL_BLEND_DST_RGB,r.dstRgb);
     read(GL_BLEND_SRC_ALPHA,r.srcAlpha);read(GL_BLEND_DST_ALPHA,r.dstAlpha);
@@ -3062,6 +3124,10 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
             if(batch.depthTest)glEnable(GL_DEPTH_TEST);else glDisable(GL_DEPTH_TEST);
             if(batch.cull)glEnable(GL_CULL_FACE);else glDisable(GL_CULL_FACE);
             glDepthMask(batch.depthWrite?GL_TRUE:GL_FALSE);
+            if(batch.raster&&batch.raster->scissor){
+                auto const& box=*batch.raster->scissor;
+                glEnable(GL_SCISSOR_TEST);glScissor(box[0],box[1],box[2],box[3]);
+            }else glDisable(GL_SCISSOR_TEST);
             if(batch.raster){
                 auto const& r=*batch.raster;
                 glDepthFunc(r.depthFunc);glCullFace(r.cullMode);glFrontFace(r.frontFace);
@@ -3080,6 +3146,7 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
             }else if(!drawTerrainQuads(draw,batch.terrainFaces,error))return false;
             if(updateSerial)for(auto i:g.targets)depthFrame.colors[i].serial=++snapshotSerial;
         }
+        glDisable(GL_SCISSOR_TEST);
         return true;
     };
     if(!drawStage(scene.opaque,false))return finish(false);
@@ -3302,6 +3369,30 @@ bool abortNativeWorldFrame(std::uint64_t token){
     invalidateNativeFrame();return true;
 }
 
+bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error){
+    OwnedGpuScope owned;
+    framebuffer=0;
+    auto& r=terrainReplay;
+    if(!r.graph||r.executed||r.scene.opaque.empty()||nativeFrame.token||
+       r.ctx!=eglGetCurrentContext()||r.surface!=eglGetCurrentSurface(EGL_DRAW)){
+        error="No complete captured opaque terrain batch";return false;
+    }
+    {std::lock_guard lock(mu);if(pendingAction){error="Shader selection changed";return false;}}
+    r.executed=true;
+    SavedState saved;
+    bool ok=renderJavaWorldScene(r.scene,error);
+    if(ok){
+        requestedActive=true;
+        ok=renderPipeline(r.scene.width,r.scene.height,error,0,false);
+    }
+    saved.restore();
+    if(ok)framebuffer=passFbo;
+    // Only an explicit native provider may claim or present a complete frame.
+    requestedActive=false;
+    worldSceneRendered=false;
+    return ok;
+}
+
 void beforeSwap(int width,int height) {
     OwnedGpuScope owned;
     EGLContext now=eglGetCurrentContext();
@@ -3312,6 +3403,16 @@ void beforeSwap(int width,int height) {
     const unsigned directBatches=directTerrainRequested()&&terrainReplay.ctx==now&&
         terrainReplay.surface==surface?terrainReplay.info.batches:0;
     const bool directRejected=terrainReplay.rejected;
+    const bool candidateGraph=terrainReplay.graph&&terrainReplay.ctx==now&&terrainReplay.surface==surface;
+    bool candidateOk=false;
+    std::string candidateError;
+    if(candidateGraph&&!terrainReplay.executed){
+        unsigned privateFbo=0;
+        candidateOk=executeObservedTerrainGraph(privateFbo,candidateError);
+        if(candidateOk)shaderdiagnostics::record("Java terrain graph",
+            "Actual captured terrain through shadow + world + final stages, private output; batches="+
+            std::to_string(terrainReplay.info.batches)+" skipped="+std::to_string(terrainReplay.skipped),true);
+    }
     if(terrainReplay.fbo&&terrainReplay.info.batches&&!terrainReplay.rejected)
         shaderdiagnostics::record("Java terrain replay",
             "Translated geometry drawn into private G-buffer; batches="+
@@ -3366,6 +3467,13 @@ void beforeSwap(int width,int height) {
         {std::lock_guard lock(mu);++renderMetrics.waitingFrames;}
         renderedFrame=false;
         statusMessage(false,"Incomplete native world transaction; vanilla preserved");
+        return;
+    }
+    if(candidateGraph&&action==0){
+        consumeDepth.rendered=candidateOk;
+        requestedActive=false;
+        statusMessage(false,candidateOk?"Java terrain graph executed privately; full world/phase provider still required":
+            "Terrain graph waiting: "+candidateError+"; vanilla preserved");
         return;
     }
     if(!selectedSource.empty()&&selectedSource.front().directTerrainColor){
