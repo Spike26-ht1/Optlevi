@@ -1,0 +1,209 @@
+#pragma once
+#include "ShaderNativeCameraBridge.h"
+#include "ShaderMeshMapping.h"
+#include <atomic>
+#include <cstring>
+#include <unordered_map>
+#include <string_view>
+#include <tuple>
+
+namespace modmenu::android::shaderbridge::nativematerial {
+namespace mesh=shaderworld::mesh;
+using Cell=std::array<int,3>;
+struct CellHash {
+    std::size_t operator()(Cell const& cell) const noexcept{
+        std::size_t h=0;for(auto x:cell)h^=std::hash<int>{}(x)+0x9e3779b9u+(h<<6)+(h>>2);return h;
+    }
+};
+struct Vertex {camera::Vec pos{};mesh::V2 uv{};};
+using Face=std::array<Vertex,4>;
+struct Entry {Cell cell{};std::string name;std::vector<Face> faces;};
+inline bool canonical(std::string_view name){
+    if(name.size()<11||name.size()>128||name.substr(0,10)!="minecraft:")return false;
+    for(char c:name.substr(10))if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'))return false;
+    return true;
+}
+// Only names whose selected Java material is independent of unobserved
+// block states. An exact native name with conflicting state selectors is
+// not enough to synthesize an mc_Entity value.
+inline bool independentMaterial(std::vector<mesh::BlockRule> const& rules,
+                                std::string const& name,int& id){
+    if(!canonical(name))return false;
+    bool generic=false,listed=false;int value=0;
+    for(auto const& r:rules)if(r.name==name){
+        if(listed&&value!=r.id)return false;
+        listed=true;value=r.id;generic|=r.states.empty();
+    }
+    if(listed){if(!generic)return false;id=value;return true;}
+    // Known ordinary cross-edition IDs, never arbitrary unknown blocks.
+    for(auto known:{"minecraft:stone","minecraft:cobblestone","minecraft:bedrock",
+        "minecraft:dirt","minecraft:grass_block","minecraft:sand","minecraft:gravel",
+        "minecraft:obsidian","minecraft:glass","minecraft:bricks","minecraft:deepslate",
+        "minecraft:oak_planks","minecraft:spruce_planks","minecraft:netherrack"})
+        if(name==known){id=0;return true;}
+    return false;
+}
+inline bool closeVertex(Vertex const& a,Vertex const& b){
+    for(unsigned i=0;i<3;++i)if(std::abs(a.pos[i]-b.pos[i])>0.016)return false;
+    for(unsigned i=0;i<2;++i)if(std::abs(a.uv[i]-b.uv[i])>0.00016f)return false;
+    return true;
+}
+inline bool sameFace(Face const& a,Face const& b){
+    // Bounded bijective match: a native quad may be cyclically reordered
+    // or split along the other diagonal by the GPU index builder.
+    std::array<int,4> order{0,1,2,3};
+    do {
+        bool equal=true;
+        for(unsigned i=0;i<4;++i)equal&=closeVertex(a[i],b[order[i]]);
+        if(equal)return true;
+    }while(std::next_permutation(order.begin(),order.end()));
+    return false;
+}
+inline bool validCell(Cell const& c){return std::abs(double(c[0]))<31000000&&
+    std::abs(double(c[1]))<100000&&std::abs(double(c[2]))<31000000;}
+// The native tessellator may emit world-, subchunk- or block-local vertices.
+// Accept a unique coordinate interpretation only if every vertex is within
+// the owning block's bounds. The GPU quad must independently match all four
+// resulting world positions and decoded atlas UVs before it gets a material.
+inline bool normalizeFace(Face const& raw,Cell const& cell,Face& out){
+    std::array<camera::Vec,3> offsets{};
+    for(unsigned i=0;i<3;++i){
+        offsets[1][i]=std::floor(double(cell[i])/16.0)*16.0;
+        offsets[2][i]=cell[i];
+    }
+    bool found=false;Face result{};
+    for(auto const& offset:offsets){
+        auto candidate=raw;bool valid=true;
+        for(auto& vertex:candidate){
+            for(unsigned i=0;i<3;++i){
+                vertex.pos[i]+=offset[i];
+                valid&=std::isfinite(vertex.pos[i])&&vertex.pos[i]>=cell[i]-0.016&&
+                    vertex.pos[i]<=cell[i]+1.016;
+            }
+            for(float uv:vertex.uv)valid&=std::isfinite(uv)&&uv>=-0.001f&&uv<=1.001f;
+        }
+        if(!valid)continue;
+        if(found&&!sameFace(result,candidate))return false;
+        found=true;result=candidate;
+    }
+    if(found)out=result;return found;
+}
+class Registry {
+    std::mutex mu;
+    std::atomic<std::uint64_t> epoch{0};
+    std::uintptr_t world=0,dimension=0;
+    std::unordered_map<Cell,std::vector<Entry>,CellHash> blocks;
+    std::size_t faces=0;
+public:
+    std::uint64_t generation()const{return epoch.load(std::memory_order_acquire);}
+    void worldChanged(std::uintptr_t w,std::uintptr_t d){
+        std::lock_guard lock(mu);
+        if(w==world&&d==dimension)return;
+        blocks.clear();faces=0;world=w;dimension=d;
+        epoch.fetch_add(1,std::memory_order_release);
+    }
+    void submit(std::uint64_t version,std::vector<Entry> const& data){
+        std::lock_guard lock(mu);
+        if(!world||version!=generation())return;
+        for(auto const& e:data){
+            if(!canonical(e.name)||!validCell(e.cell)||e.faces.empty()||e.faces.size()>64)continue;
+            auto it=blocks.find(e.cell);
+            if(it==blocks.end()){
+                if(blocks.size()>=65536||faces+e.faces.size()>262144)continue;
+                blocks.emplace(e.cell,std::vector<Entry>{e});faces+=e.faces.size();continue;
+            }
+            auto& versions=it->second;
+            auto same=std::find_if(versions.begin(),versions.end(),[&](auto const& v){return v.name==e.name;});
+            if(same!=versions.end()){
+                // Keep earlier geometry variants only when they belong to
+                // the same known material, bounded per block.
+                for(auto const& face:e.faces)if(same->faces.size()<64&&faces<262144&&
+                    std::none_of(same->faces.begin(),same->faces.end(),[&](auto const& f){return sameFace(f,face);})){
+                    same->faces.push_back(face);++faces;
+                }
+            }else if(versions.size()<4&&faces+e.faces.size()<=262144){
+                versions.push_back(e);faces+=e.faces.size();
+            }else{
+                // An overfull conflicting history must not become a false
+                // match to an older material. Empty history means unknown.
+                for(auto const& v:versions)faces-=v.faces.size();
+                versions.clear();
+            }
+        }
+    }
+    bool map(std::vector<mesh::BlockRule> const& rules,
+             std::vector<std::array<mesh::NativeVertex,4>> const& native,
+             camera::Vec const& origin,std::vector<std::array<mesh::JavaVertex,4>>& out,
+             std::string& error){
+        std::lock_guard lock(mu);
+        if(!world||native.empty()){error="No native mesher material provenance";return false;}
+        std::vector<std::array<mesh::JavaVertex,4>> result;result.reserve(native.size());
+        for(auto const& quad:native){
+            Face query{};camera::Vec mid{};
+            for(unsigned i=0;i<4;++i){
+                for(unsigned k=0;k<3;++k){query[i].pos[k]=origin[k]+quad[i].position[k];mid[k]+=query[i].pos[k]*0.25;}
+                for(unsigned k=0;k<2;++k){
+                    auto uv=quad[i].packedUV[k];if(!std::isfinite(uv)||uv<0||uv>1){error="Invalid packed material UV";return false;}
+                    query[i].uv[k]=mesh::atlasUV(uv);
+                }
+            }
+            if(!nativecamera::validEye(mid)){error="Invalid native material position";return false;}
+            Cell base{};for(unsigned i=0;i<3;++i)base[i]=int(std::floor(mid[i]));
+            Entry const* matched=nullptr;
+            for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
+                auto it=blocks.find({base[0]+x,base[1]+y,base[2]+z});
+                if(it==blocks.end())continue;
+                for(auto const& e:it->second)
+                    if(std::any_of(e.faces.begin(),e.faces.end(),[&](auto const& face){return sameFace(face,query);})){
+                        if(matched&&(matched->name!=e.name||matched->cell!=e.cell)){
+                            error="Ambiguous native material provenance";return false;
+                        }
+                        matched=&e;
+                    }
+            }
+            int id=0;
+            if(!matched||!independentMaterial(rules,matched->name,id)){
+                error=matched?"Unresolved native block state: "+matched->name:"No matching native mesher face";return false;
+            }
+            mesh::V3 center{};
+            for(unsigned i=0;i<3;++i)center[i]=float(double(matched->cell[i])+0.5-origin[i]);
+            std::array<mesh::JavaVertex,4> mapped{};
+            if(!mesh::translateQuad(quad,center,id,mapped,error))return false;
+            result.push_back(mapped);
+        }
+        out=std::move(result);error.clear();return true;
+    }
+};
+inline Registry registry;
+
+// Read the bounded libc++ string representation used by the ARM64 native
+// game. No C++ object from the game is retained; invalid/ambiguous layouts
+// are rejected. Offsets and signatures are based on the BedrockTools SDK.
+inline std::string blockName(void const* block){
+    std::uintptr_t type=0;
+    std::array<unsigned char,24> raw{};
+    if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(block),0x68,&type,sizeof(type))||
+       !nativecamera::readSelf(type,0xd0,raw.data(),raw.size()))return {};
+    std::string found;
+    auto accept=[&](std::string value){
+        if(!canonical(value))return true;
+        if(!found.empty()&&found!=value){found.clear();return false;}
+        found=std::move(value);return true;
+    };
+    auto longString=[&](unsigned sizeAt,unsigned ptrAt){
+        std::uint64_t size=0,ptr=0;
+        std::memcpy(&size,raw.data()+sizeAt,8);std::memcpy(&ptr,raw.data()+ptrAt,8);
+        if(size<11||size>128)return true;
+        std::string value(std::size_t(size),'\0');
+        if(!nativecamera::readSelf(std::uintptr_t(ptr),0,value.data(),value.size()))return true;
+        return accept(std::move(value));
+    };
+    if(!(raw[0]&1)){
+        auto n=unsigned(raw[0]>>1);if(n<=22&&!accept(std::string(reinterpret_cast<char*>(raw.data()+1),n)))return {};
+    }else if(!longString(8,16))return {};
+    if(!(raw[23]&0x80)){
+        auto n=unsigned(raw[23]);if(n<=22&&!accept(std::string(reinterpret_cast<char*>(raw.data()),n)))return {};
+    }else if(!longString(8,0))return {};
+    return found;
+}
+}

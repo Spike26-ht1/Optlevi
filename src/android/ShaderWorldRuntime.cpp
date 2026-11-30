@@ -1,4 +1,5 @@
 #include "ShaderWorldRuntime.h"
+#include "ShaderNativeMaterialBridge.h"
 #include "OptLeviWorldProvider.h"
 #include "ShaderDiagnostics.h"
 #include "ShaderNativeMeshSample.h"
@@ -2674,9 +2675,11 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     // Real geometry can derive all of these attributes. Block IDs and block
     // centers are not inferred, and their VAO slots remain disabled.
     constexpr unsigned geometricMask=0xdfu;
-    for(auto const& attr:g.attributes)
-        if(attr.second>=9||!(geometricMask&(1u<<attr.second)))
-            return fail("Java terrain requires native block metadata: "+attr.first);
+    bool needsMaterial=false;
+    for(auto const& attr:g.attributes){
+        if(attr.second>=9)return fail("Unsupported Java terrain attribute: "+attr.first);
+        if(!(geometricMask&(1u<<attr.second)))needsMaterial=true;
+    }
     if(g.targets.empty()||g.targets.size()>kBuffers)return fail("Invalid terrain output routes");
     if(direct&&g.targets!=std::vector<unsigned>{0})
         return fail("Direct terrain color requires colortex0 only");
@@ -2737,14 +2740,25 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     if(!mappings.empty()&&!captureGeometryTextures(nativeProgram,mappings,draw,error))return fail(error);
     std::vector<std::array<mesh::NativeVertex,4>> faces;
     if(!readPackedTerrainFaces(source,std::size_t(count/6),faces,error))return fail(error);
+    std::vector<std::array<mesh::JavaVertex,4>> materialFaces;
+    if(needsMaterial){
+        shaderbridge::camera::Vec origin{};
+        if(!depthFrame.javaCamera||
+           !shaderbridge::nativecamera::chunkOrigin(depthFrame.javaCamera->eye,model,origin)){
+            error="Native material mapping requires correlated absolute camera";return false;
+        }
+        if(!shaderbridge::nativematerial::registry.map(selectedSource.front().blockRules,faces,origin,materialFaces,error))
+            return fail(error);
+    }
     std::vector<mesh::JavaVertex> vertices;std::vector<std::uint32_t> indices;
     vertices.reserve(faces.size()*4);indices.reserve(faces.size()*6);
-    for(auto const& face:faces){
+    for(std::size_t i=0;i<faces.size();++i){
         std::array<mesh::JavaVertex,4> mapped{};
-        if(!mesh::translateQuadGeometry(face,mapped,error))return fail(error);
+        if(needsMaterial)mapped=materialFaces[i];
+        else if(!mesh::translateQuadGeometry(faces[i],mapped,error))return fail(error);
         auto base=std::uint32_t(vertices.size());
         vertices.insert(vertices.end(),mapped.begin(),mapped.end());
-        for(auto i:{0u,1u,2u,0u,2u,3u})indices.push_back(base+i);
+        for(auto j:{0u,1u,2u,0u,2u,3u})indices.push_back(base+j);
     }
     // No borrowed native buffers survive this call.
     SavedState saved;
@@ -2808,7 +2822,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     if(r.bytes+meshBytes+colorTargetBytes+packGpuBytes+terrainMeshBytes+depthBytes()>kMemoryLimit)
         return fail("Terrain replay mesh budget exceeded");
     CachedTerrainMesh temporary;
-    if(!uploadMappedTerrainMesh(vertices,indices,GL_STREAM_DRAW,geometricMask,temporary,error))return fail(error);
+    if(!uploadMappedTerrainMesh(vertices,indices,GL_STREAM_DRAW,needsMaterial?0x1ffu:geometricMask,temporary,error))return fail(error);
     if(!direct)draw.framebuffer=r.fbo;
     draw.vao=temporary.vao;draw.count=temporary.count;draw.indexType=GL_UNSIGNED_INT;
     if(nativeScissor)glEnable(GL_SCISSOR_TEST);else glDisable(GL_SCISSOR_TEST);

@@ -9,6 +9,7 @@
 #include "ShaderBedrockBuildProbe.h"
 #include "ShaderNativeMeshSample.h"
 #include "ShaderNativeCameraBridge.h"
+#include "ShaderNativeMaterialBridge.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -52,6 +53,73 @@ std::atomic<unsigned> providerDraws{0};
 // Exact-build world render scope. Camera fields are copied by a bounded
 // self-read after the original call; this is not an opaque phase marker.
 nativecamera::Mailbox cameraMailbox;
+using MeshBuildFn=void(*)(void*,void*,bool,std::int32_t,bool,const void*);
+using TessBlockFn=bool(*)(void*,void*,const void*,const nativematerial::Cell*,std::uint64_t,const void*);
+using TessVertexFn=void(*)(void*,float,float,float);
+std::atomic<MeshBuildFn> meshBuildOriginal{nullptr};
+std::atomic<TessBlockFn> tessBlockOriginal{nullptr};
+std::atomic<TessVertexFn> tessVertexOriginal{nullptr};
+void* meshBuildTarget=nullptr,*tessBlockTarget=nullptr,*tessVertexTarget=nullptr;
+bool materialHookAttempted=false;
+thread_local unsigned meshBuildDepth=0;
+thread_local std::uint64_t meshGeneration=0;
+thread_local std::vector<nativematerial::Entry> meshEntries;
+struct CapturedBlock {
+    void* tess=nullptr;nativematerial::Entry entry;
+    std::array<nativematerial::Vertex,256> vertices{};
+    unsigned count=0;bool failed=false;
+};
+thread_local CapturedBlock* capturedBlock=nullptr;
+void meshBuildObserver(void* builder,void* result,bool a,std::int32_t b,bool c,const void* d){
+    auto original=meshBuildOriginal.load(std::memory_order_acquire);if(!original)return;
+    bool outer=meshBuildDepth++==0;
+    if(outer){meshEntries.clear();meshGeneration=nativematerial::registry.generation();}
+    original(builder,result,a,b,c,d);
+    --meshBuildDepth;
+    if(outer){
+        if(!meshEntries.empty())nativematerial::registry.submit(meshGeneration,meshEntries);
+        meshEntries.clear();
+    }
+}
+bool tessBlockObserver(void* tess,void* meshTess,const void* block,const nativematerial::Cell* pos,
+                       std::uint64_t faces,const void* extra){
+    auto original=tessBlockOriginal.load(std::memory_order_acquire);if(!original)return false;
+    if(!meshBuildDepth||!captureRequested()||capturedBlock||!meshTess||!pos||!block||
+       meshEntries.size()>=8192)
+        return original(tess,meshTess,block,pos,faces,extra);
+    CapturedBlock observed;
+    observed.tess=meshTess;
+    if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(pos),0,&observed.entry.cell,sizeof(observed.entry.cell))||
+       !nativematerial::validCell(observed.entry.cell))
+        return original(tess,meshTess,block,pos,faces,extra);
+    observed.entry.name=nativematerial::blockName(block);
+    if(observed.entry.name.empty())return original(tess,meshTess,block,pos,faces,extra);
+    capturedBlock=&observed;
+    bool ok=original(tess,meshTess,block,pos,faces,extra);
+    capturedBlock=nullptr;
+    if(ok&&!observed.failed&&observed.count&&observed.count%4==0){
+        for(unsigned i=0;i<observed.count;i+=4){
+            nativematerial::Face raw{},face{};
+            std::copy_n(observed.vertices.begin()+i,4,raw.begin());
+            if(nativematerial::normalizeFace(raw,observed.entry.cell,face))observed.entry.faces.push_back(face);
+        }
+        if(!observed.entry.faces.empty())meshEntries.push_back(std::move(observed.entry));
+    }
+    return ok;
+}
+void tessVertexObserver(void* tess,float x,float y,float z){
+    auto original=tessVertexOriginal.load(std::memory_order_acquire);if(!original)return;
+    if(capturedBlock&&capturedBlock->tess==tess&&!capturedBlock->failed){
+        auto& block=*capturedBlock;
+        nativematerial::Vertex vertex;vertex.pos={x,y,z};
+        if(block.count>=block.vertices.size()||
+           !nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(tess),0x18c,vertex.uv.data(),sizeof(vertex.uv)))
+            block.failed=true;
+        else block.vertices[block.count++]=vertex;
+    }
+    original(tess,x,y,z);
+}
+
 std::mutex installMu;
 using RenderLevelFn=void (*)(void*,void*,void*);
 std::atomic<RenderLevelFn> renderLevelOriginal{nullptr};
@@ -101,6 +169,13 @@ void renderLevelObserver(void* renderer,void* screen,void* frameInfo){
     // source. Forward once, preserving vanilla and its original arguments.
     if(auto original=renderLevelOriginal.load(std::memory_order_acquire)){
         original(renderer,screen,frameInfo);
+        if(renderLevelDepth==1){
+            std::uintptr_t playerRenderer=0,dimension=0;
+            if(screen&&nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(renderer),0x430,&playerRenderer,sizeof(playerRenderer))&&
+               nativecamera::readSelf(playerRenderer,0x968,&dimension,sizeof(dimension))&&dimension)
+                nativematerial::registry.worldChanged(reinterpret_cast<std::uintptr_t>(renderer),dimension);
+            else nativematerial::registry.worldChanged(0,0);
+        }
         if(captureRequested()&&renderLevelDepth==1){
             camera::Vec eye{};
             if(screen&&nativecamera::readRendererEye(renderer,eye))cameraMailbox.publish(eye);
@@ -1146,6 +1221,68 @@ bool installRenderStageObserver(bedrockbuild::Evidence const& evidence){
     return false;
 }
 
+// Only exact game ELF plus a unique executable signature qualifies.
+// These three ABI signatures originate from the MIT BedrockTools SDK;
+// independent read-only scanning and capture code are used here.
+static std::uintptr_t uniqueGameSignature(std::string_view pattern){
+    struct Search {std::vector<int> bytes;std::uintptr_t match=0;unsigned hits=0;};
+    Search search;
+    for(std::size_t i=0;i<pattern.size();){
+        if(pattern[i]==' '){++i;continue;}
+        if(pattern[i]=='?'){search.bytes.push_back(-1);++i;continue;}
+        unsigned v=0;auto r=std::from_chars(pattern.data()+i,pattern.data()+std::min(i+2,pattern.size()),v,16);
+        if(r.ec!=std::errc{}||r.ptr!=pattern.data()+i+2)return 0;
+        search.bytes.push_back(int(v));i+=2;
+    }
+    if(search.bytes.empty())return 0;
+    // Anchor a fixed byte before checking the longer pattern.
+    std::size_t anchor=0;
+    while(anchor<search.bytes.size()&&search.bytes[anchor]<0)++anchor;
+    if(anchor==search.bytes.size())return 0;
+    dl_iterate_phdr([](dl_phdr_info* info,std::size_t,void* user)->int{
+        auto& s=*static_cast<Search*>(user);
+        std::string_view name(info->dlpi_name?info->dlpi_name:"");
+        auto slash=name.find_last_of('/');
+        if(name.substr(slash==std::string_view::npos?0:slash+1)!="libminecraftpe.so")return 0;
+        std::size_t anchor=0;while(s.bytes[anchor]<0)++anchor;
+        for(unsigned j=0;j<info->dlpi_phnum;++j){
+            auto const& seg=info->dlpi_phdr[j];
+            if(seg.p_type!=PT_LOAD||!(seg.p_flags&PF_X)||!(seg.p_flags&PF_R)||seg.p_filesz<s.bytes.size())continue;
+            auto* data=reinterpret_cast<unsigned char const*>(std::uintptr_t(info->dlpi_addr)+seg.p_vaddr);
+            auto limit=std::size_t(seg.p_filesz)-s.bytes.size();
+            for(std::size_t offset=0;offset<=limit;offset+=4){
+                if(data[offset+anchor]!=s.bytes[anchor])continue;
+                bool matches=true;
+                for(unsigned i=0;i<s.bytes.size();++i)if(s.bytes[i]>=0&&data[offset+i]!=s.bytes[i]){matches=false;break;}
+                if(matches){s.match=reinterpret_cast<std::uintptr_t>(data+offset);if(++s.hits>1)return 1;}
+            }
+        }
+        return 1;
+    },&search);
+    return search.hits==1?search.match:0;
+}
+static void installMaterialHooks(bedrockbuild::Evidence const& evidence){
+    if(evidence.status!=bedrockbuild::Status::ExactBuild)return;
+    std::lock_guard lock(installMu);
+    if(materialHookAttempted)return;materialHookAttempted=true;
+    auto build=uniqueGameSignature("? ? ? FC ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D1 ? ? ? B9 48 D0 3B D5 F3 03 05 AA");
+    auto block=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 53 D0 3B D5 F9 03 05 AA");
+    auto vertex=uniqueGameSignature("? ? ? D1 ? ? ? FD ? ? ? 6D ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 5B D0 3B D5 ? ? ? F9 ? ? ? F9");
+    if(!build||!block||!vertex){
+        shaderdiagnostics::record("Native materials","Mesher signatures unavailable or nonunique; vanilla preserved");return;
+    }
+    auto hook=[&](std::uintptr_t address,auto detour,auto& original,void*& target){
+        void* trampoline=nullptr;void* p=reinterpret_cast<void*>(address);
+        if(pl::memory::hook(p,reinterpret_cast<void*>(detour),&trampoline)!=0)return false;
+        if(!trampoline){pl::memory::unhook(p,reinterpret_cast<void*>(detour));return false;}
+        using Fn=decltype(original.load());original.store(reinterpret_cast<Fn>(trampoline),std::memory_order_release);
+        target=p;return true;
+    };
+    bool ok=hook(vertex,tessVertexObserver,tessVertexOriginal,tessVertexTarget)&&
+        hook(block,tessBlockObserver,tessBlockOriginal,tessBlockTarget)&&
+        hook(build,meshBuildObserver,meshBuildOriginal,meshBuildTarget);
+    shaderdiagnostics::record("Native materials",ok?"Mesher face provenance capture installed":"Mesher hook installation incomplete; material capture unavailable");
+}
 void setNativeDrawObserver(NativeDrawObserver observer){
     nativeDrawObserver.store(observer,std::memory_order_release);
 }
@@ -1194,7 +1331,16 @@ bool install(){
 
 void uninstallRenderLevelObserver(){
     cameraMailbox.clear();
+    nativematerial::registry.worldChanged(0,0);
     std::lock_guard lock(installMu);
+    auto remove=[&](void*& target,auto detour,auto& original){
+        if(target&&pl::memory::unhook(target,reinterpret_cast<void*>(detour))){
+            target=nullptr;original.store(nullptr,std::memory_order_release);
+        }
+    };
+    remove(meshBuildTarget,meshBuildObserver,meshBuildOriginal);
+    remove(tessBlockTarget,tessBlockObserver,tessBlockOriginal);
+    remove(tessVertexTarget,tessVertexObserver,tessVertexOriginal);
     if(renderStageTarget){
         if(pl::memory::unhook(renderStageTarget,reinterpret_cast<void*>(renderStageObserver))){
             renderStageTarget=nullptr;
@@ -1230,6 +1376,7 @@ PresentGuard::PresentGuard(){
         }
         installRenderLevelObserver(evidence);
         installRenderStageObserver(evidence);
+        if(captureRequested())installMaterialHooks(evidence);
     }
     if(++buildProbeFrames>=180)buildProbeFrames=0;
     auto ctx=eglGetCurrentContext();auto surface=eglGetCurrentSurface(EGL_DRAW);

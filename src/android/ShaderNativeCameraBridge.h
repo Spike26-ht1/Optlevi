@@ -40,9 +40,9 @@ public:
 // come from the supplied Immersive Storms 1.26.66.1 Native.hpp/Mod.cpp.
 // Read only two small fields, never retain native object pointers. A
 // failed/blocked self-read leaves the shader camera unavailable.
-inline bool readRendererEye(void* level,camera::Vec& output){
+inline bool readSelf(std::uintptr_t base,std::size_t offset,void* dst,std::size_t n){
 #if defined(__ANDROID__)
-    if(!level)return false;
+    if(!base||!dst||!n)return false;
     // Use ordinary file I/O instead of invoking an unverified raw syscall
     // under Android's seccomp policy. If SELinux denies self-memory access,
     // disable this camera source; do not attempt a permission bypass.
@@ -52,16 +52,20 @@ inline bool readRendererEye(void* level,camera::Vec& output){
     };
     static SelfMemory mem;
     if(mem.fd<0)return false;
-    auto read=[](std::uintptr_t base,std::size_t offset,void* dst,std::size_t n){
-        if(!base||base>std::numeric_limits<std::uintptr_t>::max()-offset||
-           base+offset>std::numeric_limits<std::uintptr_t>::max()-n||
-           base+offset+n>std::uint64_t(std::numeric_limits<off_t>::max()))return false;
-        return pread(mem.fd,dst,n,static_cast<off_t>(base+offset))==static_cast<ssize_t>(n);
-    };
+    if(base>std::numeric_limits<std::uintptr_t>::max()-offset||
+       base+offset>std::numeric_limits<std::uintptr_t>::max()-n||
+       base+offset+n>std::uint64_t(std::numeric_limits<off_t>::max()))return false;
+    return pread(mem.fd,dst,n,static_cast<off_t>(base+offset))==static_cast<ssize_t>(n);
+#else
+    (void)base;(void)offset;(void)dst;(void)n;return false;
+#endif
+}
+inline bool readRendererEye(void* level,camera::Vec& output){
+#if defined(__ANDROID__)
     std::uintptr_t renderer=0;
     std::array<float,3> position{};
-    if(!read(reinterpret_cast<std::uintptr_t>(level),0x430,&renderer,sizeof(renderer))||
-       !read(renderer,0x614,position.data(),sizeof(position)))return false;
+    if(!readSelf(reinterpret_cast<std::uintptr_t>(level),0x430,&renderer,sizeof(renderer))||
+       !readSelf(renderer,0x614,position.data(),sizeof(position)))return false;
     camera::Vec eye{position[0],position[1],position[2]};
     if(!validEye(eye))return false;
     output=eye;return true;

@@ -6,6 +6,7 @@
 #include "ShaderCameraMath.h"
 #include "ShaderNativeMeshSample.h"
 #include "ShaderNativeCameraBridge.h"
+#include "ShaderNativeMaterialBridge.h"
 #include "ShaderMeshMapping.h"
 #include <cassert>
 #include <iostream>
@@ -136,6 +137,40 @@ int main(){
     assert(!matcher.observe(wrong,m2,basis,perspective,cameraFrame));
     mailbox.clear();assert(!mailbox.latest(tick));
     assert(!nativecamera::readRendererEye(nullptr,cameraFrame.eye));
+    namespace nm=modmenu::android::shaderbridge::nativematerial;
+    nm::Registry provenance;
+    provenance.worldChanged(1,2);
+    nm::Entry entry;entry.cell={16,32,-16};entry.name="minecraft:stone";
+    std::array<modmenu::android::shaderworld::mesh::NativeVertex,4> nativeFace{};
+    const float positions[4][3]={{0,0,0},{1,0,0},{1,1,0},{0,1,0}};
+    const float texcoords[4][2]={{0.2f,0.2f},{0.4f,0.2f},{0.4f,0.4f},{0.2f,0.4f}};
+    nm::Face raw{},normalized{};
+    for(unsigned i=0;i<4;++i){
+        nativeFace[i].position={positions[i][0],positions[i][1],positions[i][2]};
+        nativeFace[i].color={1,1,1,1};nativeFace[i].packedLight=0;
+        for(unsigned k=0;k<2;++k)nativeFace[i].packedUV[k]=texcoords[i][k];
+        for(unsigned k=0;k<3;++k)raw[i].pos[k]=positions[i][k];
+        for(unsigned k=0;k<2;++k)raw[i].uv[k]=modmenu::android::shaderworld::mesh::atlasUV(texcoords[i][k]);
+    }
+    assert(nm::normalizeFace(raw,entry.cell,normalized));
+    entry.faces.push_back(normalized);
+    provenance.submit(provenance.generation(),{entry});
+    std::vector<modmenu::android::shaderworld::mesh::BlockRule> rules{{"minecraft:stone",{},42}};
+    std::vector<std::array<modmenu::android::shaderworld::mesh::JavaVertex,4>> mapped;
+    std::string materialError;
+    assert(provenance.map(rules,{nativeFace},{16,32,-16},mapped,materialError));
+    assert(mapped[0][0].entity[0]==42&&mapped[0][0].midBlock[0]==32);
+    rules.push_back({"minecraft:stone",{{"variant","other"}},43});
+    assert(!provenance.map(rules,{nativeFace},{16,32,-16},mapped,materialError));
+    rules.pop_back();
+    auto altered=nativeFace;altered[0].packedUV[0]=0.1f;
+    assert(!provenance.map(rules,{altered},{16,32,-16},mapped,materialError));
+    auto conflict=entry;conflict.name="minecraft:glass";
+    provenance.submit(provenance.generation(),{conflict});
+    assert(!provenance.map(rules,{nativeFace},{16,32,-16},mapped,materialError));
+    auto oldEpoch=provenance.generation();provenance.worldChanged(1,3);
+    provenance.submit(oldEpoch,{entry});
+    assert(!provenance.map(rules,{nativeFace},{16,32,-16},mapped,materialError));
     HookTrace trace;
     trace.add({TraceKind::Bind,1,2,3,0});
     trace.add({TraceKind::Draw,7,3,4,2});
