@@ -32,3 +32,7 @@ The real BSL draw fixture exposed a missing `colortex3` on the LOW profile. Iris
 ### First controlled Android gameplay test (LOW only)
 
 The World Test button offers two distinct choices: Native inputs only, and Confirm outdoor LOW test. The latter requires user-confirmed first-person, empty hands, no active effects, air, open daylight with full skylight and no nearby block light. Missing player-specific uniforms are explicitly assumed for that controlled setup only and are listed in the diagnostic journal and runtime status. Native values always take priority. Actual current-frame terrain, camera, biome, time/weather, shadow and pack textures are still mandatory; the test cannot execute without them. Normal Apply never opts into these assumptions. This is a real BSL geometry test, not full Java compatibility or a simulation of the shader algorithm.
+
+### Repeated-frame and mobile attachment validation
+
+The full original BSL controlled draw must execute twice even when no native preview was presented between frames. The second frame uses a different mapped atlas and must visibly change the opaque output. Deferred graph readiness is independent of display status. Staged graph reflection is also used to allocate only required declared clear attachments, avoiding unused desktop formats in mobile LOW.

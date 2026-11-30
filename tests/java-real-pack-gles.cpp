@@ -35,7 +35,7 @@ static GLuint linkPair(std::string const& vs,std::string const& fs,std::string& 
 // G-buffer, deferred and composite implementation. The geometry, texture
 // and environment here are controlled test fixtures, not Minecraft data.
 // This function is never compiled into the Android mod.
-static bool drawBslFixture(std::string& error){
+static bool drawBslFixture(unsigned frame,std::array<unsigned char,4>& rgba,std::string& error){
     using modmenu::android::shaderbridge::camera::Matrix;
     const Matrix view{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
     const float near=0.05f,far=128.0f;
@@ -79,7 +79,9 @@ static bool drawBslFixture(std::string& error){
     if(!prepareTerrainMesh(1,1,{face("minecraft:stone",-2.0f,2.0f,-3.0f)},stone,error)||
        !prepareTerrainMesh(2,1,{face("minecraft:water",0.0f,1.5f,-2.0f)},water,error))return false;
     GLuint atlas=0;glGenTextures(1,&atlas);glBindTexture(GL_TEXTURE_2D,atlas);
-    const unsigned char texels[16]={150,140,110,255,130,120,100,255,160,150,120,255,120,110,90,255};
+    const unsigned char stoneTexels[16]={150,140,110,255,130,120,100,255,160,150,120,255,120,110,90,255};
+    const unsigned char blueTexels[16]={20,50,230,255,10,40,210,255,20,60,240,255,10,30,200,255};
+    const auto* texels=frame==0?stoneTexels:blueTexels;
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,texels);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
@@ -106,11 +108,11 @@ static bool drawBslFixture(std::string& error){
     if(ok)ok=renderPipeline(32,32,error,0,false);
     if(ok){
         glBindFramebuffer(GL_READ_FRAMEBUFFER,passFbo);glReadBuffer(GL_COLOR_ATTACHMENT0);
-        std::array<unsigned char,4> rgba{};
-        glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
+        // Sample the opaque left part of the frame, away from the water.
+        glReadPixels(9,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
         if(glGetError()!=GL_NO_ERROR){error="Original BSL final readback failed";ok=false;}
         else if(rgba[0]==0&&rgba[1]==0&&rgba[2]==0){error="Original BSL fixture rendered black";ok=false;}
-        else std::cout<<"Original BSL controlled scene final pixel: "<<int(rgba[0])<<","<<int(rgba[1])<<","<<int(rgba[2])<<"\n";
+        else std::cout<<"Original BSL controlled frame "<<frame<<" final pixel: "<<int(rgba[0])<<","<<int(rgba[1])<<","<<int(rgba[2])<<"\n";
     }
     releaseTerrainMesh(stone);releaseTerrainMesh(water);glDeleteTextures(1,&atlas);
     return ok;
@@ -185,9 +187,21 @@ int main(int argc,char** argv){
         std::cout<<"\n";
     }
     if(drawFixture&&!failures){
-        if(!drawBslFixture(error)){
+        std::array<unsigned char,4> first{},second{};
+        if(!drawBslFixture(0,first,error)){
             ++failures;std::cerr<<"Original BSL controlled scene execution: "<<error<<"\n";
-        }else std::cout<<"Original BSL terrain/water/shadow/deferred/final execution: OK (controlled scene, not Android)\n";
+        }else{
+            // No native presentation occurs here. A later frame must still
+            // execute and respond to the changed mapped material texture.
+            beforeSwap(32,32);
+            if(!drawBslFixture(1,second,error)){
+                ++failures;std::cerr<<"Original BSL second frame: "<<error<<"\n";
+            }else if(std::abs(int(first[0])-int(second[0]))+
+                     std::abs(int(first[1])-int(second[1]))+
+                     std::abs(int(first[2])-int(second[2]))<8){
+                ++failures;std::cerr<<"Original BSL output did not respond to changed terrain atlas\n";
+            }else std::cout<<"Original BSL terrain/water/shadow/deferred/final two-frame execution: OK (controlled scene, not Android)\n";
+        }
     }
     requestDisable();beforeSwap(32,32);
     eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);

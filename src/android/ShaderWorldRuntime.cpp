@@ -3059,7 +3059,8 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
     for(float v:scene.fogClear)if(!std::isfinite(v)){error="Invalid world fog clear color";return false;}
     if(!beginJavaFrame(scene.width,scene.height,error))return false;
     syncDepthContext();
-    std::array<bool,kBuffers> used{};
+    std::array<bool,kBuffers> used{},geometryInputs{};
+    std::vector<GLuint> inspectedPrograms;
     std::array<FormatInfo,kBuffers> formats{};
     for(auto const& entry:selectedSource.front().colorFormats)formats[entry.first]=resolveColorFormat(entry.second);
     auto inspect=[&](std::vector<WorldBatch> const& draws){
@@ -3067,6 +3068,18 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
             GeometryHandle g;
             if(!acquireGeometryProgram(batch.geometry.program,g,error))return false;
             if(g.shadow){error="Shadow program in main geometry stage";return false;}
+            if(std::find(inspectedPrograms.begin(),inspectedPrograms.end(),g.program)!=inspectedPrograms.end())continue;
+            inspectedPrograms.push_back(g.program);
+            GLint uniforms=0;glGetProgramiv(g.program,GL_ACTIVE_UNIFORMS,&uniforms);
+            for(GLint i=0;i<uniforms;++i){
+                char name[256]{};GLsizei len=0;GLint size=0;GLenum type=0;
+                glGetActiveUniform(g.program,GLuint(i),sizeof(name),&len,&size,&type,name);
+                std::string_view n(name);
+                if(type!=GL_SAMPLER_2D||size!=1||n=="tex"||n=="texture"||n=="optGeometryAtlas")continue;
+                if(std::any_of(packGpu.begin(),packGpu.end(),[&](auto const& p){return p.sampler==n;}))continue;
+                auto idx=bufferIndex(std::string(n));
+                if(idx>=0&&idx<int(kBuffers))geometryInputs[unsigned(idx)]=true;
+            }
             for(auto i:g.targets){
                 if(i>=kBuffers||!formats[i].bytes||historyNeeded[i]||
                    bufferScales[i][0]!=1.0f||bufferScales[i][1]!=1.0f){
@@ -3087,13 +3100,28 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
     // Keep history attachments and scaled postprocess-only targets separate.
     auto allocated=used;
     if(selectedSource.front().declaredBufferClears){
+        // Active staged programs can link before scene/depth data exists.
+        // Discover real sampled inputs before allocating declared targets;
+        // an unused desktop RGB16F attachment must not block mobile LOW.
+        bool staged=hasDeferred();
         auto persistent=historyNeeded;
         if(pipeline.empty()||waitingForResources){
             for(auto const& pass:selectedSource){
                 bool enabled=true;std::uint32_t mip=0,history=0;
                 if(!evaluateEnabled(pass,enabled,mip,history,error))return false;
-                if(enabled)for(unsigned i=0;i<kBuffers;++i)
-                    persistent[i]|=(history&(std::uint32_t(1)<<i))!=0;
+                if(enabled){
+                    staged|=pass.deferred;
+                    for(unsigned i=0;i<kBuffers;++i)
+                        persistent[i]|=(history&(std::uint32_t(1)<<i))!=0;
+                }
+            }
+            if(staged){
+                SavedState linkState;
+                bool linked=preparePackResources(error);
+                if(linked){discardGpu();linked=compilePipeline(selectedSource,error);}
+                if(!linked){discardGpu();waitingForResources=true;linkState.restore();return false;}
+                waitingForResources=false;activeLabel=selectedLabel;
+                linkState.restore();
             }
         }
         for(auto const& entry:selectedSource.front().colorFormats){
@@ -3102,7 +3130,8 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
                 selectedSource.front().bufferScales.end(),[&](auto const& scale){
                     return scale.index==i&&(scale.width!=1.0f||scale.height!=1.0f);
                 });
-            if(i<kBuffers&&i!=0&&!persistent[i]&&!scaled&&formats[i].bytes)allocated[i]=true;
+            if(i<kBuffers&&i!=0&&!persistent[i]&&!scaled&&formats[i].bytes&&
+               (!staged||sceneNeeded[i]||geometryInputs[i]))allocated[i]=true;
         }
     }
     SavedState saved;
@@ -3295,9 +3324,12 @@ bool renderJavaWorldScene(WorldScene const& scene,std::string& error){
 bool renderDeferred(int width,int height,std::string& error){
     OwnedGpuScope owned;
     if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
-        eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!requestedActive.load()){
+        eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!captureRequested()||!hasDeferred()||waitingForResources){
         error="Deferred graph is not prepared for this EGL surface";return false;
     }
+    // Presentation status is not graph readiness: a failed native depth
+    // match or an unpresented private frame must not disable future draws.
+    {std::lock_guard lock(mu);if(pendingAction){error="Shader selection changing";return false;}}
     if(!beginJavaFrame(width,height,error))return false;
     refreshCustomUniforms();
     // Preserve native GL bindings. No deferred result is presented here.
