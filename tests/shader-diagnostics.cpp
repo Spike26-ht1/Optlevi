@@ -9,6 +9,7 @@
 #include "ShaderNativePlayerBridge.h"
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderNativeMaterialContract.h"
+#include "ShaderNativeSurface.h"
 #include "ShaderMeshMapping.h"
 #include "ShaderPackUniforms.h"
 #include "ShaderReplayBudget.h"
@@ -18,6 +19,28 @@
 #include <thread>
 int main(){
     using namespace modmenu::android::shaderdiagnostics;
+    {
+        namespace sw=modmenu::android::shaderworld;
+        OptLeviSurfaceVertexV1 vertices[3]{};
+        vertices[1].position[0]=1;vertices[2].position[1]=1;
+        for(auto& v:vertices){v.normal[2]=1;v.block_light=7;v.sky_light=15;}
+        const std::uint32_t indices[]={0,1,2};
+        OptLeviSurfaceDrawV1 draw{};
+        draw.struct_size=sizeof(draw);draw.attributes=OPTLEVI_SURFACE_POSITION|OPTLEVI_SURFACE_NORMAL|OPTLEVI_SURFACE_LIGHT;
+        draw.vertices=vertices;draw.vertex_count=3;draw.indices=indices;draw.index_count=3;
+        for(unsigned i:{0u,5u,10u,15u})draw.model[i]=1;
+        draw.model[12]=4;
+        float bone[16]{};for(unsigned i:{0u,5u,10u,15u})bone[i]=1;bone[13]=2;
+        draw.bones=bone;draw.bone_count=1;
+        std::vector<sw::mesh::JavaVertex> mapped;std::vector<std::uint32_t> topology;std::string error;
+        assert(sw::surface::map(draw,draw.attributes,mapped,topology,error));
+        assert((mapped[1].position==sw::mesh::V4{5,2,0,1}));
+        assert((mapped[1].normal==sw::mesh::V3{0,0,1}));
+        assert(mapped[0].uv1[0]==120.0f/256&&mapped[0].uv1[1]==248.0f/256);
+        assert(!sw::surface::map(draw,draw.attributes|OPTLEVI_SURFACE_ENTITY,mapped,topology,error));
+        vertices[0].bone_index=1;
+        assert(!sw::surface::map(draw,draw.attributes,mapped,topology,error));
+    }
     {
         namespace mc=modmenu::android::shaderbridge::materialcontract;
         mc::Reflection terrain{{"u_model[0]","u_view","u_proj","MeshContext","s_MatTexture","s_LightMapTexture"},

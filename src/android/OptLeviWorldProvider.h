@@ -77,6 +77,48 @@ typedef struct OptLeviWorldApiV1 {
 __attribute__((visibility("default")))
 #endif
 const OptLeviWorldApiV1* optlevi_get_world_api_v1(void);
+// CPU triangle submission for the non-terrain material families identified
+// in Gold Mine V2. All fields are copied synchronously; provider verifies
+// the native material, draw phase, source attributes and Java semantic IDs.
+// Attribute bits match locations 0..8 of the Java geometry ABI.
+enum OptLeviSurfaceAttributeV1 {
+    OPTLEVI_SURFACE_POSITION=1u<<0, OPTLEVI_SURFACE_COLOR=1u<<1,
+    OPTLEVI_SURFACE_NORMAL=1u<<2, OPTLEVI_SURFACE_UV=1u<<3,
+    OPTLEVI_SURFACE_LIGHT=1u<<4, OPTLEVI_SURFACE_ENTITY=1u<<5,
+    OPTLEVI_SURFACE_MID_UV=1u<<6, OPTLEVI_SURFACE_TANGENT=1u<<7,
+    OPTLEVI_SURFACE_MID_BLOCK=1u<<8
+};
+typedef struct OptLeviSurfaceVertexV1 {
+    float position[3],color[4],normal[3],uv[2];
+    uint32_t block_light,sky_light,bone_index;
+    float entity[4],mid_uv[4],tangent[4],mid_block[3];
+} OptLeviSurfaceVertexV1;
+typedef struct OptLeviSurfaceDrawV1 {
+    uint32_t struct_size,attributes,packed_uv,use_frame_camera;
+    const char* java_program;
+    const OptLeviSurfaceVertexV1* vertices;
+    uint32_t vertex_count;
+    const uint32_t* indices;
+    uint32_t index_count;
+    // Column-major affine native model transform into camera-relative space.
+    // Actor material: model * Bones[bone_index]. Rigid materials: bone_count=0.
+    float model[16];
+    const float* bones; // bone_count*16 floats
+    uint32_t bone_count;
+    uint32_t native_program;
+    const OptLeviSamplerV1* samplers;
+    uint32_t sampler_count;
+    const OptLeviUniformV1* uniforms;
+    uint32_t uniform_count;
+} OptLeviSurfaceDrawV1;
+// Separate extension entry preserves the original v1 function table layout.
+// Hand passes with a different projection must set use_frame_camera=0 and
+// supply their verified legacy matrices. Shadow passes use light matrices.
+#if defined(__GNUC__)
+__attribute__((visibility("default")))
+#endif
+int optlevi_submit_surface_v1(uint64_t token,uint32_t phase,const OptLeviSurfaceDrawV1* draw);
+
 // A versioned observation-only draw event. This is not a renderer phase,
 // and it contains no block identity or valid scene attachment guarantee.
 typedef struct OptLeviNativeDrawV1 {

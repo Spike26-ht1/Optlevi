@@ -1,6 +1,7 @@
 #include "ShaderWorldRuntime.h"
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderNativeMaterialContract.h"
+#include "ShaderNativeSurface.h"
 #include "ShaderReplayBudget.h"
 #include "ShaderNativeBufferMirror.h"
 #include "OptLeviWorldProvider.h"
@@ -322,8 +323,16 @@ struct NativeFrameTransaction {
     unsigned nextPhase=0;
     std::size_t batches=0;
     bool failed=false,finished=false;
+    std::vector<CachedTerrainMesh> ownedSurfaces;
+    std::uint64_t surfaceBytes=0;
 };
 NativeFrameTransaction nativeFrame;
+void releaseNativeSurfaceMeshes(){
+    if(nativeFrame.context==eglGetCurrentContext())
+        for(auto const& m:nativeFrame.ownedSurfaces)deleteTerrainBuffers(m);
+    terrainMeshBytes-=std::min(terrainMeshBytes,nativeFrame.surfaceBytes);
+    nativeFrame.ownedSurfaces.clear();nativeFrame.surfaceBytes=0;
+}
 std::uint64_t nextNativeFrameToken=1;
 bool nativeFrameMatches(std::uint64_t token){
     return token&&nativeFrame.token==token&&nativeFrame.context==eglGetCurrentContext()&&
@@ -331,7 +340,7 @@ bool nativeFrameMatches(std::uint64_t token){
 }
 void invalidateNativeFrame(){
     nativeFrame.failed=true;
-    nativeFrame.scene={};
+    nativeFrame.scene={};releaseNativeSurfaceMeshes();
 }
 float frameTime=0,frameDelta=0;
 bool frameClockReady=false;
@@ -3784,7 +3793,7 @@ bool finishNativeWorldFrame(std::uint64_t token,unsigned verifiedPreHudFramebuff
     nativeFrame.finished=true;
     shaderdiagnostics::record("Native world frame","Verified provider transaction presented; batches="+
         std::to_string(nativeFrame.batches),true);
-    nativeFrame.scene={};error.clear();return true;
+    nativeFrame.scene={};releaseNativeSurfaceMeshes();error.clear();return true;
 }
 bool abortNativeWorldFrame(std::uint64_t token){
     if(!nativeFrameMatches(token)||nativeFrame.finished)return false;
@@ -4051,6 +4060,8 @@ void beforeSwap(int width,int height) {
             std::to_string(terrainReplay.info.batches)+" faces="+
             std::to_string(terrainReplay.info.faces),true);
     releaseTerrainReplay();
+    // Discard unconsumed owned surfaces before a context/selection teardown.
+    releaseNativeSurfaceMeshes();
     syncDepthContext();
     ConsumeDepthFrame consumeDepth;
     struct EndDeferredFrame {
@@ -4405,6 +4416,57 @@ int abiMapped(uint64_t token,uint32_t phase,OptLeviMappedDrawV1 const* in){
     if(!ok)abortNativeWorldFrame(token);
     return ok;
 }
+int abiSurface(uint64_t token,uint32_t phase,OptLeviSurfaceDrawV1 const* in){
+    int ok=providerCall([&]{
+        OwnedGpuScope owned;
+        if(!in||in->struct_size!=sizeof(OptLeviSurfaceDrawV1)||phase>4||
+           !nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||phase!=nativeFrame.nextPhase||
+           in->sampler_count>16||(in->sampler_count&&!in->samplers))
+            return providerReject("Invalid native surface transaction");
+        WorldBatch batch;
+        auto& draw=batch.geometry;
+        if(!providerString(in->java_program,64,draw.program)||
+           !providerUniforms(in->uniforms,in->uniform_count,draw.uniforms))
+            return providerReject("Invalid native surface program or uniforms");
+        GeometryHandle geometry;
+        if(!acquireGeometryProgram(draw.program,geometry,providerError))return false;
+        if(geometry.shadow!=(phase<2))return providerReject("Surface program/phase mismatch");
+        if(phase==3&&in->use_frame_camera)
+            return providerReject("Hand surface requires verified hand projection");
+        unsigned required=1;
+        for(auto const& attribute:geometry.attributes){
+            if(attribute.second>=9)return providerReject("Unsupported native surface vertex ABI");
+            required|=1u<<attribute.second;
+        }
+        std::vector<mesh::JavaVertex> vertices;
+        std::vector<std::uint32_t> indices;
+        if(!surface::map(*in,required,vertices,indices,providerError))return false;
+        std::vector<NativeSamplerMapping> mappings;
+        for(unsigned i=0;i<in->sampler_count;++i){
+            NativeSamplerMapping m;
+            if(!providerString(in->samplers[i].native_name,127,m.nativeName)||
+               !providerString(in->samplers[i].java_name,127,m.javaName))
+                return providerReject("Invalid native surface sampler mapping");
+            mappings.push_back(std::move(m));
+        }
+        if(!mappings.empty()&&!captureGeometryTextures(in->native_program,mappings,draw,providerError))return false;
+        if(phase>=2&&!captureNativeRasterState(batch,providerError,true))return false;
+        const auto bytes=std::uint64_t(vertices.size())*sizeof(mesh::JavaVertex)+indices.size()*sizeof(std::uint32_t);
+        if(nativeFrame.ownedSurfaces.size()>=2048||nativeFrame.surfaceBytes+bytes>8ull*1024*1024)
+            return providerReject("Native surface frame budget exceeded");
+        nativeFrame.ownedSurfaces.emplace_back();
+        auto& m=nativeFrame.ownedSurfaces.back();
+        if(!uploadMappedTerrainMesh(vertices,indices,GL_STREAM_DRAW,in->attributes,m,providerError)){
+            nativeFrame.ownedSurfaces.pop_back();return false;
+        }
+        nativeFrame.surfaceBytes+=m.bytes;terrainMeshBytes+=m.bytes;
+        draw.vao=m.vao;draw.count=m.count;draw.indexType=GL_UNSIGNED_INT;
+        draw.useFrameCamera=in->use_frame_camera!=0;
+        return submitNativeWorldBatch(token,NativeWorldPhase(phase),batch,providerError);
+    });
+    if(!ok)abortNativeWorldFrame(token);
+    return ok;
+}
 int abiSeal(uint64_t token,uint32_t phase){
     return providerCall([&]{
         return sealNativeWorldPhase(token,NativeWorldPhase(phase),providerError);
@@ -4429,6 +4491,9 @@ char const* abiError(){return providerError.c_str();}
 const OptLeviWorldApiV1 providerApi{1,sizeof(OptLeviWorldApiV1),abiBegin,abiCamera,abiUniforms,
     abiSubmit,abiMapped,abiSeal,abiFinish,abiAbort,abiRelease,abiError};
 }
+}
+extern "C" int optlevi_submit_surface_v1(uint64_t token,uint32_t phase,const OptLeviSurfaceDrawV1* draw){
+    return modmenu::android::shaderworld::abiSurface(token,phase,draw);
 }
 extern "C" const OptLeviWorldApiV1* optlevi_get_world_api_v1(void){
     return &modmenu::android::shaderworld::providerApi;
