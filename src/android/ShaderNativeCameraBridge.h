@@ -78,15 +78,28 @@ inline bool readSelf(std::uintptr_t base,std::size_t offset,void* dst,std::size_
         ~SelfMemory(){if(fd>=0)close(fd);}
     };
     static SelfMemory mem;
-    if(base>std::numeric_limits<std::uintptr_t>::max()-offset||
-       base+offset>std::numeric_limits<std::uintptr_t>::max()-n||
-       base+offset+n>std::uint64_t(std::numeric_limits<off_t>::max()))return false;
-    auto address=base+offset;
-    if(mem.fd>=0&&pread(mem.fd,dst,n,static_cast<off_t>(address))==static_cast<ssize_t>(n))return true;
+    // Android ARM64 heap pointers may carry a top-byte tag. Kernel file
+    // offsets and /proc/self/maps contain untagged virtual addresses.
+    // Preserve the original tag for an ordinary in-process memory read.
+    constexpr auto maxAddress=std::numeric_limits<std::uintptr_t>::max();
+#if defined(__aarch64__)
+    constexpr std::uintptr_t addressMask=0x00ffffffffffffffULL;
+#else
+    constexpr std::uintptr_t addressMask=maxAddress;
+#endif
+    const auto untagged=base&addressMask;
+    if(!untagged||offset>addressMask-untagged||
+       n-1>addressMask-(untagged+offset)||offset>maxAddress-base)return false;
+    const auto address=untagged+offset;
+    const auto taggedAddress=base+offset;
+    const auto maxOffset=std::uint64_t(std::numeric_limits<off_t>::max());
+    if(mem.fd>=0&&address<=maxOffset&&n-1<=maxOffset-address&&
+       pread(mem.fd,dst,n,static_cast<off_t>(address))==static_cast<ssize_t>(n))return true;
     if(!readableLocalRange(address,n))return false;
     // These exact-build fields are already readable in this process.
     // The native callback owns the object lifetime; no permissions changed.
-    std::memcpy(dst,reinterpret_cast<void const*>(address),n);return true;
+    // Keep the pointer tag for hardware memory-tagging checks.
+    std::memcpy(dst,reinterpret_cast<void const*>(taggedAddress),n);return true;
 #else
     (void)base;(void)offset;(void)dst;(void)n;return false;
 #endif
