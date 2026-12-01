@@ -54,6 +54,9 @@ std::atomic<unsigned> providerDraws{0};
 // Exact-build world render scope. Camera fields are copied by a bounded
 // self-read after the original call; this is not an opaque phase marker.
 nativecamera::Mailbox cameraMailbox;
+// Independent client-thread camera route derived from BedrockTools 1.5.12 SDK.
+nativecamera::Mailbox clientCameraMailbox;
+std::atomic<unsigned> clientCameraSamples{0},clientCameraFailures{0};
 nativecamera::EnvironmentMailbox environmentMailbox;
 std::atomic<std::uintptr_t> currentDimension{0};
 using GetBlockFn=const void*(*)(void*,const nativematerial::Cell*,std::int32_t);
@@ -145,10 +148,20 @@ bool clientUpdateObserver(void* client,bool a,bool b){
     auto original=clientUpdateOriginal.load(std::memory_order_acquire);if(!original)return false;
     environmentCalls.fetch_add(1,std::memory_order_relaxed);
     bool result=original(client,a,b);
-    if(!captureRequested()||!client){++environmentNoCapture;environmentMailbox.clear();return result;}
+    if(!captureRequested()||!client){++environmentNoCapture;environmentMailbox.clear();clientCameraMailbox.clear();return result;}
     auto player=worldGetters.player(client);
-    if(!player){++environmentNoPlayer;environmentMailbox.clear();return result;}
-    if(worldGetters.dimensionId(player)!=0){++environmentWrongDimension;environmentMailbox.clear();return result;}
+    if(!player){++environmentNoPlayer;environmentMailbox.clear();clientCameraMailbox.clear();return result;}
+    if(worldGetters.dimensionId(player)!=0){++environmentWrongDimension;environmentMailbox.clear();clientCameraMailbox.clear();return result;}
+    // BedrockTools SDK ClientInstance::mLevelRenderer (0x1b8),
+    // LevelRenderer::mLevelRendererPlayer (0x430), mCamPos (0x614).
+    // Copy on the native callback thread; the GLES consumer must still
+    // validate the sample against two independent subchunk matrices.
+    std::uintptr_t renderer=0;
+    camera::Vec eye{};
+    if(nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(client),0x1b8,&renderer,sizeof(renderer))&&
+       nativecamera::readRendererEye(reinterpret_cast<void*>(renderer),eye)){
+        clientCameraMailbox.publish(eye);++clientCameraSamples;
+    }else{clientCameraMailbox.clear();++clientCameraFailures;}
     std::uintptr_t level=0,dimension=0,weather=0;
     if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1f0,&level,sizeof(level))||
        !nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1e0,&dimension,sizeof(dimension))||
@@ -685,6 +698,7 @@ void captureNativeJavaCamera(GLuint program){
        nativeDrawObserver.load(std::memory_order_acquire))return;
     ++frame.cameraAttempts;
     auto sample=cameraMailbox.latest();
+    if(!sample)sample=clientCameraMailbox.latest();
     if(!sample)return;
     camera::Matrix model{},view{},projection{};
     bool hasModel=false,hasView=false,hasProjection=false;
@@ -1813,7 +1827,8 @@ PresentGuard::PresentGuard(){
             "\nNative materials: "+nativematerial::registry.queryReport()+
             "\nNative geometry source: "+bm::mirror.report();
         current+="\nNative camera source: attempts="+std::to_string(cameraAttempts.load())+
-            " noScreen="+std::to_string(cameraNoScreen.load())+" readFailed="+std::to_string(cameraReadFailures.load());
+            " noScreen="+std::to_string(cameraNoScreen.load())+" readFailed="+std::to_string(cameraReadFailures.load())+
+            " clientSamples="+std::to_string(clientCameraSamples.load())+" clientReadFailed="+std::to_string(clientCameraFailures.load());
         current+="\nNative celestial source: callbacks="+std::to_string(environmentCalls.load())+
             " noCapture="+std::to_string(environmentNoCapture.load())+" noPlayer="+std::to_string(environmentNoPlayer.load())+
             " wrongDimension="+std::to_string(environmentWrongDimension.load())+
