@@ -1240,7 +1240,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             // Strictly bounded: no waiting on a GPU fence, no read of client
             // pointers, no claim that a mesh family establishes a render phase.
             if(exactBedrockBuild&&frame.meshRecognitionAttempts<6&&frame.meshRecognitionWork<std::chrono::milliseconds(2)&&evidence.mode==GL_TRIANGLES&&
-               evidence.instances==1&&evidence.count>=3&&evidence.count<=98304&&evidence.count%3==0){
+               evidence.instances>=1&&evidence.instances<=1024&&evidence.count>=3&&evidence.count<=98304&&evidence.count%3==0){
                 auto it=std::find_if(frame.nativeMeshPrograms.begin(),frame.nativeMeshPrograms.end(),
                     [&](auto const& x){return x.first==GLuint(p);});
                 if(it!=frame.nativeMeshPrograms.end()){
@@ -1254,11 +1254,11 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                             evidence.baseVertex,mesh,error)){
                             frame.meshRecognized[family]=true;++liveMeshRecognitions;
                             liveMeshVertices.fetch_add(mesh.vertexCount(),std::memory_order_relaxed);
-                            liveMeshTriangles.fetch_add(mesh.indices.size()/3,std::memory_order_relaxed);
+                            liveMeshTriangles.fetch_add(std::uint64_t(mesh.indices.size()/3)*mesh.instances,std::memory_order_relaxed);
                             note("Recognized live "+std::string(materialcontract::name(mesh.family))+
                                 " mesh: vertices="+std::to_string(mesh.vertexCount())+
                                 " triangles="+std::to_string(mesh.indices.size()/3)+
-                                " streams="+std::to_string(mesh.streams.size()));
+                                " streams="+std::to_string(mesh.streams.size())+" instances="+std::to_string(mesh.instances));
                         }
                         frame.meshRecognitionWork+=std::chrono::steady_clock::now()-captureStart;
                     }

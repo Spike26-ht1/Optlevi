@@ -13,3 +13,5 @@ Non-terrain CPU mesh conversion is available through the separate optlevi_submit
 
 ## Live mesh recognition
 Gold Mine's Newb Actor declares single bone indices and eight bone matrices; weather and chunk variants also declare instance streams. LeviLamina's client Mesh/Tessellator declarations are useful references, not an Android ABI. OptLevi now decodes real GL_TRIANGLES array/indexed draw streams from the revision-checked CPU buffer mirror, merging interleaved ranges and preserving typed vertex values. Invalid topology, instancing, packed component formats and missing streams are rejected. The render bridge recognizes bounded live meshes per material family. This is not yet a phase-aware actor submission or complete gameplay renderer.
+
+Instanced live input streams now preserve their native GLES attribute divisors separately from per-vertex streams. Capture budgets bound decoded memory as well as raw buffer reads. This does not automatically establish the shader-specific meaning of each instance column.

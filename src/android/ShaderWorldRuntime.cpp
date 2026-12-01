@@ -2416,7 +2416,7 @@ bool recognizeNativeMesh(unsigned nativeProgram,shaderbridge::materialcontract::
     if(family==Family::Unknown||family==Family::Count||!captureRequested()||
        eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
        eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!bm::mirror.active()||
-       mode!=GL_TRIANGLES||instances!=1||count<3||count>98304||count%3){
+       mode!=GL_TRIANGLES||instances<1||instances>1024||count<3||count>98304||count%3){
         error="Native mesh capture unavailable or unsupported draw";return false;
     }
     GLint program=0,vao=0,ebo=0,attributes=0;
@@ -2447,11 +2447,11 @@ bool recognizeNativeMesh(unsigned nativeProgram,shaderbridge::materialcontract::
         glGetVertexAttribiv(loc,GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING,&buffer);
         glGetVertexAttribiv(loc,GL_VERTEX_ATTRIB_ARRAY_STRIDE,&stride);
         glGetVertexAttribPointerv(loc,GL_VERTEX_ATTRIB_ARRAY_POINTER,&offset);
-        if(!enabled||!buffer||divisor||stride<0||components<1||components>4||!lm::scalarBytes(type)){
+        if(!enabled||!buffer||divisor<0||stride<0||components<1||components>4||!lm::scalarBytes(type)){
             error="Unsupported native mesh storage or instance attribute: "+std::string(name);return false;
         }
         draw.attributes.push_back({std::string(name,size_t(len)),GLuint(buffer),GLuint(type),GLuint(components),
-            reinterpret_cast<std::uintptr_t>(offset),std::uint64_t(stride),bool(normalized),bool(integer)});
+            reinterpret_cast<std::uintptr_t>(offset),std::uint64_t(stride),bool(normalized),bool(integer),unsigned(divisor)});
     }
     const auto revision=bm::mirror.serial();
     const auto ctx=reinterpret_cast<std::uintptr_t>(eglGetCurrentContext());

@@ -16,6 +16,7 @@ struct Attribute {
     unsigned buffer=0,type=0,components=0;
     std::uint64_t offset=0,stride=0;
     bool normalized=false,integer=false;
+    unsigned divisor=0;
 };
 struct Draw {
     unsigned mode=Triangles,indexType=0,elementBuffer=0;
@@ -33,8 +34,15 @@ struct Mesh {
     std::vector<std::uint32_t> indices;
     std::vector<Stream> streams;
     std::uint32_t sourceFirst=0;
+    unsigned instances=1;
+    std::size_t vertices=0;
     std::uint64_t contentHash=0;
-    std::size_t vertexCount()const{return streams.empty()?0:streams.front().values.size();}
+    std::size_t vertexCount()const{return vertices;}
+    std::array<double,4> const* value(Stream const& s,std::size_t vertex,unsigned instance)const{
+        if(vertex>=vertices||instance>=instances)return nullptr;
+        auto index=s.layout.divisor?std::size_t(instance/s.layout.divisor):vertex;
+        return index<s.values.size()?&s.values[index]:nullptr;
+    }
     Stream const* find(std::string_view name)const{
         auto it=std::find_if(streams.begin(),streams.end(),[&](auto const& s){return s.layout.name==name;});
         return it==streams.end()?nullptr:&*it;
@@ -62,13 +70,13 @@ inline bool scalar(unsigned char const* p,unsigned type,bool normalized,bool int
 }
 // Reader must return a revision-consistent copy, never a live GPU pointer.
 // A draw is recognized only after decoding its actual topology and attributes.
-// Instanced, packed 2_10_10_10, primitive restart and non-triangle formats are
-// explicitly rejected until their native contracts have dedicated adapters.
+// Instanced input streams preserve GLES divisor semantics; packed 2_10_10_10,
+// primitive restart and non-triangle formats still require dedicated adapters.
 template<class Read>
 bool decode(Draw const& draw,Read&& read,Mesh& output,std::string& error){
     auto fail=[&](char const* msg){error=msg;return false;};
     constexpr std::size_t maxVertices=32768,maxIndices=98304,maxBytes=8*1024*1024;
-    if(draw.mode!=Triangles||draw.instances!=1||draw.count<=0||draw.count%3||
+    if(draw.mode!=Triangles||draw.instances<1||draw.instances>1024||draw.count<=0||draw.count%3||
        std::size_t(draw.count)>maxIndices||draw.first<0||draw.attributes.empty()||draw.attributes.size()>16)
         return fail("Unsupported native triangle draw");
     Mesh result;
@@ -101,7 +109,7 @@ bool decode(Draw const& draw,Read&& read,Mesh& output,std::string& error){
     }
     auto span=std::uint64_t(high)-low+1;
     if(span>maxVertices)return fail("Native mesh vertex span exceeds budget");
-    result.sourceFirst=low;
+    result.sourceFirst=low;result.vertices=std::size_t(span);result.instances=unsigned(draw.instances);
     for(auto& i:result.indices)i-=low;
     std::vector<bool> referenced(std::size_t(span),false);
     for(auto i:result.indices)referenced[i]=true;
@@ -111,19 +119,27 @@ bool decode(Draw const& draw,Read&& read,Mesh& output,std::string& error){
         for(std::size_t i=0;i<n;++i){hash^=p[i];hash*=1099511628211ull;}
     };
     mix(result.indices.data(),result.indices.size()*sizeof(std::uint32_t));
+    mix(&result.instances,sizeof(result.instances));
     // Merge interleaved ranges to avoid repeated copies of the same VBO.
     struct Range {unsigned buffer;std::uint64_t start,end;std::size_t attribute;};
     std::vector<Range> ranges;
     std::vector<Attribute> layouts=draw.attributes;
+    std::vector<std::size_t> streamCounts(layouts.size());
+    std::size_t decodedBytes=0;
     for(std::size_t k=0;k<layouts.size();++k){
         auto& a=layouts[k];unsigned width=scalarBytes(a.type);
         if(a.name.empty()||!a.buffer||!width||a.components<1||a.components>4||
            std::any_of(layouts.begin(),layouts.begin()+k,[&](auto const& b){return a.name==b.name;}))
             return fail("Invalid or duplicate native attribute");
         auto bytes=std::uint64_t(width)*a.components;if(!a.stride)a.stride=bytes;
+        const auto first=a.divisor?0u:low;
+        const auto last=a.divisor?unsigned(draw.instances-1)/a.divisor:high;
+        streamCounts[k]=std::size_t(std::uint64_t(last)-first+1);
+        if(streamCounts[k]>(maxBytes-decodedBytes)/sizeof(std::array<double,4>))return fail("Decoded native streams exceed budget");
+        decodedBytes+=streamCounts[k]*sizeof(std::array<double,4>);
         std::uint64_t start=0,end=0;
-        if(!meshsample::attributeRange(a.offset,a.stride,low,bytes,UINT64_MAX,start)||
-           !meshsample::attributeRange(a.offset,a.stride,high,bytes,UINT64_MAX,end))
+        if(!meshsample::attributeRange(a.offset,a.stride,first,bytes,UINT64_MAX,start)||
+           !meshsample::attributeRange(a.offset,a.stride,last,bytes,UINT64_MAX,end))
             return fail("Native attribute range overflow");
         ranges.push_back({a.buffer,start,end+bytes,k});
     }
@@ -145,11 +161,11 @@ bool decode(Draw const& draw,Read&& read,Mesh& output,std::string& error){
         return fail("Native vertex buffer not available");
     for(std::size_t k=0;k<layouts.size();++k){
         auto const& a=layouts[k];auto width=scalarBytes(a.type);
-        Stream stream;stream.layout=a;stream.values.resize(std::size_t(span));
+        Stream stream;stream.layout=a;stream.values.resize(streamCounts[k]);
         mix(a.name.data(),a.name.size());mix(&a.type,sizeof(a.type));mix(&a.components,sizeof(a.components));
-        mix(&a.normalized,sizeof(a.normalized));mix(&a.integer,sizeof(a.integer));
-        for(std::size_t i=0;i<std::size_t(span);++i){
-            if(!referenced[i])continue;
+        mix(&a.normalized,sizeof(a.normalized));mix(&a.integer,sizeof(a.integer));mix(&a.divisor,sizeof(a.divisor));
+        for(std::size_t i=0;i<streamCounts[k];++i){
+            if(!a.divisor&&!referenced[i])continue;
             auto p=regions[regionFor[k]].bytes.data()+offsetFor[k]+i*a.stride;
             auto& v=stream.values[i];v={0,0,0,1};
             for(unsigned c=0;c<a.components;++c)if(!scalar(p+c*width,a.type,a.normalized,a.integer,v[c]))
@@ -159,7 +175,7 @@ bool decode(Draw const& draw,Read&& read,Mesh& output,std::string& error){
         result.streams.push_back(std::move(stream));
     }
     auto* position=result.find("a_position");
-    if(!position||position->layout.components<3||position->layout.integer)return fail("Native position attribute missing");
+    if(!position||position->layout.components<3||position->layout.integer||position->layout.divisor)return fail("Native position attribute missing");
     result.contentHash=hash;output=std::move(result);error.clear();return true;
 }
 }

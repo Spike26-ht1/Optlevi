@@ -45,7 +45,14 @@ int main(){
         idx[0]=0;assert(!lm::decode(draw,reader,mesh,error));
         idx[0]=1;draw.indexType=0;draw.baseVertex=0;draw.elementBuffer=0;
         assert(lm::decode(draw,reader,mesh,error));
-        draw.instances=2;assert(!lm::decode(draw,reader,mesh,error));
+        // Divisor 2 advances the instance stream only every two draws.
+        draw.instances=4;draw.attributes.push_back({"i_data0",1,lm::Float,3,0,sizeof(V),false,false,2});
+        assert(lm::decode(draw,reader,mesh,error)&&mesh.instances==4&&mesh.vertexCount()==3);
+        auto* instance=mesh.find("i_data0");assert(instance&&instance->values.size()==2);
+        assert((*mesh.value(*instance,0,0))[0]==0&&(*mesh.value(*instance,2,1))[0]==0);
+        assert((*mesh.value(*instance,0,2))[0]==2&&(*mesh.value(*instance,2,3))[0]==2);
+        assert(!mesh.value(*instance,0,4));
+        draw.attributes.pop_back();draw.instances=1025;assert(!lm::decode(draw,reader,mesh,error));
         draw.instances=1;v[1].pos[0]=std::numeric_limits<float>::infinity();
         assert(!lm::decode(draw,reader,mesh,error));
     }
