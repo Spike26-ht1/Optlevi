@@ -202,7 +202,10 @@ public:
              std::vector<std::array<mesh::NativeVertex,4>> const& native,
              camera::Vec const& origin,std::vector<std::array<mesh::JavaVertex,4>>& out,
              std::string& error,unsigned* omitted=nullptr,bool cubeLookup=false,bool clockwise=false){
-        std::lock_guard lock(mu);
+        std::unique_lock lock(mu,std::defer_lock);
+        if(omitted){
+            if(!lock.try_lock()){error="Native material registry busy; skip partial batch";return false;}
+        }else lock.lock();
         if(omitted)*omitted=0;
         if(!world||native.empty()){error="No native mesher material provenance";return false;}
         std::vector<std::array<mesh::JavaVertex,4>> result;result.reserve(native.size());

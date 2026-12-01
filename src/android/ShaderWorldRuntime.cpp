@@ -1,6 +1,7 @@
 #include "ShaderWorldRuntime.h"
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderReplayBudget.h"
+#include "ShaderNativeBufferMirror.h"
 #include "OptLeviWorldProvider.h"
 #include "ShaderDiagnostics.h"
 #include "ShaderNativeMeshSample.h"
@@ -2272,8 +2273,85 @@ bool assembleIndexedTerrainQuads(std::vector<mesh::NativeVertex> const& vertices
     output=std::move(result);error.clear();return true;
 }
 
-static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t faceCount,
-    std::vector<std::array<mesh::NativeVertex,4>>& output,std::string& error){
+static // Missing pre-existing GPU buffers are staged once and collected only
+// after a fence has signaled on a later swap. Never wait for the GPU in
+// an observed terrain draw. Mutation hooks invalidate the snapshot ticket.
+namespace {
+namespace bm=shaderbridge::buffermirror;
+struct PendingBufferSnapshot {
+    bm::Mirror::Ticket ticket;
+    GLuint staging=0;
+    GLsync fence=nullptr;
+    std::size_t bytes=0;
+    unsigned age=0;
+};
+thread_local std::vector<PendingBufferSnapshot> pendingSnapshots;
+thread_local EGLContext snapshotContext=EGL_NO_CONTEXT;
+thread_local unsigned snapshotsScheduled=0;
+void collectObservedBufferSnapshots(EGLContext current){
+    if(snapshotContext!=current){
+        // Old GL names belong to a different context; do not delete them here.
+        pendingSnapshots.clear();snapshotContext=current;
+    }
+    snapshotsScheduled=0;
+    if(pendingSnapshots.empty())return;
+    GLint old=0;glGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING,&old);
+    for(auto it=pendingSnapshots.begin();it!=pendingSnapshots.end();){
+        auto& q=*it;
+        bool valid=bm::mirror.current(q.ticket)&&++q.age<=120;
+        auto result=valid?glClientWaitSync(q.fence,0,0):GL_WAIT_FAILED;
+        if(result==GL_TIMEOUT_EXPIRED){++it;continue;}
+        if(valid&&(result==GL_ALREADY_SIGNALED||result==GL_CONDITION_SATISFIED)){
+            glBindBuffer(GL_COPY_WRITE_BUFFER,q.staging);
+            auto data=static_cast<unsigned char const*>(glMapBufferRange(GL_COPY_WRITE_BUFFER,0,GLsizeiptr(q.bytes),GL_MAP_READ_BIT));
+            if(data){
+                // A signaled fence protects the staging allocation. Verify
+                // unmap success before making the copied bytes visible.
+                std::vector<unsigned char> copy;
+                try{copy.assign(data,data+q.bytes);}catch(...){}
+                bool ok=glUnmapBuffer(GL_COPY_WRITE_BUFFER)==GL_TRUE;
+                if(ok&&copy.size()==q.bytes)bm::mirror.complete(q.ticket,copy.data(),copy.size());
+            }
+        }
+        glDeleteSync(q.fence);glDeleteBuffers(1,&q.staging);it=pendingSnapshots.erase(it);
+    }
+    glBindBuffer(GL_COPY_WRITE_BUFFER,GLuint(old));
+}
+void scheduleObservedBufferSnapshot(GLuint object){
+    if(!bm::mirror.active()||snapshotsScheduled>=2||pendingSnapshots.size()>=4)return;
+    auto current=eglGetCurrentContext();
+    if(current==EGL_NO_CONTEXT||snapshotContext!=current)return;
+    auto ticket=bm::mirror.ticket(reinterpret_cast<std::uintptr_t>(current),object);
+    if(!ticket.id||std::any_of(pendingSnapshots.begin(),pendingSnapshots.end(),[&](auto const& q){
+        return q.ticket.id==object&&q.ticket.revision==ticket.revision;
+    }))return;
+    GLint oldRead=0,oldWrite=0;
+    glGetIntegerv(GL_COPY_READ_BUFFER_BINDING,&oldRead);
+    glGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING,&oldWrite);
+    glBindBuffer(GL_COPY_READ_BUFFER,object);
+    GLint64 size=0;GLint mapped=0;
+    glGetBufferParameteri64v(GL_COPY_READ_BUFFER,GL_BUFFER_SIZE,&size);
+    glGetBufferParameteriv(GL_COPY_READ_BUFFER,GL_BUFFER_MAPPED,&mapped);
+    GLuint staging=0;GLsync fence=nullptr;
+    if(!mapped&&size>0&&std::uint64_t(size)<=bm::Mirror::maxObject){
+        glGenBuffers(1,&staging);
+        if(staging){
+            glBindBuffer(GL_COPY_WRITE_BUFFER,staging);
+            glBufferData(GL_COPY_WRITE_BUFFER,GLsizeiptr(size),nullptr,GL_STREAM_READ);
+            glCopyBufferSubData(GL_COPY_READ_BUFFER,GL_COPY_WRITE_BUFFER,0,0,GLsizeiptr(size));
+            if(glGetError()==GL_NO_ERROR)fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+        }
+    }
+    glBindBuffer(GL_COPY_READ_BUFFER,GLuint(oldRead));
+    glBindBuffer(GL_COPY_WRITE_BUFFER,GLuint(oldWrite));
+    if(fence&&staging){
+        ++snapshotsScheduled;
+        pendingSnapshots.push_back({ticket,staging,fence,std::size_t(size),0});
+    }else if(staging)glDeleteBuffers(1,&staging);
+}
+}
+bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t faceCount,
+    std::vector<std::array<mesh::NativeVertex,4>>& output,std::string& error,bool uploadOnly=false){
     OwnedGpuScope owned;
     using namespace shaderbridge::meshsample;
     if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
@@ -2330,15 +2408,25 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
     std::uint64_t used=0;
     GLint oldRead=0,oldWrite=0;
     glGetIntegerv(GL_COPY_READ_BUFFER_BINDING,&oldRead);glGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING,&oldWrite);
-    GLuint staging=0;glGenBuffers(1,&staging);
+    GLuint staging=0;
+    if(!uploadOnly)glGenBuffers(1,&staging);
+    const auto mirrorContext=reinterpret_cast<std::uintptr_t>(eglGetCurrentContext());
     struct Restore {
         GLint read,write;GLuint staging;
         ~Restore(){glBindBuffer(GL_COPY_READ_BUFFER,GLuint(read));glBindBuffer(GL_COPY_WRITE_BUFFER,GLuint(write));
             if(staging)glDeleteBuffers(1,&staging);}
     } restore{oldRead,oldWrite,staging};
-    if(!staging){error="Cannot allocate packed terrain staging buffer";return false;}
+    if(!uploadOnly&&!staging){error="Cannot allocate packed terrain staging buffer";return false;}
+    if(uploadOnly&&!bm::mirror.active()){error="Native upload mirror unavailable; blocking GPU readback disabled";return false;}
     auto read=[&](GLuint object,std::uint64_t offset,std::uint64_t length,std::vector<unsigned char>& data){
         if(!length||length>budget-used||offset>std::uint64_t(std::numeric_limits<GLintptr>::max()))return false;
+        if(uploadOnly){
+            if(bm::mirror.read(mirrorContext,object,std::size_t(offset),std::size_t(length),data)){
+                used+=length;return true;
+            }
+            scheduleObservedBufferSnapshot(object);
+            return false;
+        }
         glBindBuffer(GL_COPY_READ_BUFFER,object);
         GLint64 size=0;GLint mapped=0;
         glGetBufferParameteri64v(GL_COPY_READ_BUFFER,GL_BUFFER_SIZE,&size);
@@ -2354,10 +2442,12 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
         bool ok=glUnmapBuffer(GL_COPY_WRITE_BUFFER)==GL_TRUE&&glGetError()==GL_NO_ERROR;
         if(ok)used+=length;return ok;
     };
+    // Reject mixed revisions if a shared-context writer intervenes.
+    const auto mirrorRevision=uploadOnly?bm::mirror.serial():0;
     std::vector<unsigned char> raw;
     auto count=faceCount*6;
     if(!read(GLuint(ebo),source.indexOffset,count*indexBytes,raw)){
-        error="Cannot read packed terrain indices";return false;
+        error=uploadOnly?"Waiting for native index upload or asynchronous snapshot":"Cannot read packed terrain indices";return false;
     }
     std::vector<std::uint32_t> indices(count);
     std::uint32_t low=UINT32_MAX,high=0;
@@ -2400,7 +2490,7 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
     }
     for(auto& region:regions)
         if(!read(region.buffer,region.begin,region.end-region.begin,region.bytes)){
-            error="Cannot stage packed terrain vertex buffer";return false;
+            error=uploadOnly?"Waiting for native vertex upload or asynchronous snapshot":"Cannot stage packed terrain vertex buffer";return false;
         }
     auto attribute=[&](unsigned k,std::uint32_t i){
         return regions[regionFor[k]].bytes.data()+offsetInRegion[k]+std::size_t(i)*a[k].stride;
@@ -2436,6 +2526,9 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
         std::array<mesh::NativeVertex,4> face{};
         for(unsigned k=0;k<4;++k)face[k]=vertices[order[k]];
         faces.push_back(face);
+    }
+    if(uploadOnly&&bm::mirror.serial()!=mirrorRevision){
+        error="Native buffer changed during capture";return false;
     }
     output=std::move(faces);error.clear();return true;
 }
@@ -2714,7 +2807,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     if(graph&&!depthFrame.javaCamera){
         r.lastError="Waiting for correlated absolute camera";return false;
     }
-    if(bounded&&(!named(depthFrame.uniforms,"sunAngle")||
+    if(bounded&&selectedSource.front().controlledWorldTest&&(!named(depthFrame.uniforms,"sunAngle")||
        !named(depthFrame.uniforms,"rainStrength")||depthFrame.nativeBiomeSymbol.empty())){
         r.prerequisiteRejected=true;
         return fail("Waiting for verified native time/weather/biome before geometry capture");
@@ -2857,7 +2950,12 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     }
     if(!mappings.empty()&&!captureGeometryTextures(nativeProgram,mappings,draw,error))return fail(error);
     std::vector<std::array<mesh::NativeVertex,4>> faces;
-    if(!readPackedTerrainFaces(source,captureFaces,faces,error))return fail(error);
+#if defined(__ANDROID__)
+    const bool uploadOnly=graph; // Never block the Android Java graph on glMapBufferRange.
+#else
+    const bool uploadOnly=false; // Portable explicit provider/fixture remains synchronous.
+#endif
+    if(!readPackedTerrainFaces(source,captureFaces,faces,error,uploadOnly))return fail(error);
     std::vector<std::array<mesh::JavaVertex,4>> materialFaces;
     if(needsMaterial){
         shaderbridge::camera::Vec origin{};
@@ -3572,7 +3670,9 @@ bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error){
         shaderbridge::replaybudget::FrameBudget::Clock::time_point start;
         ~GraphTimer(){budget.add(shaderbridge::replaybudget::FrameBudget::Clock::now()-start);}
     } graphTimer{r.budget,start};
+#if defined(__ANDROID__)
     if(r.budget.slow()){error="Capture took too long; skip experimental shader frame";return false;}
+#endif
     std::string assumed;
     if(!publishControlledOutdoorInputs(assumed,error))return false;
     if(!assumed.empty())shaderdiagnostics::record("Controlled outdoor test assumptions",assumed,true);
@@ -3733,6 +3833,8 @@ void beforeSwap(int width,int height) {
     EGLContext now=eglGetCurrentContext();
     if(now==EGL_NO_CONTEXT)return;
     auto surface=eglGetCurrentSurface(EGL_DRAW);
+    bm::mirror.beginFrame(reinterpret_cast<std::uintptr_t>(now),captureRequested());
+    collectObservedBufferSnapshots(now);
     // The private, incomplete terrain stream is never presented at swap.
     // A future verified provider can consume it before this boundary.
     const unsigned directBatches=directTerrainRequested()&&terrainReplay.ctx==now&&

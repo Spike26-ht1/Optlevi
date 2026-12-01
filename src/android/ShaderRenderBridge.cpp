@@ -10,6 +10,7 @@
 #include "ShaderNativeMeshSample.h"
 #include "ShaderNativeCameraBridge.h"
 #include "ShaderNativeMaterialBridge.h"
+#include "ShaderNativeBufferMirror.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -316,6 +317,7 @@ struct EntryCoverage {
     std::string state[2]{"not attempted","not attempted"};
     std::atomic<unsigned> calls[2]{};
     std::atomic<unsigned> accepted[2]{};
+    bool available[2]{},covered[2]{};
 };
 // Single inventory for the hook slots and diagnostic report.
 // Installation takes the actual slot by reference: a missing entry is a
@@ -336,7 +338,17 @@ struct EntryCoverage {
     X(DrawElementsBaseVertexOES, "glDrawElementsBaseVertexOES") \
     X(DrawElementsInstancedBaseVertexOES, "glDrawElementsInstancedBaseVertexOES") \
     X(DrawElementsBaseVertexEXT, "glDrawElementsBaseVertexEXT") \
-    X(DrawElementsInstancedBaseVertexEXT, "glDrawElementsInstancedBaseVertexEXT")
+    X(DrawElementsInstancedBaseVertexEXT, "glDrawElementsInstancedBaseVertexEXT") \
+    X(BufferData, "glBufferData") \
+    X(BufferSubData, "glBufferSubData") \
+    X(DeleteBuffers, "glDeleteBuffers") \
+    X(CopyBufferSubData, "glCopyBufferSubData") \
+    X(MapBufferRange, "glMapBufferRange") \
+    X(BindBuffer, "glBindBuffer") \
+    X(BindBufferBase, "glBindBufferBase") \
+    X(BindBufferRange, "glBindBufferRange") \
+    X(MapBufferOES, "glMapBufferOES") \
+    X(BufferStorageEXT, "glBufferStorageEXT")
 #define OPTLEVI_DEFINE_COVERAGE(name, api) EntryCoverage coverage##name{api};
 OPTLEVI_GLES_COVERAGE(OPTLEVI_DEFINE_COVERAGE)
 #undef OPTLEVI_DEFINE_COVERAGE
@@ -1280,6 +1292,99 @@ OPTLEVI_DRAW_ENTRY(DrawElementsInstancedBaseVertex,(GLenum m,GLsizei n,GLenum t,
 OPTLEVI_DRAW_ENTRY(DrawElementsInstancedBaseVertexOES,(GLenum m,GLsizei n,GLenum t,void const* p,GLsizei c,GLint v),(m,n,t,p,c,v),(m,n,c,true,t,reinterpret_cast<std::uintptr_t>(p),0,v,3))
 OPTLEVI_DRAW_ENTRY(DrawElementsInstancedBaseVertexEXT,(GLenum m,GLsizei n,GLenum t,void const* p,GLsizei c,GLint v),(m,n,t,p,c,v),(m,n,c,true,t,reinterpret_cast<std::uintptr_t>(p),0,v,3))
 #undef OPTLEVI_DRAW_ENTRY
+// Observe valid CPU upload calls; do not map a live native GPU object.
+// These hooks are installed only after shader capture is requested on the
+// exact game build and current context. Internal GPU work bypasses them.
+namespace bm=buffermirror;
+thread_local unsigned bufferMutationDepth=0;
+struct BufferMutationGuard {
+    BufferMutationGuard(){++bufferMutationDepth;}
+    ~BufferMutationGuard(){--bufferMutationDepth;}
+};
+std::uintptr_t bufferContext(){return reinterpret_cast<std::uintptr_t>(eglGetCurrentContext());}
+bool writableGpuTarget(GLenum target){
+    return target==GL_PIXEL_PACK_BUFFER||target==GL_TRANSFORM_FEEDBACK_BUFFER||
+        target==0x90D2u||target==0x92C0u; // SSBO, atomic counter
+}
+GLuint boundBuffer(GLenum target){
+    GLenum binding=0;
+    switch(target){
+        case GL_ARRAY_BUFFER:binding=GL_ARRAY_BUFFER_BINDING;break;
+        case GL_ELEMENT_ARRAY_BUFFER:binding=GL_ELEMENT_ARRAY_BUFFER_BINDING;break;
+        case GL_COPY_READ_BUFFER:binding=GL_COPY_READ_BUFFER_BINDING;break;
+        case GL_COPY_WRITE_BUFFER:binding=GL_COPY_WRITE_BUFFER_BINDING;break;
+        case GL_PIXEL_PACK_BUFFER:binding=GL_PIXEL_PACK_BUFFER_BINDING;break;
+        case GL_PIXEL_UNPACK_BUFFER:binding=GL_PIXEL_UNPACK_BUFFER_BINDING;break;
+        case GL_TRANSFORM_FEEDBACK_BUFFER:binding=GL_TRANSFORM_FEEDBACK_BUFFER_BINDING;break;
+        case GL_UNIFORM_BUFFER:binding=GL_UNIFORM_BUFFER_BINDING;break;
+        case 0x90D2u:binding=0x90D3u;break;
+        case 0x92C0u:binding=0x92C1u;break;
+        case 0x8F3Fu:binding=0x8F43u;break;
+        case 0x90EEu:binding=0x90EFu;break;
+        default:bm::mirror.invalidateAll();return 0;
+    }
+    GLint id=0;glGetIntegerv(binding,&id);return GLuint(id);
+}
+bool nativeUploadTarget(GLenum target){return target==GL_ARRAY_BUFFER||target==GL_ELEMENT_ARRAY_BUFFER;}
+bool validDrawUsage(GLenum usage){return usage==GL_STATIC_DRAW||usage==GL_DYNAMIC_DRAW||usage==GL_STREAM_DRAW;}
+void observeAllocation(GLenum target,GLsizeiptr size,void const* data,GLenum usage){
+    if(!bm::mirror.active()||bufferMutationDepth!=1)return;
+    auto object=boundBuffer(target);if(!object)return;
+    if(!nativeUploadTarget(target)||size<=0||!validDrawUsage(usage)){
+        bm::mirror.invalidate(object);return;
+    }
+    GLint64 actual=0;glGetBufferParameteri64v(target,GL_BUFFER_SIZE,&actual);
+    if(actual!=size){bm::mirror.invalidate(object);return;}
+    bm::mirror.allocation(bufferContext(),object,std::size_t(size),data);
+}
+void observeSubData(GLenum target,GLintptr offset,GLsizeiptr size,void const* data){
+    if(!bm::mirror.active()||bufferMutationDepth!=1)return;
+    auto object=boundBuffer(target);if(!object)return;
+    if(!nativeUploadTarget(target)||offset<0||size<0){bm::mirror.invalidate(object);return;}
+    bm::mirror.update(bufferContext(),object,std::size_t(offset),std::size_t(size),data);
+}
+#define OPTLEVI_BUFFER_ENTRY(NAME,RESULT,PARAMS,ARGS,BODY) \
+    using NAME##Fn=RESULT (*) PARAMS; \
+    NAME##Fn NAME##Original[2]{}; \
+    RESULT NAME##Call(unsigned slot, OPTLEVI_UNWRAP PARAMS){ \
+        auto original=NAME##Original[slot]; \
+        if(ownedGpuWork())return original ARGS; \
+        BufferMutationGuard guard; BODY \
+    } \
+    RESULT NAME##Direct PARAMS{return NAME##Call(0,OPTLEVI_UNWRAP ARGS);} \
+    RESULT NAME##Resolved PARAMS{return NAME##Call(1,OPTLEVI_UNWRAP ARGS);}
+OPTLEVI_BUFFER_ENTRY(BufferData,void,(GLenum target,GLsizeiptr size,void const* data,GLenum usage),(target,size,data,usage),
+    original(target,size,data,usage);observeAllocation(target,size,data,usage);)
+OPTLEVI_BUFFER_ENTRY(BufferSubData,void,(GLenum target,GLintptr offset,GLsizeiptr size,void const* data),(target,offset,size,data),
+    original(target,offset,size,data);observeSubData(target,offset,size,data);)
+OPTLEVI_BUFFER_ENTRY(DeleteBuffers,void,(GLsizei count,GLuint const* buffers),(count,buffers),
+    if(bm::mirror.ready()&&bufferMutationDepth==1&&buffers&&count>0){
+        if(count>16384)bm::mirror.invalidateAll();
+        else for(GLsizei i=0;i<count;++i)bm::mirror.deleted(bufferContext(),buffers[i]);
+    }
+    original(count,buffers);)
+OPTLEVI_BUFFER_ENTRY(CopyBufferSubData,void,(GLenum read,GLenum write,GLintptr ro,GLintptr wo,GLsizeiptr size),(read,write,ro,wo,size),
+    if(bm::mirror.active()&&bufferMutationDepth==1)bm::mirror.invalidate(boundBuffer(write));
+    original(read,write,ro,wo,size);)
+OPTLEVI_BUFFER_ENTRY(MapBufferRange,void*, (GLenum target,GLintptr offset,GLsizeiptr size,GLbitfield access),(target,offset,size,access),
+    if(bm::mirror.ready()&&bufferMutationDepth==1&&(access&GL_MAP_WRITE_BIT))bm::mirror.taint(boundBuffer(target));
+    return original(target,offset,size,access);)
+OPTLEVI_BUFFER_ENTRY(BindBuffer,void,(GLenum target,GLuint id),(target,id),
+    if(bm::mirror.ready()&&bufferMutationDepth==1&&writableGpuTarget(target))bm::mirror.taint(id);
+    original(target,id);)
+OPTLEVI_BUFFER_ENTRY(BindBufferBase,void,(GLenum target,GLuint index,GLuint id),(target,index,id),
+    if(bm::mirror.ready()&&bufferMutationDepth==1&&writableGpuTarget(target))bm::mirror.taint(id);
+    original(target,index,id);)
+OPTLEVI_BUFFER_ENTRY(BindBufferRange,void,(GLenum target,GLuint index,GLuint id,GLintptr offset,GLsizeiptr size),(target,index,id,offset,size),
+    if(bm::mirror.ready()&&bufferMutationDepth==1&&writableGpuTarget(target))bm::mirror.taint(id);
+    original(target,index,id,offset,size);)
+OPTLEVI_BUFFER_ENTRY(MapBufferOES,void*,(GLenum target,GLenum access),(target,access),
+    if(bm::mirror.ready()&&bufferMutationDepth==1)bm::mirror.taint(boundBuffer(target));
+    return original(target,access);)
+OPTLEVI_BUFFER_ENTRY(BufferStorageEXT,void,(GLenum target,GLsizeiptr size,void const* data,GLbitfield flags),(target,size,data,flags),
+    if(bm::mirror.ready()&&bufferMutationDepth==1)bm::mirror.taint(boundBuffer(target));
+    original(target,size,data,flags);)
+#undef OPTLEVI_BUFFER_ENTRY
 #undef OPTLEVI_UNWRAP
 
 template<class Fn>
@@ -1294,10 +1399,13 @@ unsigned hookEntry(void* library,EntryCoverage& coverage,Fn direct,Fn resolved,F
             coverage.state[i]=std::move(state);
             shaderdiagnostics::record("Hook entry",label+": "+coverage.state[i]);
         };
+        coverage.available[i]=targets[i]!=nullptr;coverage.covered[i]=false;
         if(!targets[i]){setState(original[i]?"installed; latest lookup unavailable":"unavailable");continue;}
         auto existing=std::find_if(installedTargets.begin(),installedTargets.end(),
             [&](HookTarget const& t){return t.address==targets[i];});
         if(existing!=installedTargets.end()){
+            coverage.covered[i]=existing->owner==label||
+                existing->owner==std::string(name)+(i?" [GLES export]":" [EGL resolved]");
             setState(existing->owner==label?"installed":"alias of "+existing->owner);continue;
         }
         // Each detour owns one immutable original slot. A different late
@@ -1309,6 +1417,7 @@ unsigned hookEntry(void* library,EntryCoverage& coverage,Fn direct,Fn resolved,F
         int result=pl::memory::hook(targets[i],reinterpret_cast<void*>(detours[i]),&trampoline);
         if(result==0&&trampoline){
             original[i]=reinterpret_cast<Fn>(trampoline);++count;
+            coverage.covered[i]=true;
             installedTargets.push_back({targets[i],label});
             setState("installed");
         }else{
@@ -1364,6 +1473,51 @@ void installContextHooks(){
     shaderdiagnostics::record("Hooks","Context GLES "+std::to_string(major)+"."+std::to_string(minor)+
         "; OES base vertex="+std::to_string(oes)+" EXT base vertex="+std::to_string(ext)+
         "; additional hooks="+std::to_string(count));
+}
+// Capture-only buffer mutation hooks. If even one available mutation
+// entrypoint is not covered, leave the mirror disabled rather than reuse
+// potentially stale bytes. Only core GLES and advertised extensions.
+void installBufferHooks(){
+    static bool attempted=false;
+    std::lock_guard lock(installMu);
+    if(attempted||!glesLibrary||eglGetCurrentContext()==EGL_NO_CONTEXT||
+       !captureRequested()||!exactBedrockBuild)return;
+    attempted=true;
+    GLint n=0;glGetIntegerv(GL_NUM_EXTENSIONS,&n);
+    bool mapOes=false,storageExt=false,unknownDsa=false;
+    for(GLint i=0;i<n&&i<4096;++i){
+        auto raw=reinterpret_cast<char const*>(glGetStringi(GL_EXTENSIONS,GLuint(i)));
+        if(!raw)continue;
+        std::string_view name(raw);
+        mapOes|=name=="GL_OES_mapbuffer";
+        storageExt|=name=="GL_EXT_buffer_storage";
+        unknownDsa|=name=="GL_EXT_direct_state_access";
+    }
+    unsigned count=0;
+    count+=hookEntry(glesLibrary,coverageBufferData,BufferDataDirect,BufferDataResolved,BufferDataOriginal);
+    count+=hookEntry(glesLibrary,coverageBufferSubData,BufferSubDataDirect,BufferSubDataResolved,BufferSubDataOriginal);
+    count+=hookEntry(glesLibrary,coverageDeleteBuffers,DeleteBuffersDirect,DeleteBuffersResolved,DeleteBuffersOriginal);
+    count+=hookEntry(glesLibrary,coverageCopyBufferSubData,CopyBufferSubDataDirect,CopyBufferSubDataResolved,CopyBufferSubDataOriginal);
+    count+=hookEntry(glesLibrary,coverageMapBufferRange,MapBufferRangeDirect,MapBufferRangeResolved,MapBufferRangeOriginal);
+    count+=hookEntry(glesLibrary,coverageBindBuffer,BindBufferDirect,BindBufferResolved,BindBufferOriginal);
+    count+=hookEntry(glesLibrary,coverageBindBufferBase,BindBufferBaseDirect,BindBufferBaseResolved,BindBufferBaseOriginal);
+    count+=hookEntry(glesLibrary,coverageBindBufferRange,BindBufferRangeDirect,BindBufferRangeResolved,BindBufferRangeOriginal);
+    if(mapOes)count+=hookEntry(glesLibrary,coverageMapBufferOES,MapBufferOESDirect,MapBufferOESResolved,MapBufferOESOriginal);
+    if(storageExt)count+=hookEntry(glesLibrary,coverageBufferStorageEXT,BufferStorageEXTDirect,BufferStorageEXTResolved,BufferStorageEXTOriginal);
+    auto complete=[](EntryCoverage const& e){
+        return (e.available[0]||e.available[1])&&
+            (!e.available[0]||e.covered[0])&&(!e.available[1]||e.covered[1]);
+    };
+    bool ready=!unknownDsa;
+    for(auto const* entry:{&coverageBufferData,&coverageBufferSubData,&coverageDeleteBuffers,&coverageCopyBufferSubData,
+        &coverageMapBufferRange,&coverageBindBuffer,&coverageBindBufferBase,&coverageBindBufferRange})ready&=complete(*entry);
+    if(mapOes)ready&=complete(coverageMapBufferOES);
+    if(storageExt)ready&=complete(coverageBufferStorageEXT);
+    bm::mirror.configure(ready);
+    hookCount.fetch_add(count);
+    shaderdiagnostics::record("Native buffer mirror",ready?
+        "Complete mutation hook coverage; CPU uploads and asynchronous snapshots enabled":
+        "Mutation hook coverage incomplete; synchronous fallback prohibited");
 }
 }
 
@@ -1644,6 +1798,7 @@ PresentGuard::PresentGuard(){
         }
     }
     if(++buildProbeFrames>=180)buildProbeFrames=0;
+    installBufferHooks();
     auto ctx=eglGetCurrentContext();auto surface=eglGetCurrentSurface(EGL_DRAW);
     // Record a remaining candidate for diagnostics, not as a phase barrier.
     // The default framebuffer can already contain HUD or postprocessing.
@@ -1667,7 +1822,8 @@ PresentGuard::PresentGuard(){
         current+="\n"+renderStageReport();
         current+="\nNative camera samples="+std::to_string(cameraSamples.load())+
             "; celestial samples="+std::to_string(environmentSamples.load())+
-            "\nNative materials: "+nativematerial::registry.queryReport();
+            "\nNative materials: "+nativematerial::registry.queryReport()+
+            "\nNative geometry source: "+bm::mirror.report();
         current+="\n"+worldThreadCorrelation.report();
         current+="\n"+frame.geometrySurvey.report();
         if(!frame.markerCount)current+="\nNo verified OptLevi phase-marker material was observed.";

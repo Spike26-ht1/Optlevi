@@ -10,11 +10,35 @@
 #include "ShaderMeshMapping.h"
 #include "ShaderPackUniforms.h"
 #include "ShaderReplayBudget.h"
+#include "ShaderNativeBufferMirror.h"
 #include <cassert>
 #include <iostream>
 #include <thread>
 int main(){
     using namespace modmenu::android::shaderdiagnostics;
+    {
+        namespace bm=modmenu::android::shaderbridge::buffermirror;
+        bm::Mirror mirror;mirror.configure(true);mirror.beginFrame(1,true);
+        unsigned char first[]={1,2,3,4},next[]={9,8};
+        std::vector<unsigned char> out;
+        mirror.allocation(1,7,4,first);
+        assert(mirror.read(1,7,1,2,out)&&out==std::vector<unsigned char>({2,3}));
+        auto old=mirror.ticket(1,7);
+        mirror.update(1,7,1,2,next);
+        assert(!mirror.complete(old,first,4));
+        assert(mirror.read(1,7,0,4,out)&&out==std::vector<unsigned char>({1,9,8,4}));
+        auto stale=mirror.ticket(1,7);
+        mirror.invalidate(7);assert(!mirror.read(1,7,0,1,out)&&!mirror.current(stale));
+        auto staged=mirror.ticket(1,7);assert(mirror.complete(staged,first,4));
+        mirror.taint(7);assert(!mirror.read(1,7,0,1,out)&&!mirror.ticket(1,7).id);
+        mirror.deleted(2,7);assert(!mirror.ticket(1,7).id);
+        mirror.deleted(1,7);assert(mirror.ticket(1,7).id);
+        mirror.allocation(1,7,4,first);mirror.allocation(2,7,4,next);
+        assert(!mirror.read(1,7,0,1,out));
+        auto beforeContext=mirror.ticket(1,7);mirror.beginFrame(2,true);
+        assert(!mirror.current(beforeContext)&&!mirror.read(2,7,0,1,out));
+        mirror.beginFrame(2,false);assert(!mirror.active());
+    }
     {
         namespace rb=modmenu::android::shaderbridge::replaybudget;
         rb::FrameBudget budget;
