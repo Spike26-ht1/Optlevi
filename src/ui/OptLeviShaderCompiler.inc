@@ -90,8 +90,12 @@ static void optLowerLegacyCalls(std::string& source){
     static const std::pair<char const*,char const*> rules[]={
         {"texture2D","texture"},{"textureCube","texture"},
         {"texture2DProj","textureProj"},{"texture2DGradARB","textureGrad"},
+        {"texture2DGrad","textureGrad"},{"textureCubeGradARB","textureGrad"},
+        {"texture2DProjGradARB","textureProjGrad"},{"texture2DProjGrad","textureProjGrad"},
         {"texture2DLod","optTexture2DLod"},{"texture2DLodARB","optTexture2DLod"},
-        {"shadow2D","optShadow2D"}
+        {"textureCubeLod","optTexture2DLod"},{"textureCubeLodARB","optTexture2DLod"},
+        {"texture2DProjLod","optTextureProjLod"},{"texture2DProjLodARB","optTextureProjLod"},
+        {"shadow2D","optShadow2D"},{"shadow2DProj","optShadow2DProj"}
     };
     for(auto const& rule:rules)optRewriteToken(source,rule.first,rule.second,OptRewriteKind::Call);
 }
@@ -134,7 +138,9 @@ precision highp sampler2DShadow;
 #define MC_VERSION 12100
 #endif
 #define optTexture2DLod(s,u,l) textureLod(s,u,float(l))
+#define optTextureProjLod(s,u,l) textureProjLod(s,u,float(l))
 #define optShadow2D(s,c) vec4(vec3(texture(s,c)),1.0)
+#define optShadow2DProj(s,c) vec4(vec3(textureProj(s,c)),1.0)
 )GLSL";
 }
 

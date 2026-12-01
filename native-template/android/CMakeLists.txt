@@ -48,7 +48,13 @@ set(FMT_DOC OFF CACHE BOOL "" FORCE)
 set(FMT_TEST OFF CACHE BOOL "" FORCE)
 set(FMT_INSTALL OFF CACHE BOOL "" FORCE)
 set(JSON_BuildTests OFF CACHE INTERNAL "")
-FetchContent_MakeAvailable(preloader_android nlohmann_json fmt imgui stb)
+# Match BedrockTools 1.5.12's locked read-only ECS interface.
+FetchContent_Declare(entt
+    GIT_REPOSITORY https://github.com/skypjack/entt.git
+    GIT_TAG v3.16.0
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(preloader_android nlohmann_json fmt imgui stb entt)
 
 FetchContent_GetProperties(preloader_android)
 FetchContent_GetProperties(imgui)
@@ -110,7 +116,7 @@ target_include_directories(${MOD_LIBRARY_NAME} PRIVATE
     "${preloader_android_SOURCE_DIR}/include"
     "${stb_SOURCE_DIR}"
 )
-target_compile_definitions(${MOD_LIBRARY_NAME} PRIVATE MODMENU_BUILDING)
+target_compile_definitions(${MOD_LIBRARY_NAME} PRIVATE MODMENU_BUILDING ENTT_PACKED_PAGE=128 ENTT_SPARSE_PAGE=2048)
 
 target_compile_options(${MOD_LIBRARY_NAME} PRIVATE
     -fvisibility=hidden -fvisibility-inlines-hidden -Wall -Wno-unused-parameter -Wno-unused-function
@@ -123,6 +129,7 @@ target_link_libraries(${MOD_LIBRARY_NAME} PRIVATE
     log android EGL GLESv3
     nlohmann_json::nlohmann_json
     fmt::fmt
+    EnTT::EnTT
 )
 
 if(TARGET preloader)
@@ -149,6 +156,7 @@ add_custom_target(levi_package
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" "${PKG_DIR}/manifest.json"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE" "${PKG_DIR}/LICENSE"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/../THIRD_PARTY_NOTICES.txt" "${PKG_DIR}/THIRD_PARTY_NOTICES.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${entt_SOURCE_DIR}/LICENSE" "${PKG_DIR}/EnTT-LICENSE.txt"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/../PROVENANCE.md" "${PKG_DIR}/PROVENANCE.md"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/../assets/icon.png" "${PKG_DIR}/icon.png"
     COMMAND "${CMAKE_COMMAND}" -E chdir "${PKG_ROOT}" "${CMAKE_COMMAND}" -E tar "cf" "${PKG_FILE}" --format=zip "${MOD_ID}"

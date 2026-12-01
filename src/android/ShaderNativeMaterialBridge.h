@@ -2,6 +2,7 @@
 #include "ShaderNativeCameraBridge.h"
 #include "ShaderMeshMapping.h"
 #include <atomic>
+#include <deque>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -129,6 +130,7 @@ class Registry {
     struct QueryValue {std::string name;nativecamera::Clock::time_point time;};
     std::unordered_map<Cell,QueryValue,CellHash> queried;
     std::unordered_set<Cell,CellHash> requests;
+    std::deque<Cell> requestOrder;
     std::atomic<bool> queryEnabled{false};
     static constexpr std::size_t queryLimit=16384;
     static constexpr auto queryAge=std::chrono::seconds(3);
@@ -138,8 +140,9 @@ public:
         std::lock_guard lock(mu);version=generation();
         std::vector<Cell> out;
         if(!world||!queryEnabled.load())return out;
-        for(auto it=requests.begin();it!=requests.end()&&out.size()<budget;){
-            out.push_back(*it);it=requests.erase(it);
+        while(!requestOrder.empty()&&out.size()<budget){
+            const auto cell=requestOrder.front();requestOrder.pop_front();
+            if(requests.erase(cell))out.push_back(cell);
         }
         return out;
     }
@@ -166,7 +169,7 @@ public:
     void worldChanged(std::uintptr_t w,std::uintptr_t d){
         std::lock_guard lock(mu);
         if(w==world&&d==dimension)return;
-        blocks.clear();queried.clear();requests.clear();faces=0;world=w;dimension=d;
+        blocks.clear();queried.clear();requests.clear();requestOrder.clear();faces=0;world=w;dimension=d;
         epoch.fetch_add(1,std::memory_order_release);
     }
     void submit(std::uint64_t version,std::vector<Entry> const& data){
@@ -255,7 +258,7 @@ public:
                 auto lookup=queried.find(owner);
                 if(lookup!=queried.end()&&now-lookup->second.time<=queryAge){
                     materialKnown=resolve(lookup->second.name,id);
-                }else if(requests.size()<queryLimit)requests.insert(owner);
+                }else if(requests.size()<queryLimit&&requests.insert(owner).second)requestOrder.push_back(owner);
             }
             if(!materialKnown){
                 if(omitted){++*omitted;continue;}

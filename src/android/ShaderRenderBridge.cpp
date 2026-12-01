@@ -9,6 +9,7 @@
 #include "ShaderBedrockBuildProbe.h"
 #include "ShaderNativeMeshSample.h"
 #include "ShaderNativeCameraBridge.h"
+#include "ShaderNativePlayerBridge.h"
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderNativeBufferMirror.h"
 
@@ -59,6 +60,7 @@ nativecamera::Mailbox clientCameraMailbox;
 std::atomic<unsigned> clientCameraSamples{0},clientCameraFailures{0};
 nativecamera::EnvironmentMailbox environmentMailbox;
 nativecamera::EnvironmentMailbox biomeMailbox;
+nativeplayer::Mailbox playerMailbox;
 std::atomic<std::uintptr_t> currentDimension{0};
 // The verified ClientInstance callback owns world identity once observed.
 std::atomic<bool> clientWorldAuthority{false};
@@ -152,7 +154,7 @@ struct WorldGetters {
     float(*lightning)(void*,float)=nullptr;
 } worldGetters;
 void clearClientWorld(){
-    clientCameraMailbox.clear();environmentMailbox.clear();biomeMailbox.clear();
+    clientCameraMailbox.clear();environmentMailbox.clear();biomeMailbox.clear();playerMailbox.clear();
     std::lock_guard lock(worldIdentityMu);
     if(clientWorldAuthority.load(std::memory_order_relaxed)){
         currentDimension.store(0,std::memory_order_release);
@@ -190,6 +192,7 @@ bool clientUpdateObserver(void* client,bool a,bool b){
         nativematerial::registry.worldChanged(level,dimension);
     }
     clientWorldSamples.fetch_add(1,std::memory_order_relaxed);
+    playerMailbox.publish(nativeplayer::sample(player,dimension));
     // The actual Level and Dimension from the local Player are independent
     // of time/weather availability. Service missing block identities from
     // the dimension's region rather than a transient RenderLevel argument.
@@ -202,15 +205,22 @@ bool clientUpdateObserver(void* client,bool a,bool b){
         if(!biome.biome.empty()){biomeMailbox.publish(biome);++nativeBiomeSamples;}
         else biomeMailbox.clear();
     }else biomeMailbox.clear();
-    if(!worldGetters.ticks||!worldGetters.timeOfDay||!worldGetters.rain||!worldGetters.lightning||
+    if(!worldGetters.ticks||!worldGetters.timeOfDay||
        !nativecamera::readSelf(dimension,0x1b8,&weather,sizeof(weather))||!weather){
         ++environmentReadFailures;environmentMailbox.clear();return result;
     }
     auto* d=reinterpret_cast<void*>(dimension);
     auto* w=reinterpret_cast<void*>(weather);
+    // BedrockTools SDK Weather current rain/lightning fields (0x38/0x44).
+    // If native getters are unavailable, read current values at tick delta 1.
+    float rain=0,lightning=0;
+    const bool rainOk=worldGetters.rain?(rain=worldGetters.rain(w,1.0f),true):
+        nativecamera::readSelf(weather,0x38,&rain,sizeof(rain));
+    const bool lightningOk=worldGetters.lightning?(lightning=worldGetters.lightning(w,1.0f),true):
+        nativecamera::readSelf(weather,0x44,&lightning,sizeof(lightning));
     nativecamera::Environment env;
-    if(nativecamera::environment(worldGetters.ticks(reinterpret_cast<void*>(level)),
-        worldGetters.timeOfDay(d,1.0f),worldGetters.rain(w,1.0f),worldGetters.lightning(w,1.0f),env)){
+    if(rainOk&&lightningOk&&nativecamera::environment(worldGetters.ticks(reinterpret_cast<void*>(level)),
+        worldGetters.timeOfDay(d,1.0f),rain,lightning,env)){
         env.dimension=dimension;
         environmentMailbox.publish(env);++environmentSamples;
     }else{++environmentInvalid;environmentMailbox.clear();}
@@ -790,6 +800,22 @@ void captureNativeJavaCamera(GLuint program){
             integer("worldTime",env->ticks);integer("worldDay",env->day);integer("moonPhase",env->moon);
             if(publishWorldUniforms(values,error))frame.captureCount+=unsigned(values.size());
             else note("Native time/weather handoff: "+error);
+        }
+        if(auto player=playerMailbox.latest(dimension)){
+            std::vector<WorldUniform> values;
+            auto absent=[&](char const* name){
+                WorldUniform u;u.name=name;u.glType=GL_FLOAT;u.floats[0]=0;values.push_back(u);
+            };
+            if(player->observed){
+                if(!player->blindness)absent("blindness");
+                if(!player->nightVision&&!player->conduit)absent("nightVision");
+                if(!player->darkness){absent("darknessFactor");absent("darknessLightFactor");}
+            }
+            if(player->hurtTicks){
+                WorldUniform u;u.name="is_hurt";u.glType=GL_BOOL;u.ints[0]=*player->hurtTicks>0;
+                values.push_back(u);
+            }
+            if(!values.empty()&&publishWorldUniforms(values,error))frame.captureCount+=unsigned(values.size());
         }
         auto biome=biomeMailbox.latest(dimension);
         if(biome&&!biome->biome.empty()&&publishNativeBiome(biome->biome,error)){
@@ -1803,7 +1829,7 @@ void uninstallRenderLevelObserver(){
             target=nullptr;original.store(nullptr,std::memory_order_release);
         }
     };
-    environmentMailbox.clear();biomeMailbox.clear();currentDimension.store(0,std::memory_order_release);
+    environmentMailbox.clear();biomeMailbox.clear();playerMailbox.clear();currentDimension.store(0,std::memory_order_release);
     getBiomeForLookup.store(nullptr,std::memory_order_release);
     getBlockForLookup.store(nullptr,std::memory_order_release);
     plainBlockForLookup.store(nullptr,std::memory_order_release);

@@ -188,6 +188,11 @@ void main(){
     assert(spaced.find("/* target */")!=std::string::npos);
     assert(spaced.find("texture /* call */ (colortex0,uv)")!=std::string::npos);
     assert(spaced.find("gl_FragData [")==std::string::npos);
+    std::string legacyCalls="textureCubeLodARB (cubeMap,dir,2);texture2DProjGradARB(s,u,dx,dy);shadow2DProj(s,u);";
+    optLowerLegacyCalls(legacyCalls);
+    assert(legacyCalls.find("optTexture2DLod (cubeMap,dir,2)")!=std::string::npos);
+    assert(legacyCalls.find("textureProjGrad(s,u,dx,dy)")!=std::string::npos);
+    assert(legacyCalls.find("optShadow2DProj(s,u)")!=std::string::npos);
     auto exact=optTranslateFinal("void main(){float mygl_FragColor=1.0;gl_FragColor=vec4(mygl_FragColor);}");
     assert(exact.find("mygl_FragColor")!=std::string::npos);
     auto extended=optTranslateFullscreenVertex(

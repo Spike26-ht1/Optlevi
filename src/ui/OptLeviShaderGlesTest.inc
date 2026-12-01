@@ -394,13 +394,15 @@ static bool optBuildJavaPipeline(
     // passes. Load actual original vertex/fragment pairs for the adapter.
     // Their active attributes and uniform resources will be reflected on
     // the render thread. The existing combined source budget also covers them.
-    for(auto const* name:{"gbuffers_basic","gbuffers_textured","gbuffers_terrain",
-        "gbuffers_water","gbuffers_entities","gbuffers_entities_translucent",
-        "gbuffers_block","gbuffers_hand","gbuffers_hand_water","gbuffers_skybasic",
+    for(auto const* name:{"gbuffers_basic","gbuffers_line","gbuffers_textured","gbuffers_textured_lit",
+        "gbuffers_terrain","gbuffers_terrain_solid","gbuffers_terrain_cutout",
+        "gbuffers_water","gbuffers_entities","gbuffers_entities_translucent","gbuffers_lightning",
+        "gbuffers_block","gbuffers_block_translucent","gbuffers_particles","gbuffers_particles_translucent",
+        "gbuffers_hand","gbuffers_hand_water","gbuffers_skybasic",
         "gbuffers_skytextured","gbuffers_clouds","gbuffers_weather",
         "gbuffers_armor_glint","gbuffers_beaconbeam","gbuffers_damagedblock",
         "gbuffers_entities_glowing","gbuffers_spidereyes","shadow","shadow_solid",
-        "shadow_cutout","shadow_water","shadow_entities"}){
+        "shadow_cutout","shadow_water","shadow_entities","shadow_block"}){
         std::string member,raw;
         if(!resolve(name,member,raw))continue;
         std::string fragmentSource,vertexSource;

@@ -1258,7 +1258,7 @@ void requestPipeline(std::vector<Pass> passes,std::string label) {
             badImages=true;
         for(auto const& rule:p.customUniforms)if(rule.nodes.empty()||rule.nodes.size()>512)badImages=true;
         if(p.blockRules.size()>32768)badImages=true;
-        if(p.geometryPrograms.size()>24)badImages=true;
+        if(p.geometryPrograms.size()>32)badImages=true;
         std::vector<std::string> names;
         for(auto const& g:p.geometryPrograms){
             if(g.name.empty()||g.name.size()>64||g.vertex.empty()||g.fragment.empty()||
@@ -1692,6 +1692,29 @@ bool captureShadowDepth(unsigned index,unsigned framebuffer,unsigned internalFor
     return captureDepthAttachment(3+index,framebuffer,internalFormat,width,height,error);
 }
 
+// Iris program families; resolve only missing source, never silently hide a
+// compiler failure or a pack's explicit program.enabled decision.
+static std::string_view geometryFallback(std::string_view name){
+    using Pair=std::pair<std::string_view,std::string_view>;
+    static constexpr Pair rules[]={
+        {"gbuffers_line","gbuffers_basic"},{"gbuffers_textured","gbuffers_basic"},
+        {"gbuffers_textured_lit","gbuffers_textured"},{"gbuffers_skybasic","gbuffers_basic"},
+        {"gbuffers_skytextured","gbuffers_textured"},{"gbuffers_clouds","gbuffers_textured"},
+        {"gbuffers_terrain","gbuffers_textured_lit"},{"gbuffers_terrain_solid","gbuffers_terrain"},
+        {"gbuffers_terrain_cutout","gbuffers_terrain"},{"gbuffers_damagedblock","gbuffers_terrain"},
+        {"gbuffers_block","gbuffers_terrain"},{"gbuffers_block_translucent","gbuffers_block"},
+        {"gbuffers_beaconbeam","gbuffers_textured"},{"gbuffers_entities","gbuffers_textured_lit"},
+        {"gbuffers_entities_translucent","gbuffers_entities"},{"gbuffers_lightning","gbuffers_entities"},
+        {"gbuffers_armor_glint","gbuffers_textured"},{"gbuffers_spidereyes","gbuffers_textured"},
+        {"gbuffers_hand","gbuffers_textured_lit"},{"gbuffers_weather","gbuffers_textured_lit"},
+        {"gbuffers_water","gbuffers_terrain"},{"gbuffers_hand_water","gbuffers_hand"},
+        {"gbuffers_particles","gbuffers_textured_lit"},{"gbuffers_particles_translucent","gbuffers_particles"},
+        {"shadow_solid","shadow"},{"shadow_cutout","shadow"},{"shadow_water","shadow"},
+        {"shadow_entities","shadow"},{"shadow_block","shadow"}
+    };
+    for(auto const& rule:rules)if(rule.first==name)return rule.second;
+    return {};
+}
 bool acquireGeometryProgram(std::string const& name,GeometryHandle& result,std::string& error){
     result={};
     if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
@@ -1702,13 +1725,18 @@ bool acquireGeometryProgram(std::string const& name,GeometryHandle& result,std::
         std::lock_guard lock(mu);
         if(pendingAction!=0){error="Java shader selection is changing";return false;}
     }
-    for(size_t i=0;i<geometryNames.size();++i)if(geometryNames[i]==name){
+    auto const& sources=selectedSource.front().geometryPrograms;
+    auto source=sources.end();
+    for(std::string_view candidate=name;!candidate.empty();candidate=geometryFallback(candidate)){
+        source=std::find_if(sources.begin(),sources.end(),[&](auto const& g){return g.name==candidate;});
+        if(source!=sources.end())break;
+    }
+    if(source==sources.end()){error="Java geometry program unavailable: "+name;return false;}
+    if(source->shadow!=(name.rfind("shadow",0)==0)){error="Geometry program family mismatch: "+name;return false;}
+    for(size_t i=0;i<geometryNames.size();++i)if(geometryNames[i]==source->name){
         result=geometryHandles[i];return true;
     }
     if(!preparePackResources(error))return false;
-    auto const& sources=selectedSource.front().geometryPrograms;
-    auto source=std::find_if(sources.begin(),sources.end(),[&](auto const& g){return g.name==name;});
-    if(source==sources.end()){error="Java geometry program unavailable: "+name;return false;}
     if(!source->enabledProbe.empty()){
         Pass metadata;metadata.enabledProbe=source->enabledProbe;
         bool enabled=true;std::uint32_t mip=0,history=0;
@@ -1757,7 +1785,7 @@ bool acquireGeometryProgram(std::string const& name,GeometryHandle& result,std::
     bool gap=false;
     for(auto i:routes){if(i<0)gap=true;else{if(gap)return fail("Noncontiguous geometry route");g.targets.push_back(unsigned(i));}}
     if(g.targets.empty())return fail("No reflected geometry output");
-    geometryNames.push_back(name);geometryHandles.push_back(g);result=std::move(g);return true;
+    geometryNames.push_back(source->name);geometryHandles.push_back(g);result=std::move(g);return true;
 }
 
 bool translateTerrainQuad(std::string const& canonicalName,mesh::State const& states,
