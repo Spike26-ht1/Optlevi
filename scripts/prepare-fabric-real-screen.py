@@ -27,7 +27,7 @@ def main():
     shutil.copy2(INCLUDE,DEST)
     # Both native GPU sprite helpers must be co-located with the included
     # renderer, because the application loads these PNG bytes at runtime.
-    for name in ("OptLeviBedrockAtlas.inc", "OptLeviBedrockTexture.inc", "OptLeviShaderScreen.inc", "OptLeviShaderCatalog.inc", "OptLeviShaderGlesTest.inc", "OptLeviJavaPack.inc"):
+    for name in ("OptLeviBedrockAtlas.inc", "OptLeviBedrockTexture.inc", "OptLeviShaderScreen.inc", "OptLeviShaderCatalog.inc", "OptLeviShaderGlesTest.inc", "OptLeviJavaPack.inc", "OptLeviShaderCompiler.inc"):
         original=ROOT/"src"/"ui"/name
         if not original.is_file():
             raise RuntimeError(f"Bedrock atlas dependency missing: {original}")

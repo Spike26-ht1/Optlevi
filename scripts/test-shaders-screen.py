@@ -52,7 +52,9 @@ assert "glBindFramebuffer(GL_FRAMEBUFFER,GLuint(savedFbo))" in gl
 assert "glUseProgram(GLuint(savedProgram))" in gl
 assert "glViewport(savedViewport[0]" in gl
 assert 'optReadZipShader' in gl
-assert 'optTranslateFinal' in gl
+compiler=(R/"src/ui/OptLeviShaderCompiler.inc").read_text()
+assert '#include "OptLeviShaderCompiler.inc"' in gl and "OptLeviShaderCompiler.inc" in prep
+assert "optTranslateFinal" in compiler and "optShaderTokens" in compiler
 assert "Full Java shader loader" not in ui
 assert "shaderworld::requestPipeline(" in ui
 assert "Activate NativeFX (Mobile)" in ui

@@ -135,10 +135,8 @@ with TemporaryDirectory() as d:
 # without requiring Android or copying copyrighted shader pack contents.
 with TemporaryDirectory() as d:
     tmp = Path(d)
-    code = (ROOT / "src/ui/OptLeviShaderGlesTest.inc").read_text()
-    begin = code.index("static void optReplaceAll(")
-    end = code.index("static bool optLoadCompositeTextures(")
-    (tmp / "translate.inc").write_text(code[begin:end])
+    # Use the production compiler module directly, no extraction from UI code.
+    (tmp / "translate.inc").write_text((ROOT / "src/ui/OptLeviShaderCompiler.inc").read_text())
     (tmp / "translate.cpp").write_text(r'''
 #include <algorithm>
 #include <cassert>

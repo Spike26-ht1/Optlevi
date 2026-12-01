@@ -10,7 +10,8 @@ harness=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.As
              and any(isinstance(t,ast.Name) and t.id=="HARNESS" for t in n.targets))
 prefix=harness.split("int main(int argc",1)[0]
 source=(root/"src/ui/OptLeviShaderGlesTest.inc").read_text()
-loader=source[source.index("static void optReplaceAll("):source.index("static GLuint optCompile(")]
+loader=source[source.index('#include "OptLeviShaderCompiler.inc"'):source.index("static GLuint optCompile(")]
+loader=loader.replace('#include "OptLeviShaderCompiler.inc"', '#include "src/ui/OptLeviShaderCompiler.inc"',1)
 with TemporaryDirectory() as folder:
     tmp=Path(folder)
     header="""
