@@ -58,11 +58,13 @@ nativecamera::Mailbox cameraMailbox;
 nativecamera::Mailbox clientCameraMailbox;
 std::atomic<unsigned> clientCameraSamples{0},clientCameraFailures{0};
 nativecamera::EnvironmentMailbox environmentMailbox;
+nativecamera::EnvironmentMailbox biomeMailbox;
 std::atomic<std::uintptr_t> currentDimension{0};
 // The verified ClientInstance callback owns world identity once observed.
 std::atomic<bool> clientWorldAuthority{false};
 std::mutex worldIdentityMu;
-std::atomic<unsigned> clientWorldSamples{0},materialQueriesServiced{0};
+std::atomic<unsigned> clientWorldSamples{0},materialQueriesServiced{0},nativeBiomeSamples{0};
+std::atomic<unsigned> rendererCameraMatches{0},clientCameraMatches{0},cameraConflicts{0};
 using GetBlockFn=const void*(*)(void*,const nativematerial::Cell*,std::int32_t);
 using GetPlainBlockFn=const void*(*)(void*,const nativematerial::Cell&);
 using GetBiomeFn=void*(*)(void*,const nativematerial::Cell&);
@@ -114,16 +116,15 @@ void serviceMaterialQueries(std::uintptr_t region){
 // on the same client callback that owns the world data. This follows
 // BedrockTools DebugMenu with the loaded-chunk and height checks from
 // Immersive Storms. No native object is retained across threads.
-std::string samplePlayerBiome(void* player,std::uintptr_t dimension){
+std::string samplePlayerBiome(void* player,std::uintptr_t region){
     auto getBiome=getBiomeForLookup.load(std::memory_order_acquire);
-    if(!getBiome||!player||!dimension)return {};
-    std::uintptr_t state=0,region=0,vtable=0,chunkFn=0;
+    if(!getBiome||!player||!region)return {};
+    std::uintptr_t state=0,vtable=0,chunkFn=0;
     std::array<float,3> position{};
     std::int16_t low=0,high=0;
     if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x228,&state,sizeof(state))||
        !nativecamera::readSelf(state,0,position.data(),sizeof(position))||
        !nativecamera::validEye({position[0],position[1],position[2]})||
-       !nativecamera::readSelf(dimension,0xd0,&region,sizeof(region))||
        !nativecamera::readSelf(region,0x42,&low,sizeof(low))||
        !nativecamera::readSelf(region,0x40,&high,sizeof(high))||low>=high||
        !nativecamera::readSelf(region,0,&vtable,sizeof(vtable))||
@@ -151,7 +152,7 @@ struct WorldGetters {
     float(*lightning)(void*,float)=nullptr;
 } worldGetters;
 void clearClientWorld(){
-    clientCameraMailbox.clear();environmentMailbox.clear();
+    clientCameraMailbox.clear();environmentMailbox.clear();biomeMailbox.clear();
     std::lock_guard lock(worldIdentityMu);
     if(clientWorldAuthority.load(std::memory_order_relaxed)){
         currentDimension.store(0,std::memory_order_release);
@@ -192,8 +193,15 @@ bool clientUpdateObserver(void* client,bool a,bool b){
     // The actual Level and Dimension from the local Player are independent
     // of time/weather availability. Service missing block identities from
     // the dimension's region rather than a transient RenderLevel argument.
-    if(nativecamera::readSelf(dimension,0xd0,&region,sizeof(region))&&region)
+    if(nativecamera::readSelf(dimension,0xd0,&region,sizeof(region))&&region){
         serviceMaterialQueries(region);
+        // Biome does not depend on the celestial clock conversion. Keep
+        // independent evidence so invalid weather cannot hide a real biome.
+        nativecamera::Environment biome;
+        biome.dimension=dimension;biome.biome=samplePlayerBiome(player,region);
+        if(!biome.biome.empty()){biomeMailbox.publish(biome);++nativeBiomeSamples;}
+        else biomeMailbox.clear();
+    }else biomeMailbox.clear();
     if(!worldGetters.ticks||!worldGetters.timeOfDay||!worldGetters.rain||!worldGetters.lightning||
        !nativecamera::readSelf(dimension,0x1b8,&weather,sizeof(weather))||!weather){
         ++environmentReadFailures;environmentMailbox.clear();return result;
@@ -204,7 +212,6 @@ bool clientUpdateObserver(void* client,bool a,bool b){
     if(nativecamera::environment(worldGetters.ticks(reinterpret_cast<void*>(level)),
         worldGetters.timeOfDay(d,1.0f),worldGetters.rain(w,1.0f),worldGetters.lightning(w,1.0f),env)){
         env.dimension=dimension;
-        env.biome=samplePlayerBiome(player,dimension);
         environmentMailbox.publish(env);++environmentSamples;
     }else{++environmentInvalid;environmentMailbox.clear();}
     return result;
@@ -436,7 +443,7 @@ struct Frame {
     EGLSurface surface=EGL_NO_SURFACE;
     bool inPresent=false;
     bool terrainCandidate=false;
-    nativecamera::FrameMatch cameraMatch;
+    nativecamera::FrameMatch cameraMatch,clientCameraMatch;
     bool cameraPublished=false;
     unsigned cameraAttempts=0;
     bool worldClearSeen=false,depthBoundaryAttempted=false;
@@ -731,8 +738,8 @@ void captureNativeJavaCamera(GLuint program){
        nativeDrawObserver.load(std::memory_order_acquire))return;
     ++frame.cameraAttempts;
     auto sample=cameraMailbox.latest();
-    if(!sample)sample=clientCameraMailbox.latest();
-    if(!sample)return;
+    auto clientSample=clientCameraMailbox.latest();
+    if(!sample&&!clientSample)return;
     camera::Matrix model{},view{},projection{};
     bool hasModel=false,hasView=false,hasProjection=false;
     GLint count=0;glGetProgramiv(program,GL_ACTIVE_UNIFORMS,&count);
@@ -751,13 +758,26 @@ void captureNativeJavaCamera(GLuint program){
         if(loc>=0){glGetUniformfv(program,loc,target->data());*flag=true;}
     }
     if(!hasModel||!hasView||!hasProjection)return;
-    camera::FrameCamera verified;
-    if(!frame.cameraMatch.observe(*sample,model,view,projection,verified))return;
+    camera::FrameCamera rendererVerified{},clientVerified{},verified{};
+    // Independently correlate both native sources. A fresh-but-incorrect
+    // RenderLevel sample must not mask a valid ClientInstance camera.
+    const bool rendererMatch=sample&&frame.cameraMatch.observe(*sample,model,view,projection,rendererVerified);
+    const bool clientMatch=clientSample&&frame.clientCameraMatch.observe(*clientSample,model,view,projection,clientVerified);
+    if(!rendererMatch&&!clientMatch)return;
+    if(rendererMatch&&clientMatch){
+        for(unsigned i=0;i<3;++i)if(std::abs(rendererVerified.eye[i]-clientVerified.eye[i])>0.125){
+            ++cameraConflicts;frame.cameraMatch.reset();frame.clientCameraMatch.reset();return;
+        }
+    }
+    const bool useClient=clientMatch&&(!rendererMatch||clientSample->time>sample->time);
+    verified=useClient?clientVerified:rendererVerified;
+    if(useClient)++clientCameraMatches;else ++rendererCameraMatches;
     std::string error;
     if(publishJavaCamera(verified.eye,verified.view,verified.projection,error)){
         frame.cameraPublished=true;frame.captureCount+=7;
         note("Native absolute camera linked to current GLES terrain matrices (two subchunk origins)");
-        auto env=environmentMailbox.latest(currentDimension.load(std::memory_order_acquire));
+        const auto dimension=currentDimension.load(std::memory_order_acquire);
+        auto env=environmentMailbox.latest(dimension);
         if(env){
             std::vector<WorldUniform> values;
             auto real=[&](char const* name,float value){
@@ -770,9 +790,10 @@ void captureNativeJavaCamera(GLuint program){
             integer("worldTime",env->ticks);integer("worldDay",env->day);integer("moonPhase",env->moon);
             if(publishWorldUniforms(values,error))frame.captureCount+=unsigned(values.size());
             else note("Native time/weather handoff: "+error);
-            if(!env->biome.empty()&&publishNativeBiome(env->biome,error)){
-                ++frame.captureCount;note("Native biome: "+env->biome);
-            }
+        }
+        auto biome=biomeMailbox.latest(dimension);
+        if(biome&&!biome->biome.empty()&&publishNativeBiome(biome->biome,error)){
+            ++frame.captureCount;note("Native biome: "+biome->biome);
         }
     }else note("Native camera handoff: "+error);
 }
@@ -1782,7 +1803,7 @@ void uninstallRenderLevelObserver(){
             target=nullptr;original.store(nullptr,std::memory_order_release);
         }
     };
-    environmentMailbox.clear();currentDimension.store(0,std::memory_order_release);
+    environmentMailbox.clear();biomeMailbox.clear();currentDimension.store(0,std::memory_order_release);
     getBiomeForLookup.store(nullptr,std::memory_order_release);
     getBlockForLookup.store(nullptr,std::memory_order_release);
     plainBlockForLookup.store(nullptr,std::memory_order_release);
@@ -1872,6 +1893,9 @@ PresentGuard::PresentGuard(){
         current+="\nNative world source: clientAuthority="+std::to_string(clientWorldAuthority.load())+
             " clientWorldSamples="+std::to_string(clientWorldSamples.load())+
             " materialQueriesServiced="+std::to_string(materialQueriesServiced.load());
+        current+="\nNative source correlation: rendererMatches="+std::to_string(rendererCameraMatches.load())+
+            " clientMatches="+std::to_string(clientCameraMatches.load())+
+            " conflicts="+std::to_string(cameraConflicts.load())+" biomeSamples="+std::to_string(nativeBiomeSamples.load());
         current+="\nNative mesher source: builders="+std::to_string(meshBuildCalls.load())+
             " blocks="+std::to_string(tessBlockCalls.load())+" capturedVertices="+std::to_string(tessVertexCalls.load())+
             " invalidCell="+std::to_string(tessCellFailures.load())+" missingName="+std::to_string(tessNameFailures.load())+
@@ -1910,7 +1934,7 @@ PresentGuard::PresentGuard(){
     frame.terrainCandidate=false;frame.terrainEffectReport.clear();
     frame.programSignatures.clear();frame.drawEvidence.clear();frame.trace.reset();
     frame.geometrySurvey.reset();
-    frame.cameraMatch.reset();frame.cameraPublished=false;frame.cameraAttempts=0;
+    frame.cameraMatch.reset();frame.clientCameraMatch.reset();frame.cameraPublished=false;frame.cameraAttempts=0;
     frame.worldClearSeen=false;frame.depthBoundaryAttempted=false;frame.worldClearFbo=0;frame.worldClearProgram=0;
     frame.transformEvidence.clear();frame.transformSamples=0;
 }
