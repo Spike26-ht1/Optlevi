@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -115,6 +116,19 @@ struct CachedTerrainMesh {
     int count=0;
 };
 std::vector<CachedTerrainMesh> terrainMeshes;
+// The observed native path does not have a stable chunk mesh token yet.
+// Cache the *exact translated vertex/index content*, not a guessed native
+// GL name or a position. Always revalidate current materials before reuse.
+struct ObservedMeshCacheEntry {
+    CachedTerrainMesh mesh;
+    std::vector<mesh::JavaVertex> vertices;
+    std::vector<std::uint32_t> indices;
+    std::uint64_t hash=0,lastFrame=0;
+    unsigned mask=0;
+};
+constexpr std::uint64_t kObservedMeshCacheLimit=8ull*1024*1024;
+std::vector<ObservedMeshCacheEntry> observedMeshCache;
+std::uint64_t observedMeshCacheBytes=0,observedMeshHits=0,observedMeshMisses=0;
 std::uint64_t nextTerrainToken=1;
 void deleteTerrainBuffers(CachedTerrainMesh const& m){
     if(m.vao)glDeleteVertexArrays(1,&m.vao);
@@ -122,8 +136,13 @@ void deleteTerrainBuffers(CachedTerrainMesh const& m){
     if(m.ebo)glDeleteBuffers(1,&m.ebo);
 }
 void clearTerrainMeshes(bool deleteNames){
-    if(deleteNames)for(auto const& m:terrainMeshes)deleteTerrainBuffers(m);
-    terrainMeshes.clear();terrainMeshBytes=0;
+    if(deleteNames){
+        for(auto const& m:terrainMeshes)deleteTerrainBuffers(m);
+        for(auto const& entry:observedMeshCache)deleteTerrainBuffers(entry.mesh);
+    }
+    terrainMeshes.clear();observedMeshCache.clear();
+    observedMeshCacheBytes=terrainMeshBytes=0;
+    observedMeshHits=observedMeshMisses=0;
 }
 std::uint64_t depthBytes(){
     std::uint64_t bytes=0;
@@ -2593,6 +2612,61 @@ static bool uploadMappedTerrainMesh(std::vector<mesh::JavaVertex> const& vertice
     result.bytes=bytes;result.count=int(indices.size());return true;
 }
 
+// GPU uploads are expensive even for a small partial terrain batch. A
+// content-addressed, byte-verified LRU reuses immutable VAOs and buffers
+// across frames while preserving block edits and shader material changes.
+// Entries used in this frame are pinned until its shadow/scene draws end.
+static bool acquireObservedMesh(std::vector<mesh::JavaVertex> const& vertices,
+    std::vector<std::uint32_t> const& indices,unsigned mask,std::uint64_t frameId,
+    CachedTerrainMesh& result,bool& retained,std::string& error){
+    retained=false;
+    static_assert(sizeof(mesh::JavaVertex)==34*sizeof(float),"JavaVertex must be packed floats");
+    const auto vb=vertices.size()*sizeof(mesh::JavaVertex);
+    const auto ib=indices.size()*sizeof(std::uint32_t);
+    const auto bytes=std::uint64_t(vb)+ib;
+    if(!vb||!ib||!frameId){error="Invalid observed mesh cache input";return false;}
+    std::uint64_t hash=14695981039346656037ull;
+    auto mix=[&](void const* data,std::size_t size){
+        auto p=static_cast<unsigned char const*>(data);
+        for(std::size_t i=0;i<size;++i){hash^=p[i];hash*=1099511628211ull;}
+    };
+    mix(vertices.data(),vb);mix(indices.data(),ib);
+    for(auto& entry:observedMeshCache){
+        if(entry.hash!=hash||entry.mask!=mask||entry.vertices.size()!=vertices.size()||
+           entry.indices.size()!=indices.size())continue;
+        // A hash match alone is never proof of geometry identity.
+        if(std::memcmp(entry.vertices.data(),vertices.data(),vb)||
+           std::memcmp(entry.indices.data(),indices.data(),ib))continue;
+        entry.lastFrame=frameId;result=entry.mesh;retained=true;++observedMeshHits;
+        error.clear();return true;
+    }
+    ++observedMeshMisses;
+    if(bytes<=kObservedMeshCacheLimit){
+        while(observedMeshCacheBytes+bytes>kObservedMeshCacheLimit||observedMeshCache.size()>=256){
+            auto oldest=observedMeshCache.end();
+            for(auto it=observedMeshCache.begin();it!=observedMeshCache.end();++it)
+                if(it->lastFrame!=frameId&&(oldest==observedMeshCache.end()||it->lastFrame<oldest->lastFrame))oldest=it;
+            if(oldest==observedMeshCache.end())break;
+            deleteTerrainBuffers(oldest->mesh);
+            observedMeshCacheBytes-=oldest->mesh.bytes;terrainMeshBytes-=oldest->mesh.bytes;
+            observedMeshCache.erase(oldest);
+        }
+        if(observedMeshCacheBytes+bytes<=kObservedMeshCacheLimit&&observedMeshCache.size()<256){
+            ObservedMeshCacheEntry entry;
+            entry.hash=hash;entry.mask=mask;entry.lastFrame=frameId;
+            // If host allocation fails, fall back to a temporary owned mesh.
+            bool copied=false;
+            try{entry.vertices=vertices;entry.indices=indices;observedMeshCache.reserve(observedMeshCache.size()+1);copied=true;}
+            catch(...){}
+            if(copied&&uploadMappedTerrainMesh(vertices,indices,GL_STATIC_DRAW,mask,entry.mesh,error)){
+                result=entry.mesh;observedMeshCacheBytes+=entry.mesh.bytes;terrainMeshBytes+=entry.mesh.bytes;
+                observedMeshCache.push_back(std::move(entry));retained=true;error.clear();return true;
+            }
+        }
+    }
+    return uploadMappedTerrainMesh(vertices,indices,GL_STREAM_DRAW,mask,result,error);
+}
+
 static bool uploadTerrainMesh(std::vector<TerrainQuad> const& faces,GLenum usage,
     CachedTerrainMesh& result,std::string& error){
     if(faces.empty()||faces.size()>16384){error="Unsupported terrain batch size";return false;}
@@ -2706,7 +2780,7 @@ struct TerrainReplayState {
     GLuint fbo=0,depth=0;
     std::vector<GLuint> colors;
     ObservedTerrainBuffers info;
-    std::uint64_t bytes=0,queuedBytes=0;
+    std::uint64_t bytes=0,queuedBytes=0,transientBytes=0;
     bool rejected=false,graph=false,executed=false,graphOk=false,livePresented=false;
     bool depthMatchConfirmed=false;
     unsigned skipped=0,skippedFaces=0;
@@ -2757,7 +2831,7 @@ void releaseTerrainReplay(){
         if(!r.colors.empty())glDeleteTextures(GLsizei(r.colors.size()),r.colors.data());
         for(auto const& m:r.meshes)deleteTerrainBuffers(m);
     }
-    terrainMeshBytes-=std::min(terrainMeshBytes,r.queuedBytes);
+    terrainMeshBytes-=std::min(terrainMeshBytes,r.transientBytes);
     r={};
 }
 bool readNativeMatrix(GLuint program,char const* name,shaderbridge::camera::Matrix& matrix){
@@ -3082,13 +3156,16 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         auto bytes=std::uint64_t(vertices.size())*sizeof(mesh::JavaVertex)+indices.size()*sizeof(std::uint32_t);
         if(r.queuedBytes+bytes>kTerrainMeshLimit)return fail("Terrain graph mesh budget exceeded");
         CachedTerrainMesh temporary;
-        if(!uploadMappedTerrainMesh(vertices,indices,GL_STREAM_DRAW,needsMaterial?0x1ffu:geometricMask,temporary,error))return fail(error);
+        bool retained=false;
+        if(!acquireObservedMesh(vertices,indices,needsMaterial?0x1ffu:geometricMask,
+            replayFrameSerial,temporary,retained,error))return fail(error);
         draw.vao=temporary.vao;draw.count=temporary.count;draw.indexType=GL_UNSIGNED_INT;
         batch.geometry=draw;
         auto caster=draw;caster.program="shadow";
         // Keep the camera matrices needed by pack uniforms, but the legacy
         // gl_ModelViewProjectionMatrix is replaced by renderShadowScene.
-        r.meshes.push_back(temporary);r.queuedBytes+=temporary.bytes;terrainMeshBytes+=temporary.bytes;
+        r.queuedBytes+=temporary.bytes;
+        if(!retained){r.meshes.push_back(temporary);r.transientBytes+=temporary.bytes;terrainMeshBytes+=temporary.bytes;}
         if(blended){r.scene.translucent.push_back(std::move(batch));r.scene.shadowTranslucent.push_back(std::move(caster));}
         else{r.scene.opaque.push_back(std::move(batch));r.scene.shadowOpaque.push_back(std::move(caster));}
         r.info.width=draw.width;r.info.height=draw.height;
@@ -3921,7 +3998,9 @@ void beforeSwap(int width,int height) {
         (terrainReplay.budget.limited?" limited; ":"; ")+"batches="+std::to_string(terrainReplay.info.batches)+
         " faces="+std::to_string(terrainReplay.info.faces)+
         " skipped batches="+std::to_string(terrainReplay.skipped)+
-        " unmatched faces="+std::to_string(terrainReplay.skippedFaces);
+        " unmatched faces="+std::to_string(terrainReplay.skippedFaces)+
+        "; mesh cache hits="+std::to_string(observedMeshHits)+" misses="+std::to_string(observedMeshMisses)+
+        " bytes="+std::to_string(observedMeshCacheBytes);
     if(!candidateOk&&!terrainReplay.lastError.empty())
         candidateError+="; last draw: "+terrainReplay.lastError;
     if(terrainReplay.fbo&&terrainReplay.info.batches&&!terrainReplay.rejected)
