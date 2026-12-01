@@ -249,6 +249,26 @@ int main(int argc,char** argv){
         std::cerr<<"Java program family resolution failed\n";return 4;
     }
     auto pack=optReadPack(argv[1]);std::vector<Pass> passes;std::string error;
+    {
+        std::string fragment;
+        auto modern=R"GLSL(#version 330 core
+/* RENDERTARGETS: 0,3 */
+layout(location=0) out vec4 color;
+layout(location=1) out vec4 normal;
+void main(){color=vec4(0.25,0.5,0.75,1.0);normal=vec4(1.0);}
+)GLSL";
+        if(!optTranslateRoutedComposite(modern,false,fragment,error)){
+            std::cerr<<"Modern fragment translation failed: "<<error<<"\n";return 4;
+        }
+        GLuint program=linkPair("#version 300 es\nvoid main(){gl_Position=vec4(0.0,0.0,0.0,1.0);}",fragment,error);
+        if(!program||glGetFragDataLocation(program,"optRouteTarget0")!=0||
+           glGetFragDataLocation(program,"optRouteTarget3")!=1){
+            if(program)glDeleteProgram(program);
+            std::cerr<<"Modern output reflection failed: "<<error<<"\n";return 4;
+        }
+        glDeleteProgram(program);
+        std::cout<<"Modern desktop vec4 output routing linked on GLES\n";
+    }
     if(!optBuildJavaPipeline(pack,passes,error,argv[2])){
         std::cerr<<"Real pack parser failed: "<<error<<"\n";return 4;
     }

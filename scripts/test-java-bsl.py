@@ -203,6 +203,24 @@ void main(){
     assert(extended.find("GL_ARB_shader_texture_lod")==std::string::npos);
     assert(extended.find("optFullscreenTransform /* preserve */ ()")!=std::string::npos);
     assert(extended.find("optTexture2DLod (s,uv,0)")!=std::string::npos);
+    const std::string modernOutputs=R"GLSL(#version 330 core
+/* RENDERTARGETS: 0,3 */
+layout(location=0) out vec4 color;
+layout(location=1) out highp vec4 material;
+void helper(out vec4 param){param=vec4(1.0);}
+void main(){helper(color);material=vec4(0.5);}
+)GLSL";
+    std::string translatedModern;
+    assert(optTranslateRoutedComposite(modernOutputs,false,translatedModern,error));
+    assert(translatedModern.find("vec4 color;")!=std::string::npos);
+    assert(translatedModern.find("highp vec4 material;")!=std::string::npos);
+    assert(translatedModern.find("helper(out vec4 param)")!=std::string::npos);
+    assert(translatedModern.find("optRouteTarget3=OPTLEVI_COLOR_SLOT_1;")!=std::string::npos);
+    assert(optTranslateRoutedComposite("#version 330 core\nout vec4 color;\nvoid main(){color=vec4(1.0);}",false,translatedModern,error,"optFragColor.a > (0.1)",true));
+    assert(translatedModern.find("OPTLEVI_COLOR_SLOT_0.a > (0.1)")!=std::string::npos);
+    assert(!optTranslateRoutedComposite(modernOutputs,false,translatedModern,error,{},true));
+    assert(!optTranslateRoutedComposite("layout(location=1) out vec4 color;\nvoid main(){color=vec4(1.0);}",false,translatedModern,error));
+    assert(!optTranslateRoutedComposite("out ivec4 color;\nvoid main(){color=ivec4(1);}",false,translatedModern,error));
     std::string probe;
     assert(optBuildEnabledProbe("#define TAA\n/* #define RETRO_FILTER */\n// #define DOF\n", "TAA && !RETRO_FILTER",probe,error));
     assert(probe.find("defined(TAA)")!=std::string::npos);

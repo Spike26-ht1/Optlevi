@@ -6,3 +6,5 @@ This change expands program selection, not native mesh coverage: entities, parti
 
 ## Gold Mine V2 evidence
 The supplied archive contains compiled ESSL_310 shader variants for RenderChunk, Actor, ItemInHand, Sky, SunMoon, Stars, Clouds, Weather, EndPortal and Cubemap. Reflection confirms model arrays, packed terrain UV/lightmap semantics, sky/fog color, separate actor bone transforms and weather-specific inputs. Material families are conservative candidates, not phase proof. Immersive Storms has the same GNU build ID as the OptLevi gate and provides the live client/player renderer/region chain and exact GetBiome ABI. Do-A-Barrel-Roll and libDiagonalConnections have other layout/build evidence; their offsets must not be substituted indiscriminately. No original compiled materials are redistributed or modified.
+
+Modern desktop GLSL scalar vec4 fragment outputs are lowered into conditional, named color-slot globals before routing. Array, integer and interface outputs remain explicitly unsupported. The real host GLES fixture verifies output reflection; this is not a full semantic SPIR-V backend.

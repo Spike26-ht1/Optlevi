@@ -855,6 +855,7 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
     std::vector<Resource> resources;
     std::vector<UniformMapping> uniforms;
     materialcontract::Reflection nativeReflection;
+    GLint nativeSkyColor=-1,nativeFogColor=-1;
     GLint viewProjection=-1,viewPosition=-1,view=-1,projection=-1,atlas=-1,lightmap=-1,mesh=-1;
     bool terrainAtlas=false;
     std::string signature;
@@ -875,6 +876,8 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
         if(name=="s_MatTexture"&&type==GL_SAMPLER_2D)atlas=glGetUniformLocation(GLuint(program),raw);
         if(name=="s_LightMapTexture"&&type==GL_SAMPLER_2D)lightmap=glGetUniformLocation(GLuint(program),raw);
         if(name=="MeshContext")mesh=glGetUniformLocation(GLuint(program),raw);
+        if(name=="SkyColor"&&type==GL_FLOAT_VEC4)nativeSkyColor=glGetUniformLocation(GLuint(program),raw);
+        if(name=="FogColor"&&type==GL_FLOAT_VEC4)nativeFogColor=glGetUniformLocation(GLuint(program),raw);
         terrainAtlas=atlas>=0;
         if(name=="OptLeviDeferred"&&type==GL_INT_VEC2){deferredMarker=glGetUniformLocation(GLuint(program),raw);continue;}
         int deferredIndex=indexOf(name,"s_OptLeviDeferred",16);
@@ -920,9 +923,7 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
     const bool splitTerrain=terrainCandidate&&terrainAtlas&&lightmap>=0&&mesh>=0&&view>=0&&projection>=0;
     // Directly observed sky/fog colors are valid RGB world inputs, not
     // synthetic texture values. Publish only from matching native families.
-    auto publishColor=[&](char const* nativeName,char const* javaName){
-        if(!nativeReflection.u(nativeName))return;
-        GLint location=glGetUniformLocation(GLuint(program),nativeName);
+    auto publishColor=[&](GLint location,char const* javaName){
         if(location<0)return;
         WorldUniform u;u.name=javaName;u.glType=GL_FLOAT_VEC3;
         glGetUniformfv(GLuint(program),location,u.floats.data());
@@ -930,8 +931,8 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
             std::string error;if(publishWorldUniforms({u},error))++frame.captureCount;
         }
     };
-    if(family==materialcontract::Family::Sky)publishColor("SkyColor","skyColor");
-    if(terrainCandidate)publishColor("FogColor","fogColor");
+    if(family==materialcontract::Family::Sky)publishColor(nativeSkyColor,"skyColor");
+    if(terrainCandidate)publishColor(nativeFogColor,"fogColor");
     describeDraw(GLuint(program),call,terrainCandidate);
     if(splitTerrain){
         sampleTerrainTransforms(GLuint(program));

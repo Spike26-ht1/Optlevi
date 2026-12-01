@@ -368,8 +368,7 @@ static bool optBuildJavaPipeline(
             vertex=optTranslateFullscreenVertex(std::move(vertexExpanded));
         }
         std::string translated;
-        if(finalPass)translated=optTranslateComposite(std::move(expanded),1,!vertex.empty());
-        else if(!optTranslateRoutedComposite(std::move(expanded),!vertex.empty(),translated,error)){
+        if(!optTranslateRoutedComposite(std::move(expanded),!vertex.empty(),translated,error,{},finalPass)){
             error=member+": "+error;return false;
         }
         total+=translated.size()+vertex.size()+probe.size();

@@ -336,7 +336,7 @@ static std::string optTranslateBslNumeric(std::string source){
     return source;
 }
 
-static std::string optTranslateFinal(std::string source,bool originalVertex=false) {
+static std::string optTranslateLegacyFragment(std::string source,bool originalVertex=false) {
     source=optStripDesktopDirectives(std::move(source));
     optLowerLegacyCalls(source);
     optReplaceIdentifier(source,"gl_FragColor","optFragColor");
@@ -406,7 +406,7 @@ static bool optParseCompositeTargets(std::string const& source,
 static std::string optTranslateComposite(std::string source,size_t outputs,bool originalVertex=false) {
     // optTranslateFinal handles legacy desktop syntax and removes #version.
     // Introduce separate fragment outputs for locations 1..N, not aliases.
-    source=optTranslateFinal(std::move(source),originalVertex);
+    source=optTranslateLegacyFragment(std::move(source),originalVertex);
     std::string extra;
     for(size_t i=1;i<outputs;++i){
         auto name="optFragColor"+std::to_string(i);
@@ -447,12 +447,103 @@ vec4 optFullscreenTransform(){return optScreenProjection*optFullscreenPosition()
 )GLSL")+optTranslateGlobalInitializers(optTranslateBslNumeric(std::move(clean)));
 }
 
+// Lower modern desktop fragment outputs without renaming their user-defined
+// variables. They become ordinary globals, and the route wrapper copies the
+// selected output into its hardware attachment. Conditional declarations keep
+// their original preprocessor scope. Array/interface/integer outputs are not
+// equivalent to vec4 color attachments and are rejected rather than guessed.
+static bool optLowerModernFragmentOutputs(std::string& source,size_t outputs,
+                                           bool& modern,std::string& error){
+    modern=false;
+    auto tokens=optShaderTokens(source);
+    auto eq=[&](size_t i,std::string_view value){
+        return i<tokens.size()&&source.compare(tokens[i].begin,tokens[i].end-tokens[i].begin,value)==0;
+    };
+    auto token=[&](size_t i){
+        return i<tokens.size()?source.substr(tokens[i].begin,tokens[i].end-tokens[i].begin):std::string{};
+    };
+    std::string result;result.reserve(source.size());
+    size_t cursor=0;
+    int braces=0,parens=0;
+    std::vector<std::pair<int,int>> branches;
+    for(size_t i=0;i<tokens.size();++i){
+        // Preprocessor macro bodies are not ordinary declarations. Reset
+        // nesting at alternate branches so conditional functions don't
+        // hide later top-level outputs.
+        if(eq(i,"#")){
+            auto begin=source.rfind('\n',tokens[i].begin);
+            begin=begin==std::string::npos?0:begin+1;
+            if(source.find_first_not_of(" \t\r",begin)==tokens[i].begin){
+                auto directive=token(i+1);
+                if(directive=="if"||directive=="ifdef"||directive=="ifndef")branches.emplace_back(braces,parens);
+                else if((directive=="else"||directive=="elif")&&!branches.empty()){
+                    braces=branches.back().first;parens=branches.back().second;
+                }else if(directive=="endif"&&!branches.empty())branches.pop_back();
+                size_t end=source.find('\n',tokens[i].begin);
+                while(end!=std::string::npos){
+                    auto last=source.find_last_not_of(" \t\r",end-1);
+                    if(last==std::string::npos||source[last]!='\\')break;
+                    end=source.find('\n',end+1);
+                }
+                if(end==std::string::npos)break;
+                while(i+1<tokens.size()&&tokens[i+1].begin<end)++i;
+                continue;
+            }
+        }
+        if(braces||parens||(!eq(i,"layout")&&!eq(i,"out"))){
+            if(eq(i,"{"))++braces;
+            if(eq(i,"}"))braces=std::max(0,braces-1);
+            if(eq(i,"("))++parens;
+            if(eq(i,")"))parens=std::max(0,parens-1);
+            continue;
+        }
+        size_t out=i;
+        unsigned slot=0;
+        if(eq(i,"layout")){
+            if(!eq(i+1,"("))continue;
+            size_t close=i+2;
+            while(close<tokens.size()&&!eq(close,")")&&close-i<64)++close;
+            if(!eq(close,")")||!eq(close+1,"out"))continue;
+            if(close!=i+5||!eq(i+2,"location")||!eq(i+3,"=")){
+                error="Unsupported modern fragment output layout";return false;
+            }
+            auto number=token(i+4);
+            if(number.empty()||number.size()>2||number.find_first_not_of("0123456789")!=std::string::npos){
+                error="Fragment output location must be a literal 0..15";return false;
+            }
+            for(char c:number)slot=slot*10+unsigned(c-'0');
+            out=close+1;
+        }
+        size_t type=out+1;
+        std::string precision;
+        if(eq(type,"highp")||eq(type,"mediump")||eq(type,"lowp"))precision=token(type++)+" ";
+        if(!eq(type,"vec4")||type+2>=tokens.size()||
+           !tokens[type+1].identifier||!eq(type+2,";")){
+            error="Unsupported modern fragment output (requires one vec4 color)";return false;
+        }
+        if(slot>=outputs||slot>=16){
+            error="Fragment output location exceeds active DRAWBUFFERS/RENDERTARGETS slots";return false;
+        }
+        auto name=token(type+1);
+        if(name.rfind("opt",0)==0||name.rfind("OPTLEVI_",0)==0){
+            error="Modern fragment output uses a reserved OptLevi identifier";return false;
+        }
+        auto marker="OPTLEVI_COLOR_SLOT_"+std::to_string(slot);
+        result.append(source,cursor,tokens[i].begin-cursor);
+        result+="\n"+precision+"vec4 "+name+";\n#ifdef "+marker+
+                "\n#error Multiple active fragment outputs at one location\n#endif\n#define "+marker+" "+name+"\n";
+        cursor=tokens[type+2].end;i=type+2;modern=true;
+    }
+    if(modern){result.append(source,cursor,std::string::npos);source.swap(result);}
+    return true;
+}
+
 // Preserve the original conditional branches around routing comments. Turn
 // each route into a macro assignment and emit only the selected output
 // declaration after the pack's source has been preprocessed by the GLES driver.
 static bool optTranslateRoutedComposite(std::string source,bool originalVertex,
                                         std::string& translated,std::string& error,
-                                        std::string const& alphaCondition={}){
+                                        std::string const& alphaCondition={},bool singleOutput=false){
     std::vector<std::vector<unsigned>> routes{{0}};
     std::istringstream lines(source);
     std::string line,body="#define OPTLEVI_DRAW_ROUTE 0\n";
@@ -471,6 +562,7 @@ static bool optTranslateRoutedComposite(std::string source,bool originalVertex,
         if(route){
             std::vector<unsigned> targets;
             if(!optParseCompositeTargets(line,targets,error))return false;
+            if(singleOutput&&targets!=std::vector<unsigned>{0}){error="Final pass must write display output 0";return false;}
             if(routes.size()>=64){error="Too many conditional render-target mappings";return false;}
             outputs=std::max(outputs,targets.size());
             body+="#undef OPTLEVI_DRAW_ROUTE\n#define OPTLEVI_DRAW_ROUTE "+
@@ -482,6 +574,8 @@ static bool optTranslateRoutedComposite(std::string source,bool originalVertex,
     }
     // The pack writes temporary globals, not fixed hardware outputs. The
     // wrapper copies them into the active, explicitly named output locations.
+    bool modern=false;
+    if(!optLowerModernFragmentOutputs(body,outputs,modern,error))return false;
     translated=optTranslateComposite(std::move(body),outputs,originalVertex);
     optReplaceIdentifier(translated,"main","optLeviShaderMain");
     auto temp=[](size_t i){return std::string("optFragColor")+(i?std::to_string(i):"");};
@@ -491,6 +585,14 @@ static bool optTranslateRoutedComposite(std::string source,bool originalVertex,
                       "vec4 "+name+";");
     }
     translated+='\n';
+    auto alpha=alphaCondition;
+    if(modern){
+        for(size_t slot=0;slot<outputs;++slot){
+            auto marker="OPTLEVI_COLOR_SLOT_"+std::to_string(slot);
+            translated+="#ifndef "+marker+"\n#define "+marker+" "+temp(slot)+"\n#endif\n";
+        }
+        optReplaceIdentifier(alpha,"optFragColor","OPTLEVI_COLOR_SLOT_0");
+    }
     for(size_t i=0;i<routes.size();++i){
         translated+=(i?"#elif ":"#if ");
         translated+="OPTLEVI_DRAW_ROUTE == "+std::to_string(i)+"\n";
@@ -498,15 +600,23 @@ static bool optTranslateRoutedComposite(std::string source,bool originalVertex,
             translated+="layout(location="+std::to_string(slot)+") out vec4 optRouteTarget"+
                         std::to_string(routes[i][slot])+";\n";
         translated+="void main(){optLeviShaderMain();\n";
-        if(!alphaCondition.empty())translated+="if (!("+alphaCondition+")) discard;\n";
+        if(!alpha.empty())translated+="if (!("+alpha+")) discard;\n";
         for(size_t slot=0;slot<routes[i].size();++slot)
-            translated+="optRouteTarget"+std::to_string(routes[i][slot])+"="+temp(slot)+";\n";
+            translated+="optRouteTarget"+std::to_string(routes[i][slot])+"="+
+                        (modern?"OPTLEVI_COLOR_SLOT_"+std::to_string(slot):temp(slot))+";\n";
         translated+="}\n";
     }
     translated+="#endif\n";
     return true;
 }
 
+
+// Single-stage preview and imported final use the same output lowering.
+static std::string optTranslateFinal(std::string source,bool originalVertex=false){
+    std::string translated,error;
+    if(optTranslateRoutedComposite(std::move(source),originalVertex,translated,error,{},true))return translated;
+    return optGlesCompatibilityHeader()+"#error OptLevi final translation failed: "+error+"\n";
+}
 
 // Unlike fullscreen translation, geometry uses actual mapped VAO attributes,
 // native per-draw transforms and texture transforms. No screen-space vertex
