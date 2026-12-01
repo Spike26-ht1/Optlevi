@@ -563,38 +563,13 @@ void describeDraw(GLuint program,ObservedDraw const& call,bool terrainCandidate)
 // buffer. Never map the game's live VBO/EBO, dereference client addresses,
 // or retain a buffer name for replay. Called once per accepted EGL context.
 bool sampleBuffer(GLuint source,std::uint64_t offset,std::size_t length,unsigned char* output){
-    if(!source||!length||length>64)return false;
-    GLint oldRead=0,oldWrite=0;
-    glGetIntegerv(GL_COPY_READ_BUFFER_BINDING,&oldRead);
-    glGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING,&oldWrite);
-    GLuint staging=0;
-    auto restore=[&](){
-        glBindBuffer(GL_COPY_READ_BUFFER,GLuint(oldRead));
-        glBindBuffer(GL_COPY_WRITE_BUFFER,GLuint(oldWrite));
-        if(staging)glDeleteBuffers(1,&staging);
-    };
-    glBindBuffer(GL_COPY_READ_BUFFER,source);
-    GLint64 size=0;GLint mapped=0;
-    glGetBufferParameteri64v(GL_COPY_READ_BUFFER,GL_BUFFER_SIZE,&size);
-    glGetBufferParameteriv(GL_COPY_READ_BUFFER,GL_BUFFER_MAPPED,&mapped);
-    if(mapped||size<0||offset>std::uint64_t(size)||length>std::uint64_t(size)-offset){
-        restore();return false;
-    }
-    glGenBuffers(1,&staging);
-    if(!staging){restore();return false;}
-    glBindBuffer(GL_COPY_WRITE_BUFFER,staging);
-    glBufferData(GL_COPY_WRITE_BUFFER,GLsizeiptr(length),nullptr,GL_STREAM_READ);
-    glCopyBufferSubData(GL_COPY_READ_BUFFER,GL_COPY_WRITE_BUFFER,GLintptr(offset),0,GLsizeiptr(length));
-    auto ptr=static_cast<unsigned char const*>(glMapBufferRange(GL_COPY_WRITE_BUFFER,0,GLsizeiptr(length),GL_MAP_READ_BIT));
-    bool ok=false;
-    if(ptr){
-        std::copy_n(ptr,length,output);
-        ok=glUnmapBuffer(GL_COPY_WRITE_BUFFER)==GL_TRUE;
-    }
-    restore();
-    // Existing native errors cannot be reliably separated from diagnostic
-    // errors; no data is accepted if the staging operations failed.
-    return ok&&glGetError()==GL_NO_ERROR;
+    // A diagnostic triangle must never force a GPU pipeline flush. Use
+    // the same bounded CPU upload mirror as the production terrain path.
+    if(!source||!length||length>64||offset>std::numeric_limits<std::size_t>::max())return false;
+    std::vector<unsigned char> bytes;
+    if(!buffermirror::mirror.read(reinterpret_cast<std::uintptr_t>(eglGetCurrentContext()),
+        source,static_cast<std::size_t>(offset),length,bytes))return false;
+    std::copy_n(bytes.data(),length,output);return true;
 }
 void sampleNativeTerrain(GLuint program,ObservedDraw const& call){
     if(frame.meshSampleAttempted||!call.indexed||call.mode!=GL_TRIANGLES||
@@ -628,7 +603,7 @@ void sampleNativeTerrain(GLuint program,ObservedDraw const& call){
     frame.meshSampleAttempted=true;
     unsigned char indices[12]{};
     if(!sampleBuffer(GLuint(ebo),call.indexOffset,3*indexBytes,indices)){
-        frame.firstMeshSample="Native mesh sample: index staging read failed";return;
+        frame.firstMeshSample="Native mesh sample: CPU mirror unavailable; no GPU wait";return;
     }
     std::string info="Native mesh sample: first indexed triangle (raw attribute semantics, not mapped Java geometry)";
     for(unsigned i=0;i<3;++i){
@@ -643,7 +618,7 @@ void sampleNativeTerrain(GLuint program,ObservedDraw const& call){
             if(!meshsample::attributeRange(a.offset,a.stride,vertex,bytes,
                    std::uint64_t(std::numeric_limits<GLintptr>::max()),start)||
                !sampleBuffer(GLuint(a.buffer),start,bytes,data)){
-                frame.firstMeshSample=info+"\n Attribute staging read failed: "+a.name;return;
+                frame.firstMeshSample=info+"\n Attribute CPU mirror unavailable: "+a.name;return;
             }
             info+=" "+std::string(a.name)+"=(";
             for(unsigned k=0;k<unsigned(a.size);++k){
@@ -708,9 +683,9 @@ void sampleTerrainTransforms(GLuint program){
 void captureNativeJavaCamera(GLuint program){
     if(frame.cameraPublished||frame.cameraAttempts>=32||
        nativeDrawObserver.load(std::memory_order_acquire))return;
+    ++frame.cameraAttempts;
     auto sample=cameraMailbox.latest();
     if(!sample)return;
-    ++frame.cameraAttempts;
     camera::Matrix model{},view{},projection{};
     bool hasModel=false,hasView=false,hasProjection=false;
     GLint count=0;glGetProgramiv(program,GL_ACTIVE_UNIFORMS,&count);
@@ -754,11 +729,8 @@ void captureNativeJavaCamera(GLuint program){
         }
     }else note("Native camera handoff: "+error);
 }
-void captureBeforeDraw(ObservedDraw const& call){
+void captureBeforeDraw(ObservedDraw const& call,GLint program){
     if(frame.inPresent||frame.context==EGL_NO_CONTEXT||!captureRequested())return;
-    if(eglGetCurrentContext()!=frame.context||eglGetCurrentSurface(EGL_DRAW)!=frame.surface)return;
-    GLint program=0;
-    glGetIntegerv(GL_CURRENT_PROGRAM,&program);
     if(program<=0||frame.seenCount>=frame.seen.size())return;
     auto end=frame.seen.begin()+frame.seenCount;
     if(std::find(frame.seen.begin(),end,GLuint(program))!=end){
@@ -1060,13 +1032,13 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
         if(frame.context!=EGL_NO_CONTEXT&&frame.context==eglGetCurrentContext()&&
            frame.surface==eglGetCurrentSurface(EGL_DRAW)){
             coverage.accepted[slot].fetch_add(1,std::memory_order_relaxed);
+            GLint p=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);
             if(!frame.trace.full()){
-                GLint p=0,fbo=0;
-                glGetIntegerv(GL_CURRENT_PROGRAM,&p);
+                GLint fbo=0;
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
                 frame.trace.add({TraceKind::Draw,unsigned(p),unsigned(fbo),evidence.mode,evidence.variant});
             }else frame.trace.omit();
-            captureBeforeDraw(evidence);
+            captureBeforeDraw(evidence,p);
             if(renderLevelDepth>0)
                 renderLevelDraws.fetch_add(1,std::memory_order_relaxed);
             if(renderStageDepth>0)
@@ -1078,9 +1050,8 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                 evidence.mode,evidence.count,evidence.instances,
                 evidence.indexed,renderLevelDepth>0)){
                 worldThreadCorrelation.onAcceptedDrawSample();
-                GLint p=0,fbo=0,vao=0,ebo=0;
+                GLint fbo=0,vao=0,ebo=0;
                 GLboolean depthWrite=GL_FALSE;
-                glGetIntegerv(GL_CURRENT_PROGRAM,&p);
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
                 glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);
                 glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&ebo);
@@ -1115,7 +1086,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             if(!nativeDrawObserver.load(std::memory_order_acquire)&&
                exactBedrockBuild&&
                !frame.terrainPrograms.empty()&&evidence.indexed){
-                GLint program=0;glGetIntegerv(GL_CURRENT_PROGRAM,&program);
+                const GLint program=p;
                 if(std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),
                              GLuint(program))!=frame.terrainPrograms.end()){
                     std::string error;
@@ -1127,8 +1098,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                 }
             }
             if(auto observer=nativeDrawObserver.load(std::memory_order_acquire)){
-                GLint p=0,fbo=0;
-                glGetIntegerv(GL_CURRENT_PROGRAM,&p);
+                GLint fbo=0;
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
                 if(p>0){
                     NativeDrawEvent event;
