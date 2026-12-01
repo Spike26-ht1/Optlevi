@@ -9,11 +9,22 @@
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderMeshMapping.h"
 #include "ShaderPackUniforms.h"
+#include "ShaderReplayBudget.h"
 #include <cassert>
 #include <iostream>
 #include <thread>
 int main(){
     using namespace modmenu::android::shaderdiagnostics;
+    {
+        namespace rb=modmenu::android::shaderbridge::replaybudget;
+        rb::FrameBudget budget;
+        for(unsigned i=0;i<4;++i)assert(budget.reserve(16384)==512);
+        assert(budget.reserve(1)==0&&budget.faces==2048&&budget.limited);
+        rb::FrameBudget timed;
+        assert(timed.reserve(1)==1);
+        timed.add(std::chrono::milliseconds(25));
+        assert(timed.reserve(1)==0&&timed.slow());
+    }
     {
         namespace nc=modmenu::android::shaderbridge::nativecamera;
         namespace cu=modmenu::android::shaderworld::custom;

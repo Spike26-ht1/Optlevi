@@ -390,6 +390,7 @@ thread_local Frame frame;
 thread_local unsigned drawNesting=0;
 thread_local unsigned buildProbeFrames=0;
 thread_local std::string latestBuildEvidence;
+thread_local bool exactBedrockBuild=false;
 
 void note(std::string const& message){
     if(frame.details.size()+message.size()<3500){
@@ -1085,7 +1086,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             // buffers and sampler bindings still belong to this draw.
             // An explicit provider takes precedence over the candidate path.
             if(!nativeDrawObserver.load(std::memory_order_acquire)&&
-               latestBuildEvidence.find("exact 1.26.66.1 ELF ID matched")!=std::string::npos&&
+               exactBedrockBuild&&
                !frame.terrainPrograms.empty()&&evidence.indexed){
                 GLint program=0;glGetIntegerv(GL_CURRENT_PROGRAM,&program);
                 if(std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),
@@ -1164,7 +1165,7 @@ struct PhaseGuard { PhaseGuard(){++phaseNesting;} ~PhaseGuard(){--phaseNesting;}
 // is only a candidate for depth-tested terrain output, never proof that
 // the complete Java world or HUD boundary has been supplied.
 void observeWorldClear(GLbitfield mask){
-    if(!traceAllowed()||latestBuildEvidence.find("exact 1.26.66.1 ELF ID matched")==std::string::npos||
+    if(!traceAllowed()||!exactBedrockBuild||
        nativeDrawObserver.load(std::memory_order_acquire))return;
     GLint fbo=0,program=0,vp[4]{},box[4]{};
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
@@ -1629,6 +1630,7 @@ PresentGuard::PresentGuard(){
     // Never consult a naked RVA without matching the exact executable build.
     if(buildProbeFrames==0){
         auto evidence=bedrockbuild::inspect();
+        exactBedrockBuild=evidence.status==bedrockbuild::Status::ExactBuild;
         auto report=evidence.report();
         if(report!=latestBuildEvidence){
             latestBuildEvidence=std::move(report);

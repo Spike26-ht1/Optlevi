@@ -206,6 +206,19 @@ public:
         if(omitted)*omitted=0;
         if(!world||native.empty()){error="No native mesher material provenance";return false;}
         std::vector<std::array<mesh::JavaVertex,4>> result;result.reserve(native.size());
+        // A block identifier can repeat thousands of times in one chunk.
+        // Resolve the pack's potentially large block rule table only once
+        // per distinct name, while preserving per-face provenance checks.
+        std::unordered_map<std::string,std::optional<int>> ids;
+        auto resolve=[&](std::string const& name,int& id){
+            auto it=ids.find(name);
+            if(it==ids.end()){
+                int mapped=0;bool ok=independentMaterial(rules,name,mapped);
+                it=ids.emplace(name,ok?std::optional<int>(mapped):std::nullopt).first;
+            }
+            if(!it->second)return false;
+            id=*it->second;return true;
+        };
         for(auto const& quad:native){
             Face query{};camera::Vec mid{};
             for(unsigned i=0;i<4;++i){
@@ -233,12 +246,12 @@ public:
             int id=0;Cell owner{};
             bool materialKnown=false;
             if(!ambiguous&&matched){
-                owner=matched->cell;materialKnown=independentMaterial(rules,matched->name,id);
+                owner=matched->cell;materialKnown=resolve(matched->name,id);
             }else if(!ambiguous&&cubeLookup&&queryEnabled.load()&&fullCubeOwner(quad,origin,clockwise,owner)){
                 auto now=nativecamera::Clock::now();
                 auto lookup=queried.find(owner);
                 if(lookup!=queried.end()&&now-lookup->second.time<=queryAge){
-                    materialKnown=independentMaterial(rules,lookup->second.name,id);
+                    materialKnown=resolve(lookup->second.name,id);
                 }else if(requests.size()<queryLimit)requests.insert(owner);
             }
             if(!materialKnown){

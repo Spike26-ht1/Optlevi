@@ -1,5 +1,6 @@
 #include "ShaderWorldRuntime.h"
 #include "ShaderNativeMaterialBridge.h"
+#include "ShaderReplayBudget.h"
 #include "OptLeviWorldProvider.h"
 #include "ShaderDiagnostics.h"
 #include "ShaderNativeMeshSample.h"
@@ -2615,12 +2616,17 @@ struct TerrainReplayState {
     std::uint64_t bytes=0,queuedBytes=0;
     bool rejected=false,graph=false,executed=false,graphOk=false,livePresented=false;
     unsigned skipped=0,skippedFaces=0;
+    shaderbridge::replaybudget::FrameBudget budget;
+    bool prerequisiteRejected=false;
     std::string lastError;
     GLuint nativeFbo=0;
     WorldScene scene;
     std::vector<CachedTerrainMesh> meshes;
 };
 thread_local TerrainReplayState terrainReplay;
+// A single slow driver call cannot be interrupted safely. Back off on
+// later frames instead of repeating it on every native draw.
+thread_local unsigned observedCooldown=0;
 void releaseTerrainReplay(){
     auto& r=terrainReplay;
     if(r.ctx!=EGL_NO_CONTEXT&&r.ctx==eglGetCurrentContext()){
@@ -2691,7 +2697,11 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     }
     auto& r=terrainReplay;
     r.graph=graph;
-    if(r.rejected||r.executed)return false;
+    if(r.rejected||r.executed||r.prerequisiteRejected)return false;
+    const bool bounded=graph&&selectedSource.front().observedWorldTest;
+    if(bounded&&observedCooldown){
+        r.lastError="Performance backoff; native rendering preserved";return false;
+    }
     auto fail=[&](std::string why){
         if(graph){++r.skipped;r.lastError=why;}else r.rejected=true;
         error=std::move(why);return false;
@@ -2699,6 +2709,26 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     // The reflected candidate contract supports indexed, non-instanced quads.
     if(mode!=GL_TRIANGLES||instances!=1||count<=0||count%6||count>16384*6)
         return fail("Unsupported native indexed quad draw");
+    // Do not read GPU buffers or compile geometry repeatedly when no
+    // verified absolute camera/environment can make the graph executable.
+    if(graph&&!depthFrame.javaCamera){
+        r.lastError="Waiting for correlated absolute camera";return false;
+    }
+    if(bounded&&(!named(depthFrame.uniforms,"sunAngle")||
+       !named(depthFrame.uniforms,"rainStrength")||depthFrame.nativeBiomeSymbol.empty())){
+        r.prerequisiteRejected=true;
+        return fail("Waiting for verified native time/weather/biome before geometry capture");
+    }
+    unsigned captureFaces=unsigned(count/6);
+    if(bounded){
+        captureFaces=r.budget.reserve(captureFaces);
+        if(!captureFaces){r.lastError="Per-frame terrain capture budget reached";return false;}
+    }
+    struct WorkTimer {
+        shaderbridge::replaybudget::FrameBudget* budget;
+        shaderbridge::replaybudget::FrameBudget::Clock::time_point start=shaderbridge::replaybudget::FrameBudget::Clock::now();
+        ~WorkTimer(){if(budget)budget->add(shaderbridge::replaybudget::FrameBudget::Clock::now()-start);}
+    } workTimer{bounded?&r.budget:nullptr};
     GLboolean depthWrite=GL_FALSE,colorMask[4]{};
     glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);
     glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
@@ -2827,7 +2857,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     }
     if(!mappings.empty()&&!captureGeometryTextures(nativeProgram,mappings,draw,error))return fail(error);
     std::vector<std::array<mesh::NativeVertex,4>> faces;
-    if(!readPackedTerrainFaces(source,std::size_t(count/6),faces,error))return fail(error);
+    if(!readPackedTerrainFaces(source,captureFaces,faces,error))return fail(error);
     std::vector<std::array<mesh::JavaVertex,4>> materialFaces;
     if(needsMaterial){
         shaderbridge::camera::Vec origin{};
@@ -3536,6 +3566,13 @@ bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error){
     }
     {std::lock_guard lock(mu);if(pendingAction){error="Shader selection changed";return false;}}
     r.executed=true;
+    auto start=shaderbridge::replaybudget::FrameBudget::Clock::now();
+    struct GraphTimer {
+        shaderbridge::replaybudget::FrameBudget& budget;
+        shaderbridge::replaybudget::FrameBudget::Clock::time_point start;
+        ~GraphTimer(){budget.add(shaderbridge::replaybudget::FrameBudget::Clock::now()-start);}
+    } graphTimer{r.budget,start};
+    if(r.budget.slow()){error="Capture took too long; skip experimental shader frame";return false;}
     std::string assumed;
     if(!publishControlledOutdoorInputs(assumed,error))return false;
     if(!assumed.empty())shaderdiagnostics::record("Controlled outdoor test assumptions",assumed,true);
@@ -3717,7 +3754,13 @@ void beforeSwap(int width,int height) {
     if(candidateGraph&&candidateOk&&testSelected&&!liveTerrain)
         previewOk=presentObservedWorldTest(width,height,candidateError);
     const bool controlledSelected=testSelected&&selectedSource.front().controlledWorldTest;
-    const auto testCounts=std::string(controlledSelected?"CONTROLLED OUTDOOR INPUTS; ":"")+"batches="+std::to_string(terrainReplay.info.batches)+
+    auto captureMs=std::chrono::duration<float,std::milli>(terrainReplay.budget.work).count();
+    const bool slowFrame=terrainReplay.graph&&terrainReplay.budget.slow();
+    if(observedCooldown)--observedCooldown;
+    if(slowFrame)observedCooldown=30;
+    const auto testCounts=std::string(controlledSelected?"CONTROLLED OUTDOOR INPUTS; ":"")+
+        "work="+std::to_string(int(captureMs))+"ms; attempts="+std::to_string(terrainReplay.budget.attempts)+
+        (terrainReplay.budget.limited?" limited; ":"; ")+"batches="+std::to_string(terrainReplay.info.batches)+
         " faces="+std::to_string(terrainReplay.info.faces)+
         " skipped batches="+std::to_string(terrainReplay.skipped)+
         " unmatched faces="+std::to_string(terrainReplay.skippedFaces);
@@ -3751,6 +3794,7 @@ void beforeSwap(int width,int height) {
         if(action==1){passes=std::move(pendingPasses);label=std::move(pendingLabel);}
     }
     if(action==2){
+        observedCooldown=0;
         {std::lock_guard lock(mu);renderMetrics={};}
         discardGeometry();discardGpu();discardPackResources();
         for(auto& d:depthFrame.images)releaseDepth(d);
@@ -3760,6 +3804,7 @@ void beforeSwap(int width,int height) {
         return;
     }
     if(action==1){
+        observedCooldown=0;
         {std::lock_guard lock(mu);renderMetrics={};}
         discardGeometry();discardGpu();discardPackResources();
         depthFrame.previousCamera.clear();deriveCamera();
@@ -3787,7 +3832,7 @@ void beforeSwap(int width,int height) {
             renderMetrics.width=width;renderMetrics.height=height;
             if(previewOk){
                 ++renderMetrics.presentedFrames;
-                auto ms=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-testStart).count();
+                auto ms=std::max(captureMs,std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-testStart).count());
                 renderMetrics.lastCpuMs=ms;
                 renderMetrics.averageCpuMs=renderMetrics.presentedFrames==1?ms:renderMetrics.averageCpuMs*0.9f+ms*0.1f;
             }else ++renderMetrics.waitingFrames;
