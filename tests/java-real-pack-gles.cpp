@@ -15,6 +15,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb/stb_image.h>
@@ -255,7 +256,7 @@ static bool testObservedMeshCache(std::string& error){
     std::cout<<"Observed GPU mesh cache: reuse, material/mask invalidation, cleanup OK\n";
     return true;
 }
-static bool testBoundSurfaceFrame(std::string& error){
+static bool testBoundSurfaceFrame(std::string& error,bool asynchronous=false){
     namespace mirror=modmenu::android::shaderbridge::buffermirror;
     // Separate original fixture sources from the real BSL pack: verifies
     // provider acquisition, instance transform, GPU ownership and presentation.
@@ -336,18 +337,36 @@ in vec4 v;out vec4 color;void main(){color=v;}
         return ok;
     };
     const float fog[]={0,0,0,1};
-    if(!api->begin_frame(fixtureWidth,fixtureHeight,fog,&token)||
-       !api->seal_phase(token,OPTLEVI_SHADOW_OPAQUE)||!api->seal_phase(token,OPTLEVI_SHADOW_TRANSLUCENT))return finish(false);
+    if(!asynchronous&&(!api->begin_frame(fixtureWidth,fixtureHeight,fog,&token)||
+       !api->seal_phase(token,OPTLEVI_SHADOW_OPAQUE)||!api->seal_phase(token,OPTLEVI_SHADOW_TRANSLUCENT)))return finish(false);
     OptLeviBoundSurfaceV1 draw{};
     draw.struct_size=sizeof(draw);draw.native_program=native;draw.count=3;draw.instances=2;
     draw.transform=OPTLEVI_BOUND_INSTANCE_ROWS;draw.attributes=OPTLEVI_SURFACE_POSITION|OPTLEVI_SURFACE_COLOR;
     draw.java_program="gbuffers_entities";draw.uv_scale_offset[0]=draw.uv_scale_offset[1]=1;
-    if(!optlevi_submit_bound_surface_v1(token,OPTLEVI_OPAQUE,&draw))return finish(false);
-    if(nativeFrame.scene.opaque.size()!=2||nativeFrame.ownedSurfaces.size()!=2){
+    if(asynchronous){
+        const uint32_t expected[]={0,0,2,0,0};
+        std::uint64_t ticket=0;bool produced=false;
+        std::thread producer([&]{
+            OptLeviAsyncCommandV1 cmd{sizeof(cmd),2,OPTLEVI_ASYNC_BOUND_SURFACE,1,102,9,"gbuffers_entities",&draw};
+            produced=optlevi_async_begin_v1(expected,&ticket)&&optlevi_async_record_v1(ticket,&cmd);
+            cmd.sequence=0;cmd.command_id=101;
+            produced=produced&&optlevi_async_record_v1(ticket,&cmd)&&optlevi_async_close_v1(ticket);
+        });producer.join();
+        if(!produced||!optlevi_async_attach_v1(ticket,fixtureWidth,fixtureHeight,fog,&token))return finish(false);
+        OptLeviAsyncDrawV1 actual{sizeof(actual),native,0,3,0,2,0,0};
+        // Commands execute in reverse producer sequence. The Java frame
+        // reorders spans, retaining the per-command instance order.
+        if(!optlevi_async_submit_bound_v1(token,102,9,&actual)||!optlevi_async_submit_bound_v1(token,101,9,&actual))
+            return finish(false);
+        if(nativeFrame.asyncSpans.size()!=2||nativeFrame.asyncSpans[0].sequence!=1||
+           nativeFrame.asyncSpans[1].sequence!=0){error="Async arrival order not captured";return finish(false);}
+    }else if(!optlevi_submit_bound_surface_v1(token,OPTLEVI_OPAQUE,&draw))return finish(false);
+    if(nativeFrame.scene.opaque.size()!=(asynchronous?4u:2u)||nativeFrame.ownedSurfaces.size()!=(asynchronous?4u:2u)){
         error="Bound surface instance expansion did not submit both actual meshes";return finish(false);
     }
     GLuint owned=nativeFrame.ownedSurfaces[0].vao;
-    if(!api->seal_phase(token,OPTLEVI_OPAQUE)||!api->seal_phase(token,OPTLEVI_HAND)||
+    if(asynchronous){if(!optlevi_async_finish_v1(token,0))return finish(false);}
+    else if(!api->seal_phase(token,OPTLEVI_OPAQUE)||!api->seal_phase(token,OPTLEVI_HAND)||
        !api->seal_phase(token,OPTLEVI_TRANSLUCENT)||!api->finish_frame(token,0))return finish(false);
     std::array<unsigned char,4> pixel{};
     glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
@@ -356,7 +375,7 @@ in vec4 v;out vec4 color;void main(){color=v;}
        glIsVertexArray(owned)||!nativeFrame.ownedSurfaces.empty()){
         error="Bound surface final pixels or owned GPU cleanup invalid";return finish(false);
     }
-    std::cout<<"Bound native instance mesh: two real VAO instances -> phase transaction -> final pixel and ownership OK\n";
+    std::cout<<(asynchronous?"Async producer/consumer mesh manifest: reverse execution order -> verified Java phase order -> final pixel OK\n":"Bound native instance mesh: two real VAO instances -> phase transaction -> final pixel and ownership OK\n");
     return finish(true);
 }
 int main(int argc,char** argv){
@@ -502,7 +521,7 @@ void main(){color=vec4(0.25,0.5,0.75,1.0);normal=vec4(1.0);}
                  <<" (software/host fixture, not Android FPS)\n";
         if(completed!=frames||changed!=frames-1)++failures;
     }
-    if(drawFixture&&!failures&&!testBoundSurfaceFrame(error)){
+    if(drawFixture&&!failures&&(!testBoundSurfaceFrame(error)||!testBoundSurfaceFrame(error,true))){
         ++failures;std::cerr<<"Bound native surface integration: "<<error<<"\n";
     }
     requestDisable();beforeSwap(fixtureWidth,fixtureHeight);

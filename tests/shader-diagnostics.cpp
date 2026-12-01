@@ -11,6 +11,7 @@
 #include "ShaderNativeMaterialContract.h"
 #include "ShaderNativeSurface.h"
 #include "ShaderLiveMesh.h"
+#include "ShaderAsyncCommands.h"
 #include "ShaderMeshMapping.h"
 #include "ShaderPackUniforms.h"
 #include "ShaderReplayBudget.h"
@@ -20,6 +21,38 @@
 #include <thread>
 int main(){
     using namespace modmenu::android::shaderdiagnostics;
+    {
+        namespace ac=modmenu::android::shaderworld::asynccommands;
+        ac::Mailbox mailbox;
+        std::uint64_t ticket=0;
+        assert(mailbox.begin(7,{0,0,2,1,0},ticket));
+        assert(!mailbox.close(ticket)&&!mailbox.take(ticket,7));
+        char name[]="gbuffers_entities";
+        OptLeviSurfaceVertexV1 semantic{};semantic.block_light=9;
+        OptLeviBoundSurfaceV1 bound{};bound.struct_size=sizeof(bound);
+        bound.attributes=OPTLEVI_SURFACE_POSITION|OPTLEVI_SURFACE_LIGHT;
+        bound.semantic_vertices=&semantic;bound.semantic_count=1;
+        OptLeviAsyncCommandV1 command{sizeof(command),2,OPTLEVI_ASYNC_BOUND_SURFACE,1,101,20,name,&bound};
+        std::thread producer([&]{
+            assert(mailbox.record(ticket,command));
+            assert(!mailbox.record(ticket,command));
+            command.sequence=0;command.command_id=102;assert(mailbox.record(ticket,command));
+            command.phase=3;command.command_id=103;assert(mailbox.record(ticket,command));
+            assert(mailbox.close(ticket));
+        });producer.join();
+        name[0]='X';semantic.block_light=0;
+        auto frame=mailbox.take(ticket,7);assert(frame&&!mailbox.take(ticket,7));
+        auto* c=frame->claim(103,20,OPTLEVI_ASYNC_BOUND_SURFACE);
+        assert(c&&c->phase==3&&c->program=="gbuffers_entities"&&c->bound->semantics[0].block_light==9);
+        assert(!frame->claim(103,20,OPTLEVI_ASYNC_BOUND_SURFACE));
+        assert(!frame->claim(101,21,OPTLEVI_ASYNC_BOUND_SURFACE));
+        assert(frame->claim(101,20,OPTLEVI_ASYNC_BOUND_SURFACE));
+        assert(!frame->complete());
+        assert(frame->claim(102,20,OPTLEVI_ASYNC_BOUND_SURFACE)&&frame->complete());
+        assert(mailbox.begin(7,{0,0,1,0,0},ticket));
+        command.phase=2;command.sequence=0;assert(mailbox.record(ticket,command)&&mailbox.close(ticket));
+        assert(!mailbox.take(ticket,8));
+    }
     {
         namespace rs=modmenu::android::shaderbridge::renderscope;
         using Family=modmenu::android::shaderbridge::materialcontract::Family;

@@ -2,6 +2,7 @@
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderNativeMaterialContract.h"
 #include "ShaderNativeSurface.h"
+#include "ShaderAsyncCommands.h"
 #include "ShaderReplayBudget.h"
 #include "ShaderNativeBufferMirror.h"
 #include "OptLeviWorldProvider.h"
@@ -325,8 +326,36 @@ struct NativeFrameTransaction {
     bool failed=false,finished=false;
     std::vector<CachedTerrainMesh> ownedSurfaces;
     std::uint64_t surfaceBytes=0;
+    std::optional<asynccommands::Frame> async;
+    struct Span {unsigned phase,sequence;std::size_t first,count;};
+    std::vector<Span> asyncSpans;
+    const asynccommands::Command* activeCommand=nullptr;
 };
 NativeFrameTransaction nativeFrame;
+bool phaseOpen(unsigned phase){
+    return phase<5&&(nativeFrame.async?
+        nativeFrame.activeCommand&&nativeFrame.activeCommand->phase==phase:
+        phase==nativeFrame.nextPhase);
+}
+std::size_t phaseSize(unsigned phase){
+    auto const& s=nativeFrame.scene;
+    switch(phase){case 0:return s.shadowOpaque.size();case 1:return s.shadowTranslucent.size();
+        case 2:return s.opaque.size();case 3:return s.hand.size();case 4:return s.translucent.size();default:return 0;}
+}
+template<class T> bool reorderAsyncPhase(unsigned phase,std::vector<T>& batches){
+    std::vector<NativeFrameTransaction::Span> spans;
+    for(auto const& s:nativeFrame.asyncSpans)if(s.phase==phase)spans.push_back(s);
+    if(spans.size()!=nativeFrame.async->expected[phase])return false;
+    std::sort(spans.begin(),spans.end(),[](auto const& a,auto const& b){return a.sequence<b.sequence;});
+    std::vector<T> ordered;ordered.reserve(batches.size());
+    unsigned sequence=0;
+    for(auto const& s:spans){
+        if(s.sequence!=sequence++||s.first>batches.size()||s.count>batches.size()-s.first||!s.count)return false;
+        for(std::size_t i=0;i<s.count;++i)ordered.push_back(std::move(batches[s.first+i]));
+    }
+    if(ordered.size()!=batches.size())return false;
+    batches=std::move(ordered);return true;
+}
 void releaseNativeSurfaceMeshes(){
     if(nativeFrame.context==eglGetCurrentContext())
         for(auto const& m:nativeFrame.ownedSurfaces)deleteTerrainBuffers(m);
@@ -340,7 +369,7 @@ bool nativeFrameMatches(std::uint64_t token){
 }
 void invalidateNativeFrame(){
     nativeFrame.failed=true;
-    nativeFrame.scene={};releaseNativeSurfaceMeshes();
+    nativeFrame.activeCommand=nullptr;nativeFrame.scene={};releaseNativeSurfaceMeshes();
 }
 float frameTime=0,frameDelta=0;
 bool frameClockReady=false;
@@ -3778,7 +3807,7 @@ bool submitNativeWorldBatch(std::uint64_t token,NativeWorldPhase phase,
     }
     auto fail=[&](char const* msg){error=msg;invalidateNativeFrame();return false;};
     unsigned p=unsigned(phase);
-    if(p>=5||p!=nativeFrame.nextPhase)return fail("Native batch submitted outside its open phase");
+    if(!phaseOpen(p))return fail("Native batch submitted outside its open phase");
     // Queued batches use owned mesh tokens or provider-owned VAOs. CPU face
     // payloads are not retained in the transaction (map/cache before submit).
     auto const& draw=batch.geometry;
@@ -3807,7 +3836,7 @@ bool submitBoundPackedTerrainBatch(std::uint64_t token,NativeWorldPhase phase,
         error="Expired or aborted native world frame";return false;
     }
     auto fail=[&](char const* msg){error=msg;invalidateNativeFrame();return false;};
-    if(unsigned(phase)>=5||unsigned(phase)!=nativeFrame.nextPhase||
+    if(!phaseOpen(unsigned(phase))||
        indexCount<=0||indexCount%6||indexCount>16384*6)
         return fail("Invalid bound terrain phase or topology");
     auto cached=std::find_if(terrainMeshes.begin(),terrainMeshes.end(),
@@ -3829,7 +3858,7 @@ bool sealNativeWorldPhase(std::uint64_t token,NativeWorldPhase phase,std::string
     if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished){
         error="Expired or aborted native world frame";return false;
     }
-    if(unsigned(phase)>=5||unsigned(phase)!=nativeFrame.nextPhase){
+    if(nativeFrame.async||unsigned(phase)>=5||unsigned(phase)!=nativeFrame.nextPhase){
         invalidateNativeFrame();error="Native phases must be sealed in order";return false;
     }
     ++nativeFrame.nextPhase;error.clear();return true;
@@ -3839,7 +3868,7 @@ bool finishNativeWorldFrame(std::uint64_t token,unsigned verifiedPreHudFramebuff
     if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished){
         error="Expired or aborted native world frame";return false;
     }
-    if(nativeFrame.nextPhase!=5||nativeFrame.scene.opaque.empty()){
+    if(nativeFrame.async||nativeFrame.nextPhase!=5||nativeFrame.scene.opaque.empty()){
         invalidateNativeFrame();error="Incomplete native world phases";return false;
     }
     auto& scene=nativeFrame.scene;
@@ -4141,6 +4170,7 @@ void beforeSwap(int width,int height) {
         if(action==1){passes=std::move(pendingPasses);label=std::move(pendingLabel);}
     }
     if(action==2){
+        asynccommands::mailbox.clear();
         observedCooldown=0;
         {std::lock_guard lock(mu);renderMetrics={};}
         discardGeometry();discardGpu();discardPackResources();
@@ -4151,6 +4181,7 @@ void beforeSwap(int width,int height) {
         return;
     }
     if(action==1){
+        asynccommands::mailbox.clear();
         observedCooldown=0;
         {std::lock_guard lock(mu);renderMetrics={};}
         discardGeometry();discardGpu();discardPackResources();
@@ -4477,7 +4508,7 @@ int abiSurface(uint64_t token,uint32_t phase,OptLeviSurfaceDrawV1 const* in){
     int ok=providerCall([&]{
         OwnedGpuScope owned;
         if(!in||in->struct_size!=sizeof(OptLeviSurfaceDrawV1)||phase>4||
-           !nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||phase!=nativeFrame.nextPhase||
+           !nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||!phaseOpen(phase)||
            in->sampler_count>16||(in->sampler_count&&!in->samplers))
             return providerReject("Invalid native surface transaction");
         WorldBatch batch;
@@ -4549,7 +4580,7 @@ int abiBoundSurface(uint64_t token,uint32_t phase,OptLeviBoundSurfaceV1 const* i
     int ok=providerCall([&]{
         OwnedGpuScope owned;
         if(!in||in->struct_size!=sizeof(OptLeviBoundSurfaceV1)||phase>4||
-           !nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||phase!=nativeFrame.nextPhase||
+           !nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||!phaseOpen(phase)||
            in->instances<1||in->instances>64||in->transform>OPTLEVI_BOUND_INSTANCE_ROWS_BONES||
            in->index_offset>UINTPTR_MAX||in->use_frame_camera>1||in->packed_uv>1||
            (in->transform<OPTLEVI_BOUND_INSTANCE_COLUMNS&&in->instances!=1))
@@ -4626,6 +4657,94 @@ int abiBoundSurface(uint64_t token,uint32_t phase,OptLeviBoundSurfaceV1 const* i
     if(!ok)abortNativeWorldFrame(token);
     return ok;
 }
+int asyncBegin(const uint32_t* counts,uint64_t* ticket){
+    return providerCall([&]{
+        if(!counts||!ticket||!captureRequested())return providerReject("Async producer unavailable");
+        std::array<unsigned,5> expected{};std::copy_n(counts,5,expected.begin());
+        return asynccommands::mailbox.begin(shaderbridge::nativematerial::registry.generation(),expected,*ticket)||
+            providerReject("Invalid async frame manifest or queue full");
+    });
+}
+int asyncRecord(uint64_t ticket,OptLeviAsyncCommandV1 const* command){
+    return providerCall([&]{return (command&&captureRequested()&&asynccommands::mailbox.record(ticket,*command))||
+        providerReject("Invalid, duplicate or excessive async command");});
+}
+int asyncClose(uint64_t ticket){return providerCall([&]{return asynccommands::mailbox.close(ticket)||
+    providerReject("Incomplete async producer manifest");});}
+int asyncCancel(uint64_t ticket){return providerCall([&]{return asynccommands::mailbox.cancel(ticket)||
+    providerReject("Unknown pending async frame");});}
+int asyncAttach(uint64_t ticket,int32_t width,int32_t height,const float* fog,uint64_t* token){
+    return providerCall([&]{
+        if(!fog||!token)return providerReject("Missing async frame inputs");
+        auto frame=asynccommands::mailbox.take(ticket,shaderbridge::nativematerial::registry.generation());
+        if(!frame)return providerReject("Async manifest incomplete, busy or stale");
+        std::array<float,4> color{};std::copy_n(fog,4,color.begin());
+        if(!beginNativeWorldFrame(width,height,color,*token,providerError))return false;
+        nativeFrame.async=std::move(frame);return true;
+    });
+}
+template<class Submit>
+int asyncSubmit(uint64_t token,uint64_t id,uint64_t revision,unsigned kind,const char* program,Submit&& submit){
+    int ok=providerCall([&]{
+        if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||!nativeFrame.async||nativeFrame.activeCommand||
+           nativeFrame.async->world!=shaderbridge::nativematerial::registry.generation())
+            return providerReject("Async frame expired or world changed");
+        std::string name;
+        if(kind!=OPTLEVI_ASYNC_BOUND_SURFACE&&!providerString(program,64,name))return providerReject("Missing async program identity");
+        auto* command=nativeFrame.async->claim(id,revision,kind,kind==OPTLEVI_ASYNC_BOUND_SURFACE?nullptr:&name);
+        if(!command)return providerReject("Unmatched async command identity/revision");
+        auto phase=command->phase;auto first=phaseSize(phase);
+        nativeFrame.activeCommand=command;
+        bool result=submit(*command);
+        nativeFrame.activeCommand=nullptr;
+        if(!result)return false;
+        auto end=phaseSize(phase);
+        if(end<=first)return providerReject("Async command produced no geometry");
+        nativeFrame.asyncSpans.push_back({phase,command->sequence,first,end-first});
+        return true;
+    });
+    if(!ok)abortNativeWorldFrame(token);
+    return ok;
+}
+int asyncBound(uint64_t token,uint64_t id,uint64_t revision,OptLeviAsyncDrawV1 const* in){
+    return asyncSubmit(token,id,revision,OPTLEVI_ASYNC_BOUND_SURFACE,nullptr,[&](asynccommands::Command const& c){
+        if(!in||in->struct_size!=sizeof(*in)||!c.bound)return providerReject("Invalid async bound draw");
+        std::vector<OptLeviSamplerV1> samplers;std::vector<OptLeviUniformV1> uniforms;
+        auto draw=c.bound->bind(c.program,*in,samplers,uniforms);
+        return abiBoundSurface(token,c.phase,&draw)!=0;
+    });
+}
+int asyncPacked(uint64_t token,uint64_t id,uint64_t revision,OptLeviPackedDrawV1 const* in){
+    return asyncSubmit(token,id,revision,OPTLEVI_ASYNC_PACKED,in?in->java_program:nullptr,[&](auto const& c){
+        return abiSubmit(token,c.phase,in)!=0;
+    });
+}
+int asyncMapped(uint64_t token,uint64_t id,uint64_t revision,OptLeviMappedDrawV1 const* in){
+    return asyncSubmit(token,id,revision,OPTLEVI_ASYNC_MAPPED,in?in->java_program:nullptr,[&](auto const& c){
+        return abiMapped(token,c.phase,in)!=0;
+    });
+}
+int asyncSurface(uint64_t token,uint64_t id,uint64_t revision,OptLeviSurfaceDrawV1 const* in){
+    return asyncSubmit(token,id,revision,OPTLEVI_ASYNC_SURFACE,in?in->java_program:nullptr,[&](auto const& c){
+        return abiSurface(token,c.phase,in)!=0;
+    });
+}
+int asyncFinish(uint64_t token,uint32_t fbo){
+    int ok=providerCall([&]{
+        if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||!nativeFrame.async||
+           nativeFrame.activeCommand||!nativeFrame.async->complete()||
+           nativeFrame.async->world!=shaderbridge::nativematerial::registry.generation())
+            return providerReject("Incomplete or stale async world frame");
+        auto& s=nativeFrame.scene;
+        if(!reorderAsyncPhase(0,s.shadowOpaque)||!reorderAsyncPhase(1,s.shadowTranslucent)||
+           !reorderAsyncPhase(2,s.opaque)||!reorderAsyncPhase(3,s.hand)||!reorderAsyncPhase(4,s.translucent))
+            return providerReject("Async phase order verification failed");
+        nativeFrame.async.reset();nativeFrame.asyncSpans.clear();nativeFrame.nextPhase=5;
+        return finishNativeWorldFrame(token,fbo,providerError);
+    });
+    if(!ok)abortNativeWorldFrame(token);
+    return ok;
+}
 int abiSeal(uint64_t token,uint32_t phase){
     return providerCall([&]{
         return sealNativeWorldPhase(token,NativeWorldPhase(phase),providerError);
@@ -4651,6 +4770,16 @@ const OptLeviWorldApiV1 providerApi{1,sizeof(OptLeviWorldApiV1),abiBegin,abiCame
     abiSubmit,abiMapped,abiSeal,abiFinish,abiAbort,abiRelease,abiError};
 }
 }
+extern "C" int optlevi_async_begin_v1(const uint32_t counts[5],uint64_t* ticket){return modmenu::android::shaderworld::asyncBegin(counts,ticket);}
+extern "C" int optlevi_async_record_v1(uint64_t ticket,const OptLeviAsyncCommandV1* command){return modmenu::android::shaderworld::asyncRecord(ticket,command);}
+extern "C" int optlevi_async_close_v1(uint64_t ticket){return modmenu::android::shaderworld::asyncClose(ticket);}
+extern "C" int optlevi_async_cancel_v1(uint64_t ticket){return modmenu::android::shaderworld::asyncCancel(ticket);}
+extern "C" int optlevi_async_attach_v1(uint64_t ticket,int32_t w,int32_t h,const float fog[4],uint64_t* token){return modmenu::android::shaderworld::asyncAttach(ticket,w,h,fog,token);}
+extern "C" int optlevi_async_submit_bound_v1(uint64_t token,uint64_t id,uint64_t rev,const OptLeviAsyncDrawV1* draw){return modmenu::android::shaderworld::asyncBound(token,id,rev,draw);}
+extern "C" int optlevi_async_submit_packed_v1(uint64_t token,uint64_t id,uint64_t rev,const OptLeviPackedDrawV1* draw){return modmenu::android::shaderworld::asyncPacked(token,id,rev,draw);}
+extern "C" int optlevi_async_submit_mapped_v1(uint64_t token,uint64_t id,uint64_t rev,const OptLeviMappedDrawV1* draw){return modmenu::android::shaderworld::asyncMapped(token,id,rev,draw);}
+extern "C" int optlevi_async_submit_surface_v1(uint64_t token,uint64_t id,uint64_t rev,const OptLeviSurfaceDrawV1* draw){return modmenu::android::shaderworld::asyncSurface(token,id,rev,draw);}
+extern "C" int optlevi_async_finish_v1(uint64_t token,uint32_t fbo){return modmenu::android::shaderworld::asyncFinish(token,fbo);}
 extern "C" int optlevi_submit_bound_surface_v1(uint64_t token,uint32_t phase,const OptLeviBoundSurfaceV1* draw){
     return modmenu::android::shaderworld::abiBoundSurface(token,phase,draw);
 }
