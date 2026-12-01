@@ -190,6 +190,36 @@ static bool testObservedSnapshots(std::string& error){
     if(!readPackedTerrainFaces(source,1,faces,error,true)||!pendingSnapshots.empty()){
         error="Observed CPU upload did not avoid staging";return finish(false);
     }
+    // Run the generic live decoder against the same real VAO and EBO,
+    // with actual active native-style inputs, not synthetic reflection.
+    GLuint program=linkPair(R"GLSL(#version 300 es
+layout(location=0) in vec4 a_position;
+layout(location=1) in vec4 a_color0;
+layout(location=2) in vec2 a_texcoord0;
+layout(location=3) in vec2 a_texcoord1;
+out vec4 v;
+void main(){gl_Position=a_position;v=a_color0+vec4(a_texcoord0,a_texcoord1);}
+)GLSL",R"GLSL(#version 300 es
+precision highp float;
+in vec4 v;out vec4 color;void main(){color=v;}
+)GLSL",error);
+    if(!program)return finish(false);
+    GLint previousProgram=0;glGetIntegerv(GL_CURRENT_PROGRAM,&previousProgram);glUseProgram(program);
+    namespace lm=modmenu::android::shaderbridge::livemesh;
+    using modmenu::android::shaderbridge::materialcontract::Family;
+    lm::Mesh decoded;
+    bool recognized=recognizeNativeMesh(program,Family::Terrain,GL_TRIANGLES,6,0,1,
+        GL_UNSIGNED_SHORT,0,0,decoded,error);
+    bool geometry=recognized&&decoded.vertexCount()==4&&decoded.indices==std::vector<std::uint32_t>({0,1,2,0,2,3})&&
+        decoded.find("a_position")&&decoded.find("a_position")->values[0][0]==-1.0&&
+        decoded.find("a_color0")&&std::abs(decoded.find("a_color0")->values[0][0]-150.0/255)<1e-9&&
+        decoded.find("a_texcoord1")&&std::abs(decoded.find("a_texcoord1")->values[0][1]-15.0/65535)<1e-9;
+    mirror::mirror.invalidate(vbo);
+    bool rejected=!recognizeNativeMesh(program,Family::Terrain,GL_TRIANGLES,6,0,1,
+        GL_UNSIGNED_SHORT,0,0,decoded,error);
+    glUseProgram(GLuint(previousProgram));glDeleteProgram(program);
+    if(!geometry||!rejected){error="Live VAO mesh recognition or stale revision rejection failed: "+error;return finish(false);}
+    std::cout<<"Live mesh recognition: real VAO/EBO, 4 vertices, 2 triangles, 4 typed streams, invalidation OK\n";
     std::cout<<"Native buffer snapshot regression: deferred index + vertex copies, stale rejection, CPU upload cache hit OK\n";
     error.clear();return finish(true);
 }

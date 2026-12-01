@@ -477,6 +477,8 @@ struct Frame {
     std::vector<GLuint> terrainPrograms;
     std::vector<std::pair<GLuint,materialcontract::Family>> nativeMeshPrograms;
     unsigned meshRecognitionAttempts=0;
+    std::array<unsigned,static_cast<unsigned>(materialcontract::Family::Count)> meshAttemptsByFamily{};
+    std::chrono::steady_clock::duration meshRecognitionWork{};
     std::array<bool,static_cast<unsigned>(materialcontract::Family::Count)> meshRecognized{};
     std::array<unsigned,static_cast<unsigned>(materialcontract::Family::Count)> materialFamilies{};
     std::string terrainEffectReport,programSignatures,drawEvidence;
@@ -1237,14 +1239,15 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             // Capture real native triangles for each known material family.
             // Strictly bounded: no waiting on a GPU fence, no read of client
             // pointers, no claim that a mesh family establishes a render phase.
-            if(exactBedrockBuild&&frame.meshRecognitionAttempts<6&&evidence.mode==GL_TRIANGLES&&
+            if(exactBedrockBuild&&frame.meshRecognitionAttempts<6&&frame.meshRecognitionWork<std::chrono::milliseconds(2)&&evidence.mode==GL_TRIANGLES&&
                evidence.instances==1&&evidence.count>=3&&evidence.count<=98304&&evidence.count%3==0){
                 auto it=std::find_if(frame.nativeMeshPrograms.begin(),frame.nativeMeshPrograms.end(),
                     [&](auto const& x){return x.first==GLuint(p);});
                 if(it!=frame.nativeMeshPrograms.end()){
                     unsigned family=static_cast<unsigned>(it->second);
-                    if(!frame.meshRecognized[family]){
-                        ++frame.meshRecognitionAttempts;
+                    if(!frame.meshRecognized[family]&&frame.meshAttemptsByFamily[family]<2){
+                        ++frame.meshRecognitionAttempts;++frame.meshAttemptsByFamily[family];
+                        const auto captureStart=std::chrono::steady_clock::now();
                         livemesh::Mesh mesh;std::string error;
                         if(recognizeNativeMesh(GLuint(p),it->second,evidence.mode,evidence.count,evidence.first,
                             evidence.instances,evidence.indexed?evidence.indexType:0,evidence.indexOffset,
@@ -1257,6 +1260,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                                 " triangles="+std::to_string(mesh.indices.size()/3)+
                                 " streams="+std::to_string(mesh.streams.size()));
                         }
+                        frame.meshRecognitionWork+=std::chrono::steady_clock::now()-captureStart;
                     }
                 }
             }
@@ -2033,6 +2037,7 @@ PresentGuard::PresentGuard(){
     frame.seenCount=frame.markerCount=frame.captureCount=frame.terrainCount=0;
     frame.details.clear();frame.deferredSamplers.clear();frame.terrainPrograms.clear();frame.materialFamilies={};
     frame.nativeMeshPrograms.clear();frame.meshRecognitionAttempts=0;frame.meshRecognized={};
+    frame.meshAttemptsByFamily={};frame.meshRecognitionWork={};
     frame.terrainCandidate=false;frame.terrainEffectReport.clear();
     frame.programSignatures.clear();frame.drawEvidence.clear();frame.trace.reset();
     frame.geometrySurvey.reset();
