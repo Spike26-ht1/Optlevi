@@ -1,5 +1,6 @@
 #include "ShaderWorldRuntime.h"
 #include "ShaderNativeMaterialBridge.h"
+#include "ShaderNativeMaterialContract.h"
 #include "ShaderReplayBudget.h"
 #include "ShaderNativeBufferMirror.h"
 #include "OptLeviWorldProvider.h"
@@ -2442,6 +2443,12 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
         glGetVertexAttribiv(x.loc,GL_VERTEX_ATTRIB_ARRAY_STRIDE,&x.stride);
         glGetVertexAttribPointerv(x.loc,GL_VERTEX_ATTRIB_ARRAY_POINTER,&pointer);
         x.offset=reinterpret_cast<std::uintptr_t>(pointer);
+        // Compiled RenderChunk uses vec3 position; storage may provide
+        // 3 or 4 components, half or full float. Read only xyz.
+        if(k==0&&(type==GL_HALF_FLOAT||type==GL_FLOAT)&&(size==3||size==4)){
+            x.type=unsigned(type);x.components=unsigned(size);
+            x.bytes=x.components*(x.type==GL_HALF_FLOAT?2u:4u);
+        }
         if(!enabled||!x.buffer||integer||divisor||type!=int(x.type)||
            size!=int(x.components)||bool(norm)!=x.normalized||x.stride<0){
             error="Unsupported reflected packed terrain attribute "+std::to_string(k);return false;
@@ -2553,7 +2560,10 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
         auto uv=attribute(2,i);
         auto light=attribute(3,i);
         for(unsigned k=0;k<3;++k){
-            v.position[k]=half(u16(p+k*2))*source.scale[k]+source.translation[k];
+            float coord=0;
+            if(a[0].type==GL_HALF_FLOAT)coord=half(u16(p+k*2));
+            else std::memcpy(&coord,p+k*4,sizeof(coord));
+            v.position[k]=coord*source.scale[k]+source.translation[k];
             if(!std::isfinite(v.position[k])){error="Nonfinite decoded terrain position";return false;}
         }
         for(unsigned k=0;k<4;++k)v.color[k]=float(c[k])/255.0f;
@@ -2869,7 +2879,7 @@ bool readNativeMatrix(GLuint program,char const* name,shaderbridge::camera::Matr
         GLchar raw[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
         glGetActiveUniform(program,GLuint(i),sizeof(raw),&len,&size,&type,raw);
         if(std::string_view(raw)!=name)continue;
-        if(size!=1||type!=GL_FLOAT_MAT4)return false;
+        if(type!=GL_FLOAT_MAT4||(size!=1&&!shaderbridge::materialcontract::modelElement(raw,size)))return false;
         GLint loc=glGetUniformLocation(program,raw);
         if(loc<0)return false;
         glGetUniformfv(program,loc,matrix.data());

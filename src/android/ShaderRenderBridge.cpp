@@ -12,6 +12,7 @@
 #include "ShaderNativePlayerBridge.h"
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderNativeBufferMirror.h"
+#include "ShaderNativeMaterialContract.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -147,6 +148,7 @@ void* clientUpdateTarget=nullptr;
 bool environmentHookAttempted=false;
 struct WorldGetters {
     void*(*player)(void*)=nullptr;
+    bool(*actorRemoved)(void*)=nullptr;
     int(*dimensionId)(void*)=nullptr;
     int(*ticks)(void*)=nullptr;
     float(*timeOfDay)(void*,float)=nullptr;
@@ -167,18 +169,13 @@ bool clientUpdateObserver(void* client,bool a,bool b){
     bool result=original(client,a,b);
     if(!captureRequested()||!client){++environmentNoCapture;clearClientWorld();return result;}
     auto player=worldGetters.player(client);
-    if(!player){++environmentNoPlayer;clearClientWorld();return result;}
+    if(!player||(worldGetters.actorRemoved&&worldGetters.actorRemoved(player))){++environmentNoPlayer;clearClientWorld();return result;}
     if(worldGetters.dimensionId(player)!=0){++environmentWrongDimension;clearClientWorld();return result;}
     // BedrockTools SDK ClientInstance::mLevelRenderer (0x1b8),
     // LevelRenderer::mLevelRendererPlayer (0x430), mCamPos (0x614).
     // Copy on the native callback thread; the GLES consumer must still
     // validate the sample against two independent subchunk matrices.
-    std::uintptr_t renderer=0;
-    camera::Vec eye{};
-    if(nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(client),0x1b8,&renderer,sizeof(renderer))&&
-       nativecamera::readRendererEye(reinterpret_cast<void*>(renderer),eye)){
-        clientCameraMailbox.publish(eye);++clientCameraSamples;
-    }else{clientCameraMailbox.clear();++clientCameraFailures;}
+    std::uintptr_t renderer=0,playerRenderer=0,rendererDimension=0;
     std::uintptr_t level=0,dimension=0,weather=0,region=0;
     if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1f0,&level,sizeof(level))||
        !nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1e0,&dimension,sizeof(dimension))||
@@ -192,11 +189,27 @@ bool clientUpdateObserver(void* client,bool a,bool b){
         nativematerial::registry.worldChanged(level,dimension);
     }
     clientWorldSamples.fetch_add(1,std::memory_order_relaxed);
+    // Exact Gold Mine V2 Immersive Storms world() route: ClientRenderer,
+    // PlayerRenderer, RendererDimension, RendererRegion. The player and
+    // renderer must refer to the same live dimension. Do not assume a
+    // Dimension+0xd0 pointer has the BlockSource ABI on this build.
+    camera::Vec eye{};
+    std::uintptr_t state=0;
+    std::array<float,3> playerPos{};
+    const bool linkedRenderer=nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(client),0x1b8,&renderer,sizeof(renderer))&&
+        nativecamera::readSelf(renderer,0x430,&playerRenderer,sizeof(playerRenderer))&&
+        nativecamera::readSelf(playerRenderer,0x968,&rendererDimension,sizeof(rendererDimension))&&rendererDimension==dimension;
+    if(linkedRenderer&&nativecamera::readRendererEye(reinterpret_cast<void*>(renderer),eye)&&
+       nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x228,&state,sizeof(state))&&
+       nativecamera::readSelf(state,0,playerPos.data(),sizeof(playerPos))&&
+       nativecamera::validEye({playerPos[0],playerPos[1],playerPos[2]})&&
+       std::hypot(eye[0]-playerPos[0],eye[1]-playerPos[1],eye[2]-playerPos[2])<=128.0){
+        clientCameraMailbox.publish(eye);++clientCameraSamples;
+    }else{clientCameraMailbox.clear();++clientCameraFailures;}
     playerMailbox.publish(nativeplayer::sample(player,dimension));
-    // The actual Level and Dimension from the local Player are independent
-    // of time/weather availability. Service missing block identities from
-    // the dimension's region rather than a transient RenderLevel argument.
-    if(nativecamera::readSelf(dimension,0xd0,&region,sizeof(region))&&region){
+    // The client callback can service queries even if RenderLevel and GLES
+    // are on different threads. Use the source-verified region pointer.
+    if(linkedRenderer&&nativecamera::readSelf(playerRenderer,0x958,&region,sizeof(region))&&region){
         serviceMaterialQueries(region);
         // Biome does not depend on the celestial clock conversion. Keep
         // independent evidence so invalid weather cannot hide a real biome.
@@ -461,6 +474,7 @@ struct Frame {
     GLuint terrainFramebuffer=0;
     int terrainWidth=0,terrainHeight=0;
     std::vector<GLuint> terrainPrograms;
+    std::array<unsigned,static_cast<unsigned>(materialcontract::Family::Count)> materialFamilies{};
     std::string terrainEffectReport,programSignatures,drawEvidence;
     std::array<GLuint,128> seen{};
     unsigned seenCount=0,markerCount=0,captureCount=0,terrainCount=0;
@@ -757,9 +771,9 @@ void captureNativeJavaCamera(GLuint program){
     for(GLint i=0;i<count;++i){
         GLchar name[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
         glGetActiveUniform(program,GLuint(i),sizeof(name),&len,&size,&type,name);
-        if(type!=GL_FLOAT_MAT4||size!=1)continue;
-        camera::Matrix* target=nullptr;bool* flag=nullptr;
         std::string_view n(name);
+        if(type!=GL_FLOAT_MAT4||(size!=1&&!materialcontract::modelElement(n,size)))continue;
+        camera::Matrix* target=nullptr;bool* flag=nullptr;
         if(n=="u_model[0]"||n=="u_model"){target=&model;flag=&hasModel;}
         else if(n=="u_view"){target=&view;flag=&hasView;}
         else if(n=="u_proj"){target=&projection;flag=&hasProjection;}
@@ -840,6 +854,7 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
     if(count<0||count>512)return;
     std::vector<Resource> resources;
     std::vector<UniformMapping> uniforms;
+    materialcontract::Reflection nativeReflection;
     GLint viewProjection=-1,viewPosition=-1,view=-1,projection=-1,atlas=-1,lightmap=-1,mesh=-1;
     bool terrainAtlas=false;
     std::string signature;
@@ -848,8 +863,10 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
         GLchar raw[256]{};
         GLsizei length=0;GLint size=0;GLenum type=0;
         glGetActiveUniform(GLuint(program),GLuint(i),sizeof(raw),&length,&size,&type,raw);
-        if(length<=0||size!=1)continue;
+        if(length<=0||size<=0)continue;
         std::string name(raw,size_t(length));
+        nativeReflection.uniforms.push_back(name);
+        if(size!=1)continue;
         if(signature.size()<280){if(!signature.empty())signature+=", ";signature+=name;}
         if(name=="u_viewProj"&&type==GL_FLOAT_MAT4)viewProjection=glGetUniformLocation(GLuint(program),raw);
         if(name=="ViewPositionAndTime"&&type==GL_FLOAT_VEC4)viewPosition=glGetUniformLocation(GLuint(program),raw);
@@ -888,12 +905,33 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
     // Actual user-device signature: separate u_view/u_proj, atlas,
     // lightmap, MeshContext and both UV attributes. Do not match actors
     // or UI merely because they use s_MatTexture.
-    const bool splitTerrain=terrainAtlas&&lightmap>=0&&mesh>=0&&view>=0&&projection>=0&&
-        glGetAttribLocation(GLuint(program),"a_position")>=0&&
-        glGetAttribLocation(GLuint(program),"a_texcoord0")>=0&&
-        glGetAttribLocation(GLuint(program),"a_texcoord1")>=0&&
-        glGetAttribLocation(GLuint(program),"a_color0")>=0;
-    const bool terrainCandidate=splitTerrain||(terrainAtlas&&viewProjection>=0&&viewPosition>=0&&lightmap>=0);
+    GLint attributeCount=0;
+    glGetProgramiv(GLuint(program),GL_ACTIVE_ATTRIBUTES,&attributeCount);
+    if(attributeCount>=0&&attributeCount<=64){
+        for(GLint i=0;i<attributeCount;++i){
+            GLchar raw[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
+            glGetActiveAttrib(GLuint(program),GLuint(i),sizeof(raw),&len,&size,&type,raw);
+            if(len>0&&size==1)nativeReflection.attributes.emplace_back(raw,size_t(len));
+        }
+    }
+    const auto family=materialcontract::classify(nativeReflection);
+    ++frame.materialFamilies[static_cast<unsigned>(family)];
+    const bool terrainCandidate=family==materialcontract::Family::Terrain;
+    const bool splitTerrain=terrainCandidate&&terrainAtlas&&lightmap>=0&&mesh>=0&&view>=0&&projection>=0;
+    // Directly observed sky/fog colors are valid RGB world inputs, not
+    // synthetic texture values. Publish only from matching native families.
+    auto publishColor=[&](char const* nativeName,char const* javaName){
+        if(!nativeReflection.u(nativeName))return;
+        GLint location=glGetUniformLocation(GLuint(program),nativeName);
+        if(location<0)return;
+        WorldUniform u;u.name=javaName;u.glType=GL_FLOAT_VEC3;
+        glGetUniformfv(GLuint(program),location,u.floats.data());
+        if(std::all_of(u.floats.begin(),u.floats.begin()+3,[](float x){return std::isfinite(x)&&x>=0&&x<=1.0f;})){
+            std::string error;if(publishWorldUniforms({u},error))++frame.captureCount;
+        }
+    };
+    if(family==materialcontract::Family::Sky)publishColor("SkyColor","skyColor");
+    if(terrainCandidate)publishColor("FogColor","fogColor");
     describeDraw(GLuint(program),call,terrainCandidate);
     if(splitTerrain){
         sampleTerrainTransforms(GLuint(program));
@@ -1088,11 +1126,9 @@ struct DeferredInputs {
         if(!saved.empty())glActiveTexture(GLenum(active));
     }
 };
-void noteTerrainDraw(){
-    if(!captureRequested()||frame.inPresent||
-       frame.context!=eglGetCurrentContext()||frame.surface!=eglGetCurrentSurface(EGL_DRAW))return;
-    GLint p=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);
-    if(std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),GLuint(p))==frame.terrainPrograms.end())return;
+void noteTerrainDraw(GLuint program){
+    if(!program||!captureRequested()||frame.inPresent)return;
+    if(std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),program)==frame.terrainPrograms.end())return;
     GLboolean write=GL_FALSE;glGetBooleanv(GL_DEPTH_WRITEMASK,&write);
     if(!write||!glIsEnabled(GL_DEPTH_TEST)||glIsEnabled(GL_BLEND))return;
     GLint viewport[4]{},fbo=0;glGetIntegerv(GL_VIEWPORT,viewport);
@@ -1118,7 +1154,7 @@ void describeTerrainCandidate(){
 template<class Fn,class... Args>
 void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn original,Args... args){
     if(ownedGpuWork()){original(args...);return;}
-    GLuint directReplayProgram=0;
+    GLuint directReplayProgram=0,acceptedProgram=0;
     struct Guard { Guard(){++drawNesting;} ~Guard(){--drawNesting;} } guard;
     if(drawNesting==1&&!frame.inPresent&&captureRequested()){
         outerDraws.fetch_add(1,std::memory_order_relaxed);
@@ -1127,6 +1163,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
            frame.surface==eglGetCurrentSurface(EGL_DRAW)){
             coverage.accepted[slot].fetch_add(1,std::memory_order_relaxed);
             GLint p=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);
+            if(p>0)acceptedProgram=GLuint(p);
             if(!frame.trace.full()){
                 GLint fbo=0;
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
@@ -1216,7 +1253,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                 evidence.mode,evidence.indexType,evidence.indexOffset,evidence.baseVertex,error)&&!error.empty())
             note("Direct Java terrain: "+error);
     }
-    if(drawNesting==1)noteTerrainDraw();
+    if(drawNesting==1&&acceptedProgram)noteTerrainDraw(acceptedProgram);
 }
 
 using BindFramebufferFn=void(*)(GLenum,GLuint);
@@ -1708,9 +1745,9 @@ static void installEnvironmentHook(bedrockbuild::Evidence const& e){
     if(e.status!=bedrockbuild::Status::ExactBuild)return;
     std::lock_guard lock(installMu);
     if(environmentHookAttempted)return;environmentHookAttempted=true;
-    // BedrockTools 1.5.12 SignatureId::BlockSourceGetBiome; exact ELF
-    // and unique executable match are required before using the getter.
-    auto biome=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? 91 55 D0 3B D5 F3 03 00 AA F4 03 01 AA ? ? ? F9 ? ? ? F9 ? ? ? F9 ? ? ? F9 00 01 3F D6");
+    // Exact-build Immersive Storms GetBiome, verified against PT_LOAD.
+    // Avoid a broad signature matching a different getter.
+    const auto biome=e.getBiomeAddress;
     getBiomeForLookup.store(reinterpret_cast<GetBiomeFn>(biome),std::memory_order_release);
     shaderdiagnostics::record("Native biome",biome?"Unique biome getter resolved":"Biome getter unavailable");
     auto ticks=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? 91 55 D0 3B D5 ? ? ? F9 ? ? ? F8 ? ? ? F9 ? ? ? F9 00 01 3F D6 ? ? ? F9");
@@ -1720,6 +1757,7 @@ static void installEnvironmentHook(bedrockbuild::Evidence const& e){
     if(!ticks||!e.timeOfDayAddress||!e.rainLevelAddress||!e.lightningLevelAddress)
         shaderdiagnostics::record("Native celestial inputs","Incomplete optional time/weather getters; client world and camera still enabled");
     worldGetters={reinterpret_cast<decltype(worldGetters.player)>(e.localPlayerAddress),
+        reinterpret_cast<decltype(worldGetters.actorRemoved)>(e.actorRemovedAddress),
         reinterpret_cast<decltype(worldGetters.dimensionId)>(e.dimensionIdAddress),
         reinterpret_cast<decltype(worldGetters.ticks)>(ticks),
         reinterpret_cast<decltype(worldGetters.timeOfDay)>(e.timeOfDayAddress),
@@ -1901,6 +1939,9 @@ PresentGuard::PresentGuard(){
             "\nExplicit phase marker programs: "+std::to_string(frame.markerCount)+
             "\nWorld resources captured: "+std::to_string(frame.captureCount)+
             "\nTerrain candidate programs (unverified): "+std::to_string(frame.terrainPrograms.size());
+        current+="\nGold Mine V2 material families (candidates):";
+        for(unsigned i=0;i<frame.materialFamilies.size();++i)if(frame.materialFamilies[i])
+            current+=" "+std::string(materialcontract::name(static_cast<materialcontract::Family>(i)))+"="+std::to_string(frame.materialFamilies[i]);
         current+=coverageReport();
         current+="\n"+latestBuildEvidence;
         current+="\n"+renderLevelReport();
@@ -1956,7 +1997,7 @@ PresentGuard::PresentGuard(){
     }
     frame.context=ctx;frame.surface=surface;
     frame.seenCount=frame.markerCount=frame.captureCount=frame.terrainCount=0;
-    frame.details.clear();frame.deferredSamplers.clear();frame.terrainPrograms.clear();
+    frame.details.clear();frame.deferredSamplers.clear();frame.terrainPrograms.clear();frame.materialFamilies={};
     frame.terrainCandidate=false;frame.terrainEffectReport.clear();
     frame.programSignatures.clear();frame.drawEvidence.clear();frame.trace.reset();
     frame.geometrySurvey.reset();

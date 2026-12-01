@@ -8,6 +8,7 @@
 #include "ShaderNativeCameraBridge.h"
 #include "ShaderNativePlayerBridge.h"
 #include "ShaderNativeMaterialBridge.h"
+#include "ShaderNativeMaterialContract.h"
 #include "ShaderMeshMapping.h"
 #include "ShaderPackUniforms.h"
 #include "ShaderReplayBudget.h"
@@ -17,6 +18,23 @@
 #include <thread>
 int main(){
     using namespace modmenu::android::shaderdiagnostics;
+    {
+        namespace mc=modmenu::android::shaderbridge::materialcontract;
+        mc::Reflection terrain{{"u_model[0]","u_view","u_proj","MeshContext","s_MatTexture","s_LightMapTexture"},
+            {"a_position","a_color0","a_texcoord0","a_texcoord1"}};
+        assert(mc::classify(terrain)==mc::Family::Terrain);
+        terrain.attributes.pop_back();assert(mc::classify(terrain)==mc::Family::Unknown);
+        mc::Reflection actor{{"Bones[0]","TileLightColor","s_MatTexture"},{"a_position","a_indices","a_normal"}};
+        assert(mc::classify(actor)==mc::Family::Actor);
+        mc::Reflection hand{{"TileLightColor","OverlayColor","s_MatTexture"},{"a_position","a_normal"}};
+        assert(mc::classify(hand)==mc::Family::HandCandidate);
+        mc::Reflection sky{{"SkyColor","FogColor","u_viewProj"},{"a_position"}};
+        assert(mc::classify(sky)==mc::Family::Sky);
+        mc::Reflection weather{{"UVOffsetAndScale","PositionBaseOffset","PositionForwardOffset","Dimensions"},{"a_position"}};
+        assert(mc::classify(weather)==mc::Family::Weather);
+        assert(mc::modelElement("u_model[0]",4)&&mc::modelElement("u_model",1));
+        assert(!mc::modelElement("u_view",4)&&!mc::modelElement("u_model[0]",5));
+    }
     {
         namespace player=modmenu::android::shaderbridge::nativeplayer;
         player::Effects e;e.dimension=42;
