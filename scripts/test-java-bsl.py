@@ -177,6 +177,29 @@ void main(){
     assert(fragment.find("optRouteTarget1")!=std::string::npos);
     auto vertex=optTranslateFullscreenVertex("#version 120\nvarying vec2 uv;\nvoid main(){uv=gl_MultiTexCoord0.xy;gl_Position=ftransform();}\n");
     assert(vertex.find("optFullscreenPosition().xy")!=std::string::npos);
+    // The normalizer must preserve comments, GLSL token boundaries, and
+    // accept whitespace/comments between legacy built-ins and punctuation.
+    const auto spaced=optTranslateFinal(
+        "#version 120\n"
+        "/* #version 430\ntexture2D(x,y) gl_FragColor varying */\n"
+        "varying\tvec2 uv; uniform sampler2D colortex0;\n"
+        "void main(){gl_FragData [ /* target */ 0 ] = texture2D /* call */ (colortex0,uv);}\n");
+    assert(spaced.find("/* #version 430\ntexture2D(x,y) gl_FragColor varying */")!=std::string::npos);
+    assert(spaced.find("in\tvec2 uv;")!=std::string::npos);
+    assert(spaced.find("optFragColor")!=std::string::npos);
+    assert(spaced.find("/* target */")!=std::string::npos);
+    assert(spaced.find("texture /* call */ (colortex0,uv)")!=std::string::npos);
+    assert(spaced.find("gl_FragData [")==std::string::npos);
+    auto exact=optTranslateFinal("void main(){float mygl_FragColor=1.0;gl_FragColor=vec4(mygl_FragColor);}");
+    assert(exact.find("mygl_FragColor")!=std::string::npos);
+    auto extended=optTranslateFullscreenVertex(
+        "# version 120\n# extension GL_ARB_shader_texture_lod : enable\n"
+        "varying\tvec2 uv; void main(){gl_Position=ftransform /* preserve */ ();"
+        "vec4 t=texture2DLodARB (s,uv,0);}");
+    assert(extended.find("# version 120")==std::string::npos);
+    assert(extended.find("GL_ARB_shader_texture_lod")==std::string::npos);
+    assert(extended.find("optFullscreenTransform /* preserve */ ()")!=std::string::npos);
+    assert(extended.find("optTexture2DLod (s,uv,0)")!=std::string::npos);
     std::string probe;
     assert(optBuildEnabledProbe("#define TAA\n/* #define RETRO_FILTER */\n// #define DOF\n", "TAA && !RETRO_FILTER",probe,error));
     assert(probe.find("defined(TAA)")!=std::string::npos);
