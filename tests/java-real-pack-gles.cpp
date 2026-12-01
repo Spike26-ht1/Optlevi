@@ -255,6 +255,110 @@ static bool testObservedMeshCache(std::string& error){
     std::cout<<"Observed GPU mesh cache: reuse, material/mask invalidation, cleanup OK\n";
     return true;
 }
+static bool testBoundSurfaceFrame(std::string& error){
+    namespace mirror=modmenu::android::shaderbridge::buffermirror;
+    // Separate original fixture sources from the real BSL pack: verifies
+    // provider acquisition, instance transform, GPU ownership and presentation.
+    requestDisable();beforeSwap(fixtureWidth,fixtureHeight);
+    Pass pass;
+    pass.name="bound_surface_final";pass.finalPass=true;pass.targets={0};pass.colorFormats={{0,"RGBA8"}};
+    pass.fragment=R"GLSL(#version 300 es
+precision highp float;
+in vec2 vTexCoord;
+uniform sampler2D colortex0;
+out vec4 color;
+void main(){color=texture(colortex0,vTexCoord);}
+)GLSL";
+    GeometryProgram g;g.name="gbuffers_entities";
+    g.vertex=R"GLSL(#version 300 es
+in vec4 optPosition;
+in vec4 optColor;
+out vec4 v;
+void main(){gl_Position=optPosition;v=optColor;}
+)GLSL";
+    g.fragment=R"GLSL(#version 300 es
+precision highp float;
+in vec4 v;
+layout(location=0) out vec4 optRouteTarget0;
+void main(){optRouteTarget0=v;}
+)GLSL";
+    pass.geometryPrograms.push_back(g);
+    requestPipeline({pass},"Bound surface integration fixture");beforeSwap(fixtureWidth,fixtureHeight);
+    GLuint native=linkPair(R"GLSL(#version 300 es
+layout(location=0) in vec3 a_position;
+layout(location=1) in vec4 a_color0;
+layout(location=2) in vec4 i_data1;
+layout(location=3) in vec4 i_data2;
+layout(location=4) in vec4 i_data3;
+out vec4 v;
+void main(){
+    vec4 p=vec4(a_position,1.0);
+    gl_Position=vec4(dot(i_data1,p),dot(i_data2,p),dot(i_data3,p),1.0);v=a_color0;
+}
+)GLSL",R"GLSL(#version 300 es
+precision highp float;
+in vec4 v;out vec4 color;void main(){color=v;}
+)GLSL",error);
+    if(!native)return false;
+    GLuint vao=0,vbo=0,instances=0;
+    glGenVertexArrays(1,&vao);glBindVertexArray(vao);
+    glGenBuffers(1,&vbo);glBindBuffer(GL_ARRAY_BUFFER,vbo);
+    struct V {float position[3],color[4];};
+    V vertices[]={{{-0.9f,-0.9f,0},{1,0,0,1}},{{0.9f,-0.9f,0},{1,0,0,1}},{{0,0.9f,0},{1,0,0,1}}};
+    glBufferData(GL_ARRAY_BUFFER,sizeof(vertices),vertices,GL_STATIC_DRAW);
+    glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(V),nullptr);
+    glVertexAttribPointer(1,4,GL_FLOAT,GL_FALSE,sizeof(V),reinterpret_cast<void*>(offsetof(V,color)));
+    glEnableVertexAttribArray(0);glEnableVertexAttribArray(1);
+    const float rows[2][12]={{1,0,0,0,0,1,0,0,0,0,1,0},{1,0,0,2,0,1,0,0,0,0,1,0}};
+    glGenBuffers(1,&instances);glBindBuffer(GL_ARRAY_BUFFER,instances);
+    glBufferData(GL_ARRAY_BUFFER,sizeof(rows),rows,GL_STATIC_DRAW);
+    for(unsigned i=0;i<3;++i){
+        glVertexAttribPointer(2+i,4,GL_FLOAT,GL_FALSE,48,reinterpret_cast<void*>(std::uintptr_t(i*16)));
+        glVertexAttribDivisor(2+i,1);glEnableVertexAttribArray(2+i);
+    }
+    auto ctx=eglGetCurrentContext();auto key=reinterpret_cast<std::uintptr_t>(ctx);
+    mirror::mirror.configure(true);mirror::mirror.beginFrame(key,true);collectObservedBufferSnapshots(ctx);
+    mirror::mirror.allocation(key,vbo,sizeof(vertices),vertices);
+    mirror::mirror.allocation(key,instances,sizeof(rows),rows);
+    glUseProgram(native);glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_LEQUAL);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glDepthRangef(0,1);glViewport(0,0,fixtureWidth,fixtureHeight);
+    const auto* api=optlevi_get_world_api_v1();
+    std::uint64_t token=0;
+    auto finish=[&](bool ok){
+        if(!ok&&error.empty())error=api->last_error();
+        if(token&&!nativeFrame.finished)api->abort_frame(token);
+        mirror::mirror.beginFrame(key,false);collectObservedBufferSnapshots(ctx);mirror::mirror.configure(false);
+        glUseProgram(0);glBindVertexArray(0);glBindBuffer(GL_ARRAY_BUFFER,0);
+        glDeleteVertexArrays(1,&vao);glDeleteBuffers(1,&vbo);glDeleteBuffers(1,&instances);glDeleteProgram(native);
+        beforeSwap(fixtureWidth,fixtureHeight);requestDisable();beforeSwap(fixtureWidth,fixtureHeight);
+        return ok;
+    };
+    const float fog[]={0,0,0,1};
+    if(!api->begin_frame(fixtureWidth,fixtureHeight,fog,&token)||
+       !api->seal_phase(token,OPTLEVI_SHADOW_OPAQUE)||!api->seal_phase(token,OPTLEVI_SHADOW_TRANSLUCENT))return finish(false);
+    OptLeviBoundSurfaceV1 draw{};
+    draw.struct_size=sizeof(draw);draw.native_program=native;draw.count=3;draw.instances=2;
+    draw.transform=OPTLEVI_BOUND_INSTANCE_ROWS;draw.attributes=OPTLEVI_SURFACE_POSITION|OPTLEVI_SURFACE_COLOR;
+    draw.java_program="gbuffers_entities";draw.uv_scale_offset[0]=draw.uv_scale_offset[1]=1;
+    if(!optlevi_submit_bound_surface_v1(token,OPTLEVI_OPAQUE,&draw))return finish(false);
+    if(nativeFrame.scene.opaque.size()!=2||nativeFrame.ownedSurfaces.size()!=2){
+        error="Bound surface instance expansion did not submit both actual meshes";return finish(false);
+    }
+    GLuint owned=nativeFrame.ownedSurfaces[0].vao;
+    if(!api->seal_phase(token,OPTLEVI_OPAQUE)||!api->seal_phase(token,OPTLEVI_HAND)||
+       !api->seal_phase(token,OPTLEVI_TRANSLUCENT)||!api->finish_frame(token,0))return finish(false);
+    std::array<unsigned char,4> pixel{};
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
+    glReadPixels(fixtureWidth/2,fixtureHeight/2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel.data());
+    if(glGetError()!=GL_NO_ERROR||pixel[0]<240||pixel[1]>10||pixel[2]>10||
+       glIsVertexArray(owned)||!nativeFrame.ownedSurfaces.empty()){
+        error="Bound surface final pixels or owned GPU cleanup invalid";return finish(false);
+    }
+    std::cout<<"Bound native instance mesh: two real VAO instances -> phase transaction -> final pixel and ownership OK\n";
+    return finish(true);
+}
 int main(int argc,char** argv){
     if(argc!=3&&argc!=4)return 2;
     bool drawFixture=argc==4&&std::string_view(argv[3])=="--draw-bsl";
@@ -397,6 +501,9 @@ void main(){color=vec4(0.25,0.5,0.75,1.0);normal=vec4(1.0);}
                  <<(completed>1&&measuredSeconds>0?(completed-1)/measuredSeconds:0)
                  <<" (software/host fixture, not Android FPS)\n";
         if(completed!=frames||changed!=frames-1)++failures;
+    }
+    if(drawFixture&&!failures&&!testBoundSurfaceFrame(error)){
+        ++failures;std::cerr<<"Bound native surface integration: "<<error<<"\n";
     }
     requestDisable();beforeSwap(fixtureWidth,fixtureHeight);
     eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);

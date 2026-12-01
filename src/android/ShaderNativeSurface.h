@@ -25,9 +25,7 @@ inline mesh::V3 transform(camera::Matrix const& m,const float* v,float w){
 }
 // Native affine transforms can contain nonuniform scale. Normals use
 // inverse transpose; tangent directions use the forward linear transform.
-inline bool transformNormal(camera::Matrix const& m,const float* v,mesh::V3& normal){
-    camera::Matrix inverse{};
-    if(!camera::invert(m,inverse))return false;
+inline bool transformNormal(camera::Matrix const& inverse,const float* v,mesh::V3& normal){
     for(unsigned row=0;row<3;++row)
         normal[row]=inverse[row*4]*v[0]+inverse[row*4+1]*v[1]+inverse[row*4+2]*v[2];
     return mesh::unit(normal);
@@ -62,6 +60,12 @@ inline bool map(OptLeviSurfaceDrawV1 const& source,unsigned required,
         transforms[i]=camera::multiply(model,bone);
         if(!affine(transforms[i]))return fail("Invalid combined actor transform");
     }
+    std::array<camera::Matrix,8> inverseNormals{};
+    if(source.attributes&OPTLEVI_SURFACE_NORMAL){
+        for(unsigned i=0;i<std::max(1u,source.bone_count);++i)
+            if(!camera::invert(source.bone_count?transforms[i]:model,inverseNormals[i]))
+                return fail("Singular native normal transform");
+    }
     std::vector<mesh::JavaVertex> mapped; mapped.reserve(source.vertex_count);
     for(unsigned i=0;i<source.vertex_count;++i){
         auto const& v=source.vertices[i];mesh::JavaVertex o{};
@@ -78,7 +82,7 @@ inline bool map(OptLeviSurfaceDrawV1 const& source,unsigned required,
         }
         if(source.attributes&OPTLEVI_SURFACE_NORMAL){
             if(!finite(v.normal,3))return fail("Invalid native surface normal");
-            if(!transformNormal(m,v.normal,o.normal))return fail("Degenerate transformed normal");
+            if(!transformNormal(inverseNormals[source.bone_count?v.bone_index:0],v.normal,o.normal))return fail("Degenerate transformed normal");
         }
         if(source.attributes&OPTLEVI_SURFACE_UV){
             if(!finite(v.uv,2))return fail("Invalid native surface UV");

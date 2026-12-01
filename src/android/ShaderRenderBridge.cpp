@@ -13,6 +13,7 @@
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderNativeBufferMirror.h"
 #include "ShaderNativeMaterialContract.h"
+#include "ShaderNativeRenderScope.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -316,6 +317,38 @@ void tessVertexObserver(void* tess,float x,float y,float z){
     original(tess,x,y,z);
 }
 
+// Prototypes and unique byte signatures from BedrockTools 1.5.12
+// ViewModel. Exact-build gate remains mandatory; originals forward once.
+using FirstPersonFn=void(*)(void*,void*,void*,int);
+using HandFn=void(*)(void*,void*,void*,int,float);
+using ActorRenderFn=void(*)(void*,void*,void*,void*,void*,int);
+std::atomic<FirstPersonFn> firstPersonOriginal{nullptr};
+std::atomic<HandFn> handOriginal{nullptr};
+std::atomic<ActorRenderFn> actorRenderOriginal{nullptr};
+void* firstPersonTarget=nullptr,*handTarget=nullptr,*actorRenderTarget=nullptr;
+bool scopeHooksAttempted=false;
+std::atomic<std::uint64_t> actorScopeCalls{0},handScopeCalls{0},scopedMeshes{0};
+void firstPersonObserver(void* self,void* render,void* projection,int flags){
+    auto original=firstPersonOriginal.load(std::memory_order_acquire);if(!original)return;
+    if(!captureRequested()){original(self,render,projection,flags);return;}
+    renderscope::Guard scope(renderscope::Role::Hand,reinterpret_cast<std::uintptr_t>(render),
+        reinterpret_cast<std::uintptr_t>(eglGetCurrentContext()));
+    ++handScopeCalls;original(self,render,projection,flags);
+}
+void handObserver(void* self,void* render,void* player,int mainHand,float alpha){
+    auto original=handOriginal.load(std::memory_order_acquire);if(!original)return;
+    if(!captureRequested()){original(self,render,player,mainHand,alpha);return;}
+    renderscope::Guard scope(renderscope::Role::Hand,reinterpret_cast<std::uintptr_t>(render),
+        reinterpret_cast<std::uintptr_t>(eglGetCurrentContext()));
+    ++handScopeCalls;original(self,render,player,mainHand,alpha);
+}
+void actorRenderObserver(void* self,void* render,void* actor,void* position,void* rotation,int ignoreLight){
+    auto original=actorRenderOriginal.load(std::memory_order_acquire);if(!original)return;
+    if(!captureRequested()){original(self,render,actor,position,rotation,ignoreLight);return;}
+    renderscope::Guard scope(renderscope::Role::Actor,reinterpret_cast<std::uintptr_t>(render),
+        reinterpret_cast<std::uintptr_t>(eglGetCurrentContext()));
+    ++actorScopeCalls;original(self,render,actor,position,rotation,ignoreLight);
+}
 std::mutex installMu;
 using RenderLevelFn=void (*)(void*,void*,void*);
 std::atomic<RenderLevelFn> renderLevelOriginal{nullptr};
@@ -1261,13 +1294,15 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                         if(recognizeNativeMesh(GLuint(p),it->second,evidence.mode,evidence.count,evidence.first,
                             evidence.instances,evidence.indexed?evidence.indexType:0,evidence.indexOffset,
                             evidence.baseVertex,mesh,error)){
+                            mesh.role=renderscope::correlate(reinterpret_cast<std::uintptr_t>(eglGetCurrentContext()),mesh.family);
+                            if(mesh.role!=renderscope::Role::Unknown)++scopedMeshes;
                             frame.meshRecognized[family]=true;++liveMeshRecognitions;
                             liveMeshVertices.fetch_add(mesh.vertexCount(),std::memory_order_relaxed);
                             liveMeshTriangles.fetch_add(std::uint64_t(mesh.indices.size()/3)*mesh.instances,std::memory_order_relaxed);
                             note("Recognized live "+std::string(materialcontract::name(mesh.family))+
                                 " mesh: vertices="+std::to_string(mesh.vertexCount())+
                                 " triangles="+std::to_string(mesh.indices.size()/3)+
-                                " streams="+std::to_string(mesh.streams.size())+" instances="+std::to_string(mesh.instances));
+                                " streams="+std::to_string(mesh.streams.size())+" instances="+std::to_string(mesh.instances)+" scope="+renderscope::name(mesh.role));
                         }
                         frame.meshRecognitionWork+=std::chrono::steady_clock::now()-captureStart;
                     }
@@ -1819,6 +1854,27 @@ static void installEnvironmentHook(bedrockbuild::Evidence const& e){
     }
     shaderdiagnostics::record("Native celestial inputs","Client update hook rejected");
 }
+static void installRenderScopeHooks(bedrockbuild::Evidence const& e){
+    if(e.status!=bedrockbuild::Status::ExactBuild)return;
+    std::lock_guard lock(installMu);
+    if(scopeHooksAttempted)return;scopeHooksAttempted=true;
+    auto hook=[&](std::string_view signature,auto detour,auto& original,void*& target){
+        auto address=uniqueGameSignature(signature);if(!address)return false;
+        void* p=reinterpret_cast<void*>(address),*trampoline=nullptr;
+        if(pl::memory::hook(p,reinterpret_cast<void*>(detour),&trampoline)!=0)return false;
+        if(!trampoline){pl::memory::unhook(p,reinterpret_cast<void*>(detour));return false;}
+        using Fn=decltype(original.load());original.store(reinterpret_cast<Fn>(trampoline),std::memory_order_release);
+        target=p;return true;
+    };
+    const bool first=hook("? ? ? D1 ? ? ? 6D ? ? ? 6D ? ? ? 6D ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 5C D0 3B D5 F4 03 00 AA",
+        firstPersonObserver,firstPersonOriginal,firstPersonTarget);
+    const bool hand=hook("? ? ? D1 ? ? ? FD ? ? ? 6D ? ? ? 6D ? ? ? 6D ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 59 D0 3B D5",
+        handObserver,handOriginal,handTarget);
+    const bool actor=hook("E6 03 05 2A E5 03 04 AA E4 03 03 AA ? ? ? ? ? ? 91 ? ? ? ? ? ? ? D1 ? ? ? FD",
+        actorRenderObserver,actorRenderOriginal,actorRenderTarget);
+    shaderdiagnostics::record("Native render scopes","FirstPerson="+std::to_string(first)+
+        " hand="+std::to_string(hand)+" actor="+std::to_string(actor)+"; same-context correlation only");
+}
 static void installMaterialHooks(bedrockbuild::Evidence const& evidence){
     if(evidence.status!=bedrockbuild::Status::ExactBuild)return;
     std::lock_guard lock(installMu);
@@ -1918,6 +1974,9 @@ void uninstallRenderLevelObserver(){
     plainBlockForLookup.store(nullptr,std::memory_order_release);
     nativematerial::registry.enableQueries(false);
     remove(clientUpdateTarget,clientUpdateObserver,clientUpdateOriginal);
+    remove(firstPersonTarget,firstPersonObserver,firstPersonOriginal);
+    remove(handTarget,handObserver,handOriginal);
+    remove(actorRenderTarget,actorRenderObserver,actorRenderOriginal);
     remove(meshBuildTarget,meshBuildObserver,meshBuildOriginal);
     remove(tessBlockTarget,tessBlockObserver,tessBlockOriginal);
     remove(tessVertexTarget,tessVertexObserver,tessVertexOriginal);
@@ -1960,6 +2019,7 @@ PresentGuard::PresentGuard(){
         if(captureRequested()){
             installEnvironmentHook(evidence);
             installMaterialHooks(evidence);
+            installRenderScopeHooks(evidence);
         }
     }
     if(++buildProbeFrames>=180)buildProbeFrames=0;
@@ -1989,6 +2049,8 @@ PresentGuard::PresentGuard(){
             current+=" "+std::string(materialcontract::name(static_cast<materialcontract::Family>(i)))+"="+std::to_string(frame.materialFamilies[i]);
         current+="\nRecognized live geometry: meshes="+std::to_string(liveMeshRecognitions.load())+
             " vertex spans="+std::to_string(liveMeshVertices.load())+" triangles="+std::to_string(liveMeshTriangles.load());
+        current+="\nNative actor/hand scopes: actor="+std::to_string(actorScopeCalls.load())+
+            " hand="+std::to_string(handScopeCalls.load())+" matched meshes="+std::to_string(scopedMeshes.load());
         current+=coverageReport();
         current+="\n"+latestBuildEvidence;
         current+="\n"+renderLevelReport();

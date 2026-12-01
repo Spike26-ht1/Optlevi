@@ -1,6 +1,7 @@
 #pragma once
 #include "ShaderNativeMeshSample.h"
 #include "ShaderNativeMaterialContract.h"
+#include "ShaderNativeRenderScope.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -31,6 +32,7 @@ struct Stream {
 };
 struct Mesh {
     materialcontract::Family family=materialcontract::Family::Unknown;
+    renderscope::Role role=renderscope::Role::Unknown;
     std::vector<std::uint32_t> indices;
     std::vector<Stream> streams;
     std::uint32_t sourceFirst=0;

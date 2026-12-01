@@ -21,6 +21,21 @@
 int main(){
     using namespace modmenu::android::shaderdiagnostics;
     {
+        namespace rs=modmenu::android::shaderbridge::renderscope;
+        using Family=modmenu::android::shaderbridge::materialcontract::Family;
+        assert(rs::correlate(7,Family::Actor)==rs::Role::Unknown);
+        {
+            rs::Guard first(rs::Role::Hand,2,7);
+            assert(rs::correlate(7,Family::HandCandidate)==rs::Role::Hand);
+            assert(rs::correlate(8,Family::Actor)==rs::Role::Unknown);
+            assert(rs::correlate(7,Family::Terrain)==rs::Role::Unknown);
+            {rs::Guard nested(rs::Role::Actor,2,7);assert(rs::correlate(7,Family::Actor)==rs::Role::Hand);}
+            {rs::Guard unrelated(rs::Role::Actor,3,7);assert(rs::correlate(7,Family::Actor)==rs::Role::Actor);}
+            std::thread worker([]{assert(rs::correlate(7,Family::Actor)==rs::Role::Unknown);});worker.join();
+        }
+        assert(rs::correlate(7,Family::HandCandidate)==rs::Role::Unknown);
+    }
+    {
         namespace lm=modmenu::android::shaderbridge::livemesh;
         struct V {float pos[3];unsigned char color[4];};
         V v[3]={{{0,0,0},{255,0,0,255}},{{1,0,0},{0,255,0,255}},{{0,1,0},{0,0,255,255}}};
