@@ -63,7 +63,7 @@ std::atomic<unsigned> clientCameraSamples{0},clientCameraFailures{0};
 nativecamera::EnvironmentMailbox environmentMailbox;
 nativecamera::EnvironmentMailbox biomeMailbox;
 nativeplayer::Mailbox playerMailbox;
-std::atomic<std::uintptr_t> currentDimension{0};
+std::atomic<std::uintptr_t> currentDimension{0},currentRegion{0};
 // The verified ClientInstance callback owns world identity once observed.
 std::atomic<bool> clientWorldAuthority{false};
 std::mutex worldIdentityMu;
@@ -161,7 +161,7 @@ void clearClientWorld(){
     clientCameraMailbox.clear();environmentMailbox.clear();biomeMailbox.clear();playerMailbox.clear();
     std::lock_guard lock(worldIdentityMu);
     if(clientWorldAuthority.load(std::memory_order_relaxed)){
-        currentDimension.store(0,std::memory_order_release);
+        currentDimension.store(0,std::memory_order_release);currentRegion.store(0,std::memory_order_release);
         nativematerial::registry.worldChanged(0,0);
     }
 }
@@ -187,7 +187,7 @@ bool clientUpdateObserver(void* client,bool a,bool b){
     {
         std::lock_guard lock(worldIdentityMu);
         clientWorldAuthority.store(true,std::memory_order_release);
-        currentDimension.store(dimension,std::memory_order_release);
+        if(currentDimension.exchange(dimension,std::memory_order_acq_rel)!=dimension)currentRegion.store(0,std::memory_order_release);
         nativematerial::registry.worldChanged(level,dimension);
     }
     clientWorldSamples.fetch_add(1,std::memory_order_relaxed);
@@ -212,6 +212,7 @@ bool clientUpdateObserver(void* client,bool a,bool b){
     // The client callback can service queries even if RenderLevel and GLES
     // are on different threads. Use the source-verified region pointer.
     if(linkedRenderer&&nativecamera::readSelf(playerRenderer,0x958,&region,sizeof(region))&&region){
+        currentRegion.store(region,std::memory_order_release);
         serviceMaterialQueries(region);
         // Biome does not depend on the celestial clock conversion. Keep
         // independent evidence so invalid weather cannot hide a real biome.
@@ -219,7 +220,7 @@ bool clientUpdateObserver(void* client,bool a,bool b){
         biome.dimension=dimension;biome.biome=samplePlayerBiome(player,region);
         if(!biome.biome.empty()){biomeMailbox.publish(biome);++nativeBiomeSamples;}
         else biomeMailbox.clear();
-    }else biomeMailbox.clear();
+    }else{biomeMailbox.clear();currentRegion.store(0,std::memory_order_release);}
     if(!worldGetters.ticks||!worldGetters.timeOfDay||
        !nativecamera::readSelf(dimension,0x1b8,&weather,sizeof(weather))||!weather){
         ++environmentReadFailures;environmentMailbox.clear();return result;
@@ -249,6 +250,20 @@ std::atomic<TessBlockFn> tessBlockOriginal{nullptr};
 std::atomic<TessVertexFn> tessVertexOriginal{nullptr};
 void* meshBuildTarget=nullptr,*tessBlockTarget=nullptr,*tessVertexTarget=nullptr;
 bool materialHookAttempted=false;
+using BrightnessFn=void(*)(void*,void*,const nativematerial::Cell*);
+std::atomic<BrightnessFn> brightnessOriginal{nullptr};
+void* brightnessTarget=nullptr;
+std::atomic<std::uint64_t> materialInvalidations{0};
+void brightnessObserver(void* coordinator,void* source,const nativematerial::Cell* cell){
+    auto original=brightnessOriginal.load(std::memory_order_acquire);if(!original)return;
+    nativematerial::Cell position{};
+    const bool known=captureRequested()&&source&&reinterpret_cast<std::uintptr_t>(source)==currentRegion.load(std::memory_order_acquire)&&
+        nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(cell),0,&position,sizeof(position))&&nativematerial::validCell(position);
+    if(known&&nativematerial::registry.invalidateNeighborhood(position))++materialInvalidations;
+    original(coordinator,source,cell);
+    if(known&&reinterpret_cast<std::uintptr_t>(source)==currentRegion.load(std::memory_order_acquire))
+        nativematerial::registry.invalidateNeighborhood(position);
+}
 thread_local unsigned meshBuildDepth=0;
 thread_local std::uint64_t meshGeneration=0;
 thread_local std::vector<nativematerial::Entry> meshEntries;
@@ -262,7 +277,7 @@ void meshBuildObserver(void* builder,void* result,bool a,std::int32_t b,bool c,c
     auto original=meshBuildOriginal.load(std::memory_order_acquire);if(!original)return;
     meshBuildCalls.fetch_add(1,std::memory_order_relaxed);
     bool outer=meshBuildDepth++==0;
-    if(outer){meshEntries.clear();meshGeneration=nativematerial::registry.generation();}
+    if(outer){meshEntries.clear();meshGeneration=nativematerial::registry.meshRevision();}
     original(builder,result,a,b,c,d);
     --meshBuildDepth;
     if(outer){
@@ -285,7 +300,7 @@ bool tessBlockObserver(void* tess,void* meshTess,const void* block,const nativem
     }
     observed.entry.name=nativematerial::blockName(block);
     if(observed.entry.name.empty()){tessNameFailures.fetch_add(1,std::memory_order_relaxed);return original(tess,meshTess,block,pos,faces,extra);}
-    auto generation=nativematerial::registry.generation();
+    auto generation=nativematerial::registry.meshRevision();
     capturedBlock=&observed;
     bool ok=original(tess,meshTess,block,pos,faces,extra);
     capturedBlock=nullptr;
@@ -406,8 +421,9 @@ void renderLevelObserver(void* renderer,void* screen,void* frameInfo){
                 if(!clientWorldAuthority.load(std::memory_order_relaxed)){
                     currentDimension.store(dimension,std::memory_order_release);
                     nativematerial::registry.worldChanged(reinterpret_cast<std::uintptr_t>(renderer),dimension);
-                    if(nativecamera::readSelf(playerRenderer,0x958,&region,sizeof(region))&&region)
-                        serviceMaterialQueries(region);
+                    if(nativecamera::readSelf(playerRenderer,0x958,&region,sizeof(region))&&region){
+                        currentRegion.store(region,std::memory_order_release);serviceMaterialQueries(region);
+                    }else currentRegion.store(0,std::memory_order_release);
                 }
             }
             // A transient invalid RenderLevel argument is not proof of a
@@ -1895,7 +1911,6 @@ static void installMaterialHooks(bedrockbuild::Evidence const& evidence){
     shaderdiagnostics::record("Native materials","Exact-build candidates: builder="+std::to_string(bool(build))+
         "; block="+std::to_string(bool(block))+"; vertex RVA="+std::to_string(bool(vertex))+
         "; world block lookup="+std::to_string(bool(lookup||plain)));
-    if(!block||!vertex)return;
     auto hook=[&](std::uintptr_t address,auto detour,auto& original,void*& target){
         void* trampoline=nullptr;void* p=reinterpret_cast<void*>(address);
         if(pl::memory::hook(p,reinterpret_cast<void*>(detour),&trampoline)!=0)return false;
@@ -1903,6 +1918,10 @@ static void installMaterialHooks(bedrockbuild::Evidence const& evidence){
         using Fn=decltype(original.load());original.store(reinterpret_cast<Fn>(trampoline),std::memory_order_release);
         target=p;return true;
     };
+    const auto brightness=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 48 D0 3B D5 F3 03 00 AA E0 03 01 AA ? ? ? F9 F4 03 02 AA");
+    const bool invalidation=brightness&&hook(brightness,brightnessObserver,brightnessOriginal,brightnessTarget);
+    shaderdiagnostics::record("Native material invalidation",invalidation?"Brightness coordinator notification installed":"Brightness notification unavailable");
+    if(!block||!vertex)return;
     bool ok=hook(vertex,tessVertexObserver,tessVertexOriginal,tessVertexTarget)&&
         hook(block,tessBlockObserver,tessBlockOriginal,tessBlockTarget);
     bool batch=ok&&build&&hook(build,meshBuildObserver,meshBuildOriginal,meshBuildTarget);
@@ -1968,7 +1987,7 @@ void uninstallRenderLevelObserver(){
             target=nullptr;original.store(nullptr,std::memory_order_release);
         }
     };
-    environmentMailbox.clear();biomeMailbox.clear();playerMailbox.clear();currentDimension.store(0,std::memory_order_release);
+    environmentMailbox.clear();biomeMailbox.clear();playerMailbox.clear();currentDimension.store(0,std::memory_order_release);currentRegion.store(0,std::memory_order_release);
     getBiomeForLookup.store(nullptr,std::memory_order_release);
     getBlockForLookup.store(nullptr,std::memory_order_release);
     plainBlockForLookup.store(nullptr,std::memory_order_release);
@@ -1977,6 +1996,7 @@ void uninstallRenderLevelObserver(){
     remove(firstPersonTarget,firstPersonObserver,firstPersonOriginal);
     remove(handTarget,handObserver,handOriginal);
     remove(actorRenderTarget,actorRenderObserver,actorRenderOriginal);
+    remove(brightnessTarget,brightnessObserver,brightnessOriginal);
     remove(meshBuildTarget,meshBuildObserver,meshBuildOriginal);
     remove(tessBlockTarget,tessBlockObserver,tessBlockOriginal);
     remove(tessVertexTarget,tessVertexObserver,tessVertexOriginal);
@@ -2051,6 +2071,7 @@ PresentGuard::PresentGuard(){
             " vertex spans="+std::to_string(liveMeshVertices.load())+" triangles="+std::to_string(liveMeshTriangles.load());
         current+="\nNative actor/hand scopes: actor="+std::to_string(actorScopeCalls.load())+
             " hand="+std::to_string(handScopeCalls.load())+" matched meshes="+std::to_string(scopedMeshes.load());
+        current+="\nNative material change notifications="+std::to_string(materialInvalidations.load());
         current+=coverageReport();
         current+="\n"+latestBuildEvidence;
         current+="\n"+renderLevelReport();

@@ -53,12 +53,21 @@ inline bool closeVertex(Vertex const& a,Vertex const& b){
 inline bool sameFace(Face const& a,Face const& b){
     // Bounded bijective match: a native quad may be cyclically reordered
     // or split along the other diagonal by the GPU index builder.
-    std::array<int,4> order{0,1,2,3};
-    do {
-        bool equal=true;
-        for(unsigned i=0;i<4;++i)equal&=closeVertex(a[i],b[order[i]]);
-        if(equal)return true;
-    }while(std::next_permutation(order.begin(),order.end()));
+    // Compute candidate edges once, then test a four-vertex bijection.
+    // Avoid repeating up to 96 expensive coordinate comparisons per face.
+    std::array<unsigned,4> allowed{};
+    for(unsigned i=0;i<4;++i){
+        for(unsigned j=0;j<4;++j)if(closeVertex(a[i],b[j]))allowed[i]|=1u<<j;
+        if(!allowed[i])return false;
+    }
+    std::sort(allowed.begin(),allowed.end(),[](unsigned x,unsigned y){
+        auto count=[](unsigned n){return unsigned(bool(n&1))+unsigned(bool(n&2))+unsigned(bool(n&4))+unsigned(bool(n&8));};
+        return count(x)<count(y);
+    });
+    for(unsigned i=1;i<=8;i<<=1)if(allowed[0]&i)
+        for(unsigned j=1;j<=8;j<<=1)if((allowed[1]&j)&&j!=i)
+            for(unsigned k=1;k<=8;k<<=1)if((allowed[2]&k)&&!(k&(i|j)))
+                if(allowed[3]&(15u^(i|j|k)))return true;
     return false;
 }
 inline bool validCell(Cell const& c){return std::abs(double(c[0]))<31000000&&
@@ -123,7 +132,7 @@ inline bool fullCubeOwner(std::array<mesh::NativeVertex,4> const& quad,
 }
 class Registry {
     std::mutex mu;
-    std::atomic<std::uint64_t> epoch{0};
+    std::atomic<std::uint64_t> epoch{0},materialEpoch{0},liveEpoch{0};
     std::uintptr_t world=0,dimension=0;
     std::unordered_map<Cell,std::vector<Entry>,CellHash> blocks;
     std::size_t faces=0;
@@ -137,7 +146,7 @@ class Registry {
 public:
     void enableQueries(bool on){queryEnabled.store(on,std::memory_order_release);}
     std::vector<Cell> takeQueries(std::uint64_t& version,std::size_t budget){
-        std::lock_guard lock(mu);version=generation();
+        std::lock_guard lock(mu);version=meshRevision();
         std::vector<Cell> out;
         if(!world||!queryEnabled.load())return out;
         while(!requestOrder.empty()&&out.size()<budget){
@@ -148,7 +157,7 @@ public:
     }
     void submitQueries(std::uint64_t version,std::vector<std::pair<Cell,std::string>> const& values){
         std::lock_guard lock(mu);
-        if(!world||version!=generation()||values.empty())return;
+        if(!world||version!=meshRevision()||values.empty())return;
         auto now=nativecamera::Clock::now();
         for(auto it=queried.begin();it!=queried.end();) {
             if(now-it->second.time>queryAge)it=queried.erase(it);else ++it;
@@ -166,15 +175,38 @@ public:
             "; meshed blocks="+std::to_string(blocks.size());
     }
     std::uint64_t generation()const{return epoch.load(std::memory_order_acquire);}
+    std::uint64_t activeGeneration()const{return liveEpoch.load(std::memory_order_acquire);}
+    std::uint64_t meshRevision()const{return materialEpoch.load(std::memory_order_acquire);}
     void worldChanged(std::uintptr_t w,std::uintptr_t d){
         std::lock_guard lock(mu);
         if(w==world&&d==dimension)return;
         blocks.clear();queried.clear();requests.clear();requestOrder.clear();faces=0;world=w;dimension=d;
-        epoch.fetch_add(1,std::memory_order_release);
+        materialEpoch.fetch_add(1,std::memory_order_release);
+        const auto next=epoch.fetch_add(1,std::memory_order_acq_rel)+1;
+        liveEpoch.store(w&&d?next:0,std::memory_order_release);
+    }
+    // Native coordinator brightness notification invalidates nearby material
+    // evidence. In-flight mesh builds/queries from before the change cannot
+    // repopulate stale entries. The world identity itself does not change.
+    bool invalidateNeighborhood(Cell const& cell){
+        if(!validCell(cell))return false;
+        std::lock_guard lock(mu);
+        if(!world)return false;
+        materialEpoch.fetch_add(1,std::memory_order_release);
+        for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
+            Cell key{cell[0]+x,cell[1]+y,cell[2]+z};
+            queried.erase(key);
+            auto it=blocks.find(key);
+            if(it!=blocks.end()){
+                for(auto const& e:it->second)faces-=e.faces.size();
+                blocks.erase(it);
+            }
+        }
+        return true;
     }
     void submit(std::uint64_t version,std::vector<Entry> const& data){
         std::lock_guard lock(mu);
-        if(!world||version!=generation())return;
+        if(!world||version!=meshRevision())return;
         for(auto const& e:data){
             if(!canonical(e.name)||!validCell(e.cell)||e.faces.empty()||e.faces.size()>64)continue;
             auto it=blocks.find(e.cell);

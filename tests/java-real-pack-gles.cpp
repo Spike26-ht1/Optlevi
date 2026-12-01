@@ -280,8 +280,9 @@ void main(){gl_Position=optPosition;v=optColor;}
     g.fragment=R"GLSL(#version 300 es
 precision highp float;
 in vec4 v;
+uniform vec4 AsyncTint;
 layout(location=0) out vec4 optRouteTarget0;
-void main(){optRouteTarget0=v;}
+void main(){optRouteTarget0=mix(v,AsyncTint,0.75);}
 )GLSL";
     pass.geometryPrograms.push_back(g);
     requestPipeline({pass},"Bound surface integration fixture");beforeSwap(fixtureWidth,fixtureHeight);
@@ -326,6 +327,8 @@ in vec4 v;out vec4 color;void main(){color=v;}
     glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_LEQUAL);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
     glDepthRangef(0,1);glViewport(0,0,fixtureWidth,fixtureHeight);
     const auto* api=optlevi_get_world_api_v1();
+    namespace material=modmenu::android::shaderbridge::nativematerial;
+    if(asynchronous)material::registry.worldChanged(1,1); // isolated host fixture only
     std::uint64_t token=0;
     auto finish=[&](bool ok){
         if(!ok&&error.empty())error=api->last_error();
@@ -334,6 +337,7 @@ in vec4 v;out vec4 color;void main(){color=v;}
         glUseProgram(0);glBindVertexArray(0);glBindBuffer(GL_ARRAY_BUFFER,0);
         glDeleteVertexArrays(1,&vao);glDeleteBuffers(1,&vbo);glDeleteBuffers(1,&instances);glDeleteProgram(native);
         beforeSwap(fixtureWidth,fixtureHeight);requestDisable();beforeSwap(fixtureWidth,fixtureHeight);
+        if(asynchronous)material::registry.worldChanged(0,0);
         return ok;
     };
     const float fog[]={0,0,0,1};
@@ -343,16 +347,20 @@ in vec4 v;out vec4 color;void main(){color=v;}
     draw.struct_size=sizeof(draw);draw.native_program=native;draw.count=3;draw.instances=2;
     draw.transform=OPTLEVI_BOUND_INSTANCE_ROWS;draw.attributes=OPTLEVI_SURFACE_POSITION|OPTLEVI_SURFACE_COLOR;
     draw.java_program="gbuffers_entities";draw.uv_scale_offset[0]=draw.uv_scale_offset[1]=1;
+    OptLeviUniformV1 tint{};tint.name="AsyncTint";tint.gl_type=GL_FLOAT_VEC4;tint.floats[0]=tint.floats[3]=1;
+    draw.uniforms=&tint;draw.uniform_count=1;
     if(asynchronous){
         const uint32_t expected[]={0,0,2,0,0};
         std::uint64_t ticket=0;bool produced=false;
         std::thread producer([&]{
             OptLeviAsyncCommandV1 cmd{sizeof(cmd),2,OPTLEVI_ASYNC_BOUND_SURFACE,1,102,9,"gbuffers_entities",&draw};
             produced=optlevi_async_begin_v1(expected,&ticket)&&optlevi_async_record_v1(ticket,&cmd);
-            cmd.sequence=0;cmd.command_id=101;
+            cmd.sequence=0;cmd.command_id=101;tint.floats[0]=0;tint.floats[1]=1;
             produced=produced&&optlevi_async_record_v1(ticket,&cmd)&&optlevi_async_close_v1(ticket);
+            tint.floats[0]=tint.floats[1]=0;tint.floats[2]=1; // prove deep-copy ownership
         });producer.join();
-        if(!produced||!optlevi_async_attach_v1(ticket,fixtureWidth,fixtureHeight,fog,&token))return finish(false);
+        if(!produced){error="Async fixture manifest production failed";return finish(false);}
+        if(!optlevi_async_attach_v1(ticket,fixtureWidth,fixtureHeight,fog,&token))return finish(false);
         OptLeviAsyncDrawV1 actual{sizeof(actual),native,0,3,0,2,0,0};
         // Commands execute in reverse producer sequence. The Java frame
         // reorders spans, retaining the per-command instance order.

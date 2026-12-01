@@ -22,6 +22,16 @@
 int main(){
     using namespace modmenu::android::shaderdiagnostics;
     {
+        using namespace modmenu::android::shaderbridge::nativematerial;
+        Registry cache;assert(cache.activeGeneration()==0);
+        cache.worldChanged(10,20);auto world=cache.activeGeneration();assert(world!=0);
+        auto revision=cache.meshRevision();
+        assert(cache.invalidateNeighborhood({0,0,0}));
+        assert(cache.meshRevision()!=revision&&cache.activeGeneration()==world);
+        cache.worldChanged(0,0);assert(cache.activeGeneration()==0);
+        assert(!cache.invalidateNeighborhood({0,0,0}));
+    }
+    {
         namespace ac=modmenu::android::shaderworld::asynccommands;
         ac::Mailbox mailbox;
         std::uint64_t ticket=0;
@@ -382,7 +392,7 @@ int main(){
     }
     assert(nm::normalizeFace(raw,entry.cell,normalized));
     entry.faces.push_back(normalized);
-    provenance.submit(provenance.generation(),{entry});
+    provenance.submit(provenance.meshRevision(),{entry});
     std::vector<modmenu::android::shaderworld::mesh::BlockRule> rules{{"minecraft:stone",{},42}};
     std::vector<std::array<modmenu::android::shaderworld::mesh::JavaVertex,4>> mapped;
     std::string materialError;
@@ -414,9 +424,9 @@ int main(){
     assert(provenance.map(rules,{nativeFace,altered},{16,32,-16},mapped,materialError,&omitted));
     assert(omitted==1&&mapped.size()==1&&mapped[0][0].entity[0]==42);
     auto conflict=entry;conflict.name="minecraft:glass";
-    provenance.submit(provenance.generation(),{conflict});
+    provenance.submit(provenance.meshRevision(),{conflict});
     assert(!provenance.map(rules,{nativeFace},{16,32,-16},mapped,materialError));
-    auto oldEpoch=provenance.generation();provenance.worldChanged(1,3);
+    auto oldEpoch=provenance.meshRevision();provenance.worldChanged(1,3);
     provenance.submit(oldEpoch,{entry});
     assert(!provenance.map(rules,{nativeFace},{16,32,-16},mapped,materialError));
     nativecamera::Environment sky;

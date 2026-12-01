@@ -4661,7 +4661,7 @@ int asyncBegin(const uint32_t* counts,uint64_t* ticket){
     return providerCall([&]{
         if(!counts||!ticket||!captureRequested())return providerReject("Async producer unavailable");
         std::array<unsigned,5> expected{};std::copy_n(counts,5,expected.begin());
-        return asynccommands::mailbox.begin(shaderbridge::nativematerial::registry.generation(),expected,*ticket)||
+        return asynccommands::mailbox.begin(shaderbridge::nativematerial::registry.activeGeneration(),expected,*ticket)||
             providerReject("Invalid async frame manifest or queue full");
     });
 }
@@ -4676,7 +4676,7 @@ int asyncCancel(uint64_t ticket){return providerCall([&]{return asynccommands::m
 int asyncAttach(uint64_t ticket,int32_t width,int32_t height,const float* fog,uint64_t* token){
     return providerCall([&]{
         if(!fog||!token)return providerReject("Missing async frame inputs");
-        auto frame=asynccommands::mailbox.take(ticket,shaderbridge::nativematerial::registry.generation());
+        auto frame=asynccommands::mailbox.take(ticket,shaderbridge::nativematerial::registry.activeGeneration());
         if(!frame)return providerReject("Async manifest incomplete, busy or stale");
         std::array<float,4> color{};std::copy_n(fog,4,color.begin());
         if(!beginNativeWorldFrame(width,height,color,*token,providerError))return false;
@@ -4687,7 +4687,7 @@ template<class Submit>
 int asyncSubmit(uint64_t token,uint64_t id,uint64_t revision,unsigned kind,const char* program,Submit&& submit){
     int ok=providerCall([&]{
         if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||!nativeFrame.async||nativeFrame.activeCommand||
-           nativeFrame.async->world!=shaderbridge::nativematerial::registry.generation())
+           nativeFrame.async->world!=shaderbridge::nativematerial::registry.activeGeneration())
             return providerReject("Async frame expired or world changed");
         std::string name;
         if(kind!=OPTLEVI_ASYNC_BOUND_SURFACE&&!providerString(program,64,name))return providerReject("Missing async program identity");
@@ -4733,7 +4733,7 @@ int asyncFinish(uint64_t token,uint32_t fbo){
     int ok=providerCall([&]{
         if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||!nativeFrame.async||
            nativeFrame.activeCommand||!nativeFrame.async->complete()||
-           nativeFrame.async->world!=shaderbridge::nativematerial::registry.generation())
+           nativeFrame.async->world!=shaderbridge::nativematerial::registry.activeGeneration())
             return providerReject("Incomplete or stale async world frame");
         auto& s=nativeFrame.scene;
         if(!reorderAsyncPhase(0,s.shadowOpaque)||!reorderAsyncPhase(1,s.shadowTranslucent)||
