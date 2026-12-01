@@ -2407,6 +2407,63 @@ void scheduleObservedBufferSnapshot(GLuint object){
     }else if(staging)glDeleteBuffers(1,&staging);
 }
 }
+bool recognizeNativeMesh(unsigned nativeProgram,shaderbridge::materialcontract::Family family,
+    unsigned mode,int count,int first,int instances,unsigned indexType,std::uintptr_t indexOffset,
+    int baseVertex,shaderbridge::livemesh::Mesh& output,std::string& error){
+    OwnedGpuScope owned;
+    namespace lm=shaderbridge::livemesh;
+    using shaderbridge::materialcontract::Family;
+    if(family==Family::Unknown||family==Family::Count||!captureRequested()||
+       eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
+       eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!bm::mirror.active()||
+       mode!=GL_TRIANGLES||instances!=1||count<3||count>98304||count%3){
+        error="Native mesh capture unavailable or unsupported draw";return false;
+    }
+    GLint program=0,vao=0,ebo=0,attributes=0;
+    glGetIntegerv(GL_CURRENT_PROGRAM,&program);glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&ebo);
+    if(!vao||GLuint(program)!=nativeProgram||(indexType&&!ebo)){
+        error="Native mesh VAO or index binding unavailable";return false;
+    }
+    glGetProgramiv(nativeProgram,GL_ACTIVE_ATTRIBUTES,&attributes);
+    if(attributes<1||attributes>16){error="Native mesh attribute count unsupported";return false;}
+    lm::Draw draw;draw.mode=mode;draw.count=count;draw.first=first;draw.instances=instances;
+    draw.indexType=indexType;draw.elementBuffer=GLuint(ebo);draw.indexOffset=indexOffset;draw.baseVertex=baseVertex;
+    for(GLint i=0;i<attributes;++i){
+        GLchar name[128]{};GLsizei len=0;GLint arraySize=0;GLenum shaderType=0;
+        glGetActiveAttrib(nativeProgram,GLuint(i),sizeof(name),&len,&arraySize,&shaderType,name);
+        GLint loc=glGetAttribLocation(nativeProgram,name);
+        if(loc<0)continue;
+        if(len<=0||arraySize!=1||shaderType==GL_FLOAT_MAT2||shaderType==GL_FLOAT_MAT3||
+           shaderType==GL_FLOAT_MAT4){error="Unsupported native mesh attribute declaration";return false;}
+        GLint enabled=0,type=0,components=0,normalized=0,integer=0,divisor=0,buffer=0,stride=0;
+        void* offset=nullptr;
+        glGetVertexAttribiv(loc,GL_VERTEX_ATTRIB_ARRAY_ENABLED,&enabled);
+        glGetVertexAttribiv(loc,GL_VERTEX_ATTRIB_ARRAY_TYPE,&type);
+        glGetVertexAttribiv(loc,GL_VERTEX_ATTRIB_ARRAY_SIZE,&components);
+        glGetVertexAttribiv(loc,GL_VERTEX_ATTRIB_ARRAY_NORMALIZED,&normalized);
+        glGetVertexAttribiv(loc,GL_VERTEX_ATTRIB_ARRAY_INTEGER,&integer);
+        glGetVertexAttribiv(loc,GL_VERTEX_ATTRIB_ARRAY_DIVISOR,&divisor);
+        glGetVertexAttribiv(loc,GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING,&buffer);
+        glGetVertexAttribiv(loc,GL_VERTEX_ATTRIB_ARRAY_STRIDE,&stride);
+        glGetVertexAttribPointerv(loc,GL_VERTEX_ATTRIB_ARRAY_POINTER,&offset);
+        if(!enabled||!buffer||divisor||stride<0||components<1||components>4||!lm::scalarBytes(type)){
+            error="Unsupported native mesh storage or instance attribute: "+std::string(name);return false;
+        }
+        draw.attributes.push_back({std::string(name,size_t(len)),GLuint(buffer),GLuint(type),GLuint(components),
+            reinterpret_cast<std::uintptr_t>(offset),std::uint64_t(stride),bool(normalized),bool(integer)});
+    }
+    const auto revision=bm::mirror.serial();
+    const auto ctx=reinterpret_cast<std::uintptr_t>(eglGetCurrentContext());
+    lm::Mesh mesh;
+    auto read=[&](unsigned object,std::size_t offset,std::size_t bytes,std::vector<unsigned char>& data){
+        if(bm::mirror.read(ctx,object,offset,bytes,data))return true;
+        scheduleObservedBufferSnapshot(object);return false;
+    };
+    if(!lm::decode(draw,read,mesh,error))return false;
+    if(bm::mirror.serial()!=revision){error="Native mesh buffers changed during capture";return false;}
+    mesh.family=family;output=std::move(mesh);return true;
+}
 static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t faceCount,
     std::vector<std::array<mesh::NativeVertex,4>>& output,std::string& error,bool uploadOnly=false){
     OwnedGpuScope owned;

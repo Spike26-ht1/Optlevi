@@ -10,6 +10,7 @@
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderNativeMaterialContract.h"
 #include "ShaderNativeSurface.h"
+#include "ShaderLiveMesh.h"
 #include "ShaderMeshMapping.h"
 #include "ShaderPackUniforms.h"
 #include "ShaderReplayBudget.h"
@@ -19,6 +20,35 @@
 #include <thread>
 int main(){
     using namespace modmenu::android::shaderdiagnostics;
+    {
+        namespace lm=modmenu::android::shaderbridge::livemesh;
+        struct V {float pos[3];unsigned char color[4];};
+        V v[3]={{{0,0,0},{255,0,0,255}},{{1,0,0},{0,255,0,255}},{{0,1,0},{0,0,255,255}}};
+        std::uint16_t idx[]={1,2,3};
+        lm::Draw draw;draw.count=3;draw.indexType=lm::UShort;draw.elementBuffer=2;draw.baseVertex=-1;
+        draw.attributes={{"a_position",1,lm::Float,3,0,sizeof(V),false,false},
+            {"a_color0",1,lm::UByte,4,12,sizeof(V),true,false}};
+        unsigned reads=0;
+        auto reader=[&](unsigned buffer,std::size_t offset,std::size_t length,std::vector<unsigned char>& data){
+            auto* p=buffer==1?reinterpret_cast<unsigned char*>(v):reinterpret_cast<unsigned char*>(idx);
+            auto size=buffer==1?sizeof(v):sizeof(idx);
+            if(buffer>2||!buffer||offset>size||length>size-offset)return false;
+            data.assign(p+offset,p+offset+length);++reads;return true;
+        };
+        lm::Mesh mesh;std::string error;
+        assert(lm::decode(draw,reader,mesh,error)&&reads==2);
+        assert(mesh.vertexCount()==3&&mesh.indices==std::vector<std::uint32_t>({0,1,2}));
+        assert(mesh.find("a_position")->values[1][0]==1.0);
+        assert(mesh.find("a_color0")->values[1][1]==1.0);
+        auto hash=mesh.contentHash;v[1].pos[0]=2;
+        assert(lm::decode(draw,reader,mesh,error)&&mesh.contentHash!=hash);
+        idx[0]=0;assert(!lm::decode(draw,reader,mesh,error));
+        idx[0]=1;draw.indexType=0;draw.baseVertex=0;draw.elementBuffer=0;
+        assert(lm::decode(draw,reader,mesh,error));
+        draw.instances=2;assert(!lm::decode(draw,reader,mesh,error));
+        draw.instances=1;v[1].pos[0]=std::numeric_limits<float>::infinity();
+        assert(!lm::decode(draw,reader,mesh,error));
+    }
     {
         namespace sw=modmenu::android::shaderworld;
         OptLeviSurfaceVertexV1 vertices[3]{};

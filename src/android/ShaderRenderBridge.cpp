@@ -75,6 +75,7 @@ std::atomic<GetBlockFn> getBlockForLookup{nullptr};
 std::atomic<GetPlainBlockFn> plainBlockForLookup{nullptr};
 std::atomic<GetBiomeFn> getBiomeForLookup{nullptr};
 std::atomic<unsigned> cameraSamples{0},environmentSamples{0};
+std::atomic<std::uint64_t> liveMeshRecognitions{0},liveMeshVertices{0},liveMeshTriangles{0};
 std::atomic<unsigned> cameraAttempts{0},cameraNoScreen{0},cameraReadFailures{0};
 std::atomic<unsigned> environmentCalls{0},environmentNoCapture{0},environmentNoPlayer{0},
     environmentWrongDimension{0},environmentReadFailures{0},environmentInvalid{0};
@@ -474,6 +475,9 @@ struct Frame {
     GLuint terrainFramebuffer=0;
     int terrainWidth=0,terrainHeight=0;
     std::vector<GLuint> terrainPrograms;
+    std::vector<std::pair<GLuint,materialcontract::Family>> nativeMeshPrograms;
+    unsigned meshRecognitionAttempts=0;
+    std::array<bool,static_cast<unsigned>(materialcontract::Family::Count)> meshRecognized{};
     std::array<unsigned,static_cast<unsigned>(materialcontract::Family::Count)> materialFamilies{};
     std::string terrainEffectReport,programSignatures,drawEvidence;
     std::array<GLuint,128> seen{};
@@ -919,6 +923,7 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
     }
     const auto family=materialcontract::classify(nativeReflection);
     ++frame.materialFamilies[static_cast<unsigned>(family)];
+    if(family!=materialcontract::Family::Unknown)frame.nativeMeshPrograms.emplace_back(GLuint(program),family);
     const bool terrainCandidate=family==materialcontract::Family::Terrain;
     const bool splitTerrain=terrainCandidate&&terrainAtlas&&lightmap>=0&&mesh>=0&&view>=0&&projection>=0;
     // Directly observed sky/fog colors are valid RGB world inputs, not
@@ -1227,6 +1232,32 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                     else if(!replayObservedTerrainDraw(GLuint(program),evidence.count,evidence.instances,
                             evidence.mode,evidence.indexType,evidence.indexOffset,evidence.baseVertex,error)&&!error.empty())
                         note("Java terrain replay: "+error);
+                }
+            }
+            // Capture real native triangles for each known material family.
+            // Strictly bounded: no waiting on a GPU fence, no read of client
+            // pointers, no claim that a mesh family establishes a render phase.
+            if(exactBedrockBuild&&frame.meshRecognitionAttempts<6&&evidence.mode==GL_TRIANGLES&&
+               evidence.instances==1&&evidence.count>=3&&evidence.count<=98304&&evidence.count%3==0){
+                auto it=std::find_if(frame.nativeMeshPrograms.begin(),frame.nativeMeshPrograms.end(),
+                    [&](auto const& x){return x.first==GLuint(p);});
+                if(it!=frame.nativeMeshPrograms.end()){
+                    unsigned family=static_cast<unsigned>(it->second);
+                    if(!frame.meshRecognized[family]){
+                        ++frame.meshRecognitionAttempts;
+                        livemesh::Mesh mesh;std::string error;
+                        if(recognizeNativeMesh(GLuint(p),it->second,evidence.mode,evidence.count,evidence.first,
+                            evidence.instances,evidence.indexed?evidence.indexType:0,evidence.indexOffset,
+                            evidence.baseVertex,mesh,error)){
+                            frame.meshRecognized[family]=true;++liveMeshRecognitions;
+                            liveMeshVertices.fetch_add(mesh.vertexCount(),std::memory_order_relaxed);
+                            liveMeshTriangles.fetch_add(mesh.indices.size()/3,std::memory_order_relaxed);
+                            note("Recognized live "+std::string(materialcontract::name(mesh.family))+
+                                " mesh: vertices="+std::to_string(mesh.vertexCount())+
+                                " triangles="+std::to_string(mesh.indices.size()/3)+
+                                " streams="+std::to_string(mesh.streams.size()));
+                        }
+                    }
                 }
             }
             if(auto observer=nativeDrawObserver.load(std::memory_order_acquire)){
@@ -1943,6 +1974,8 @@ PresentGuard::PresentGuard(){
         current+="\nGold Mine V2 material families (candidates):";
         for(unsigned i=0;i<frame.materialFamilies.size();++i)if(frame.materialFamilies[i])
             current+=" "+std::string(materialcontract::name(static_cast<materialcontract::Family>(i)))+"="+std::to_string(frame.materialFamilies[i]);
+        current+="\nRecognized live geometry: meshes="+std::to_string(liveMeshRecognitions.load())+
+            " vertex spans="+std::to_string(liveMeshVertices.load())+" triangles="+std::to_string(liveMeshTriangles.load());
         current+=coverageReport();
         current+="\n"+latestBuildEvidence;
         current+="\n"+renderLevelReport();
@@ -1999,6 +2032,7 @@ PresentGuard::PresentGuard(){
     frame.context=ctx;frame.surface=surface;
     frame.seenCount=frame.markerCount=frame.captureCount=frame.terrainCount=0;
     frame.details.clear();frame.deferredSamplers.clear();frame.terrainPrograms.clear();frame.materialFamilies={};
+    frame.nativeMeshPrograms.clear();frame.meshRecognitionAttempts=0;frame.meshRecognized={};
     frame.terrainCandidate=false;frame.terrainEffectReport.clear();
     frame.programSignatures.clear();frame.drawEvidence.clear();frame.trace.reset();
     frame.geometrySurvey.reset();

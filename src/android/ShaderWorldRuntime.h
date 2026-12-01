@@ -5,6 +5,7 @@
 #include <utility>
 #include <array>
 #include "ShaderMeshMapping.h"
+#include "ShaderLiveMesh.h"
 #include "ShaderPackUniforms.h"
 #include "ShaderPackProfiles.h"
 #include "ShaderCameraMath.h"
@@ -246,6 +247,11 @@ bool drawTerrainQuads(GeometryDraw const& draw,std::vector<TerrainQuad> const& f
 // native packed buffers and samplers are still bound. Only geometry-derived
 // inputs are available; material IDs, absolute camera, and phase semantics
 // are never invented. Results stay in a private framebuffer.
+// Capture actual indexed/array vertex streams using the native upload mirror.
+// This is source geometry, not an inferred phase or a finished Java VAO.
+bool recognizeNativeMesh(unsigned nativeProgram,shaderbridge::materialcontract::Family family,
+    unsigned mode,int count,int first,int instances,unsigned indexType,std::uintptr_t indexOffset,
+    int baseVertex,shaderbridge::livemesh::Mesh& output,std::string& error);
 bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     unsigned mode,unsigned indexType,std::uintptr_t indexOffset,int baseVertex,
     std::string& error);
