@@ -128,8 +128,114 @@ static void optReplaceAll(std::string& s,std::string const& a,
         s.replace(at,a.size(),b);at+=b.size();
     }
 }
+// Shared, stage-independent lexical front end. Do not rewrite shader comments,
+ // quoted preprocessor operands, numeric literals or parts of identifiers.
+ // Keep whitespace and line breaks so the driver's diagnostics remain useful.
+struct OptShaderToken { size_t begin,end; bool identifier; };
+static std::vector<OptShaderToken> optShaderTokens(std::string const& s){
+    std::vector<OptShaderToken> tokens;
+    auto alpha=[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_';};
+    auto digit=[](char c){return c>='0'&&c<='9';};
+    for(size_t i=0;i<s.size();){
+        char c=s[i];
+        if(c==' '||c=='\t'||c=='\r'||c=='\n'||c=='\f'){++i;continue;}
+        if(s.compare(i,2,"//")==0){auto end=s.find('\n',i+2);i=end==std::string::npos?s.size():end;continue;}
+        if(s.compare(i,2,"/*")==0){auto end=s.find("*/",i+2);i=end==std::string::npos?s.size():end+2;continue;}
+        size_t start=i++;
+        if(c=='"'||c=='\''){
+            while(i<s.size()){
+                if(s[i]=='\\'&&i+1<s.size()){i+=2;continue;}
+                if(s[i++]==c)break;
+            }
+            tokens.push_back({start,i,false});continue;
+        }
+        if(alpha(c)){
+            while(i<s.size()&&(alpha(s[i])||digit(s[i])))++i;
+            tokens.push_back({start,i,true});continue;
+        }
+        if(digit(c)||(c=='.'&&i<s.size()&&digit(s[i]))){
+            while(i<s.size()){
+                char ch=s[i];
+                if(alpha(ch)||digit(ch)||ch=='.'){++i;continue;}
+                if((ch=='+'||ch=='-')&&i>start&&(s[i-1]=='e'||s[i-1]=='E')){++i;continue;}
+                break;
+            }
+        }
+        tokens.push_back({start,i,false});
+    }
+    return tokens;
+}
+enum class OptRewriteKind { Identifier, Call, NonCall, Indexed };
+static void optRewriteToken(std::string& source,std::string const& from,
+                           std::string const& to,OptRewriteKind kind=OptRewriteKind::Identifier,
+                           std::string const& index={}){
+    auto tokens=optShaderTokens(source);
+    std::string out;out.reserve(source.size());size_t cursor=0;
+    auto eq=[&](size_t i,std::string const& value){
+        return i<tokens.size()&&source.compare(tokens[i].begin,tokens[i].end-tokens[i].begin,value)==0;
+    };
+    for(size_t i=0;i<tokens.size();++i){
+        auto const& t=tokens[i];
+        if(!t.identifier||!eq(i,from))continue;
+        bool call=eq(i+1,"(");
+        if((kind==OptRewriteKind::Call&&!call)||(kind==OptRewriteKind::NonCall&&call))continue;
+        size_t last=i;
+        if(kind==OptRewriteKind::Indexed){
+            if(!eq(i+1,"[")||!eq(i+2,index)||!eq(i+3,"]"))continue;
+            last=i+3;
+        }
+        out.append(source,cursor,t.begin-cursor);out+=to;
+        // Retain comments/whitespace between bracket tokens, even when the
+        // whole fixed-function reference is lowered to a single expression.
+        for(size_t j=i;j<last;++j)
+            out.append(source,tokens[j].end,tokens[j+1].begin-tokens[j].end);
+        cursor=tokens[last].end;i=last;
+    }
+    out.append(source,cursor,std::string::npos);source.swap(out);
+}
 static void optReplaceIdentifier(std::string& source,std::string const& from,
-                                 std::string const& to);
+                                 std::string const& to){
+    optRewriteToken(source,from,to);
+}
+static void optReplaceIndexed(std::string& source,std::string const& from,
+                              unsigned index,std::string const& to){
+    optRewriteToken(source,from,to,OptRewriteKind::Indexed,std::to_string(index));
+}
+// This is the legacy compatibility lowering shared by every shader stage.
+// The final GLSL compiler still performs type checking and feature validation.
+static void optLowerLegacyCalls(std::string& source){
+    static const std::pair<char const*,char const*> rules[]={
+        {"texture2D","texture"},{"textureCube","texture"},
+        {"texture2DProj","textureProj"},{"texture2DGradARB","textureGrad"},
+        {"texture2DLod","optTexture2DLod"},{"texture2DLodARB","optTexture2DLod"},
+        {"shadow2D","optShadow2D"}
+    };
+    for(auto const& rule:rules)optRewriteToken(source,rule.first,rule.second,OptRewriteKind::Call);
+}
+// Strip only directives that are truly directives (not comment contents).
+// GLSL ES does not accept a desktop version or these desktop extensions.
+static std::string optStripDesktopDirectives(std::string source){
+    auto tokens=optShaderTokens(source);
+    for(size_t i=0;i+1<tokens.size();++i){
+        auto const& t=tokens[i];
+        if(source.compare(t.begin,t.end-t.begin,"#")!=0)continue;
+        auto start=source.rfind('\n',t.begin);
+        start=start==std::string::npos?0:start+1;
+        if(source.find_first_not_of(" \t\r",start)!=t.begin)continue;
+        auto const& next=tokens[i+1];
+        auto end=source.find('\n',t.begin);if(end==std::string::npos)end=source.size();
+        if(next.begin>=end)continue;
+        std::string name=source.substr(next.begin,next.end-next.begin);
+        bool remove=name=="version";
+        if(name=="extension"&&i+2<tokens.size()&&tokens[i+2].begin<end){
+            auto const& ext=tokens[i+2];
+            auto value=source.substr(ext.begin,ext.end-ext.begin);
+            remove=value=="GL_ARB_shader_texture_lod"||value=="GL_ARB_shader_image_load_store";
+        }
+        if(remove)std::fill(source.begin()+t.begin,source.begin()+end,' ');
+    }
+    return source;
+}
 
 // An explicit Java 1.21.0 compatibility profile, not the Bedrock version
 // number and not a claim that Iris's native resource providers exist.
@@ -342,29 +448,12 @@ static std::string optTranslateBslNumeric(std::string source){
 }
 
 static std::string optTranslateFinal(std::string source,bool originalVertex=false) {
-    // Translate desktop GLSL 120 directives to GLES3 without claiming full Iris.
-    std::istringstream lines(source);
-    std::string line,clean;
-    while(std::getline(lines,line)) {
-        size_t start=line.find_first_not_of(" \t\r");
-        if(start!=std::string::npos &&
-           (line.compare(start,8,"#version")==0 ||
-            line.compare(start,36,"#extension GL_ARB_shader_texture_lod")==0)) {
-            clean+='\n';
-            continue;
-        }
-        clean+=line;
-        clean+='\n';
-    }
-    source=std::move(clean);
-    optReplaceAll(source,"texture2D(","texture(");
-    optReplaceAll(source,"textureCube(","texture(");
-    optReplaceAll(source,"texture2DLod(","optTexture2DLod(");
-    optReplaceAll(source,"shadow2D(","optShadow2D(");
-    optReplaceAll(source,"gl_FragColor","optFragColor");
-    optReplaceAll(source,"gl_FragData[0]","optFragColor");
-    optReplaceAll(source,"gl_TexCoord[0]",originalVertex?"optLegacyTexCoord":"vec4(vTexCoord,0.0,1.0)");
-    optReplaceAll(source,"varying ","in ");
+    source=optStripDesktopDirectives(std::move(source));
+    optLowerLegacyCalls(source);
+    optReplaceIdentifier(source,"gl_FragColor","optFragColor");
+    optReplaceIndexed(source,"gl_FragData",0,"optFragColor");
+    optReplaceIndexed(source,"gl_TexCoord",0,originalVertex?"optLegacyTexCoord":"vec4(vTexCoord,0.0,1.0)");
+    optReplaceIdentifier(source,"varying","in");
     return optGlesCompatibilityHeader()+
         "layout(location=0) out vec4 optFragColor;\n"+
         (originalVertex?"in vec4 optLegacyTexCoord;\n":"")+
@@ -432,7 +521,7 @@ static std::string optTranslateComposite(std::string source,size_t outputs,bool 
     std::string extra;
     for(size_t i=1;i<outputs;++i){
         auto name="optFragColor"+std::to_string(i);
-        optReplaceAll(source,"gl_FragData["+std::to_string(i)+"]",name);
+        optReplaceIndexed(source,"gl_FragData",unsigned(i),name);
         extra+="layout(location="+std::to_string(i)+") out vec4 "+name+";\n";
     }
     auto at=source.find("layout(location=0)");
@@ -442,42 +531,19 @@ static std::string optTranslateComposite(std::string source,size_t outputs,bool 
 
 // Legacy fixed-function inputs for a Java fullscreen quad only. These are
 // screen-space coordinates, NOT fabricated Minecraft camera/geometry matrices.
-static void optReplaceIdentifier(std::string& source,std::string const& from,
-                                 std::string const& to) {
-    auto ident=[](char ch){return (ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||
-                                  (ch>='0'&&ch<='9')||ch=='_';};
-    size_t pos=0;
-    while((pos=source.find(from,pos))!=std::string::npos){
-        size_t end=pos+from.size();
-        if((pos==0||!ident(source[pos-1]))&&(end==source.size()||!ident(source[end]))){
-            source.replace(pos,from.size(),to);pos+=to.size();
-        }else pos=end;
-    }
-}
 static std::string optTranslateFullscreenVertex(std::string source) {
-    std::istringstream input(source);
-    std::string line,clean;
-    while(std::getline(input,line)){
-        auto at=line.find_first_not_of(" \t\r");
-        if(at!=std::string::npos&&(line.compare(at,8,"#version")==0||
-           line.compare(at,36,"#extension GL_ARB_shader_texture_lod")==0)){
-            clean+='\n';continue;
-        }
-        clean+=line;clean+='\n';
-    }
+    auto clean=optStripDesktopDirectives(std::move(source));
     optReplaceIdentifier(clean,"varying","out");
     optReplaceIdentifier(clean,"attribute","in");
-    optReplaceAll(clean,"gl_TexCoord[0]","optLegacyTexCoord");
-    optReplaceAll(clean,"gl_TextureMatrix[0]","mat4(1.0)");
+    optReplaceIndexed(clean,"gl_TexCoord",0,"optLegacyTexCoord");
+    optReplaceIndexed(clean,"gl_TextureMatrix",0,"mat4(1.0)");
     optReplaceIdentifier(clean,"gl_Vertex","optFullscreenPosition()");
     optReplaceIdentifier(clean,"gl_MultiTexCoord0","optFullscreenPosition()");
     optReplaceIdentifier(clean,"gl_ModelViewProjectionMatrix","optScreenProjection");
     optReplaceIdentifier(clean,"gl_ProjectionMatrix","optScreenProjection");
     optReplaceIdentifier(clean,"gl_ModelViewMatrix","mat4(1.0)");
-    optReplaceIdentifier(clean,"ftransform","optFullscreenTransform");
-    optReplaceAll(clean,"texture2D(","texture(");
-    optReplaceAll(clean,"texture2DLod(","optTexture2DLod(");
-    optReplaceAll(clean,"shadow2D(","optShadow2D(");
+    optRewriteToken(clean,"ftransform","optFullscreenTransform",OptRewriteKind::Call);
+    optLowerLegacyCalls(clean);
     return optGlesCompatibilityHeader()+std::string(R"GLSL(out vec4 optLegacyTexCoord;
 const mat4 optScreenProjection=mat4(
     2.0,0.0,0.0,0.0, 0.0,2.0,0.0,0.0,
@@ -557,49 +623,14 @@ static bool optTranslateRoutedComposite(std::string source,bool originalVertex,
 // native per-draw transforms and texture transforms. No screen-space vertex
 // synthesis or identity camera is permitted.
 static std::string optGeometryLegacyNames(std::string source){
-    // Legacy packs name their material sampler "texture"; modern GLSL
-    // also has a built-in texture(...) function. Only rename the variable
-    // token, not a function invocation (including whitespace/comments).
-    auto ident=[](char ch){return (ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||
-                                  (ch>='0'&&ch<='9')||ch=='_';};
-    size_t pos=0;
-    while((pos=source.find("texture",pos))!=std::string::npos){
-        size_t end=pos+7;
-        if((pos&&ident(source[pos-1]))||(end<source.size()&&ident(source[end]))){pos=end;continue;}
-        size_t next=end;
-        while(next<source.size()){
-            if(source[next]==' '||source[next]=='\t'||source[next]=='\r'||source[next]=='\n'){++next;continue;}
-            if(source.compare(next,2,"/*")==0){
-                auto close=source.find("*/",next+2);
-                if(close==std::string::npos){next=source.size();break;}
-                next=close+2;continue;
-            }
-            if(source.compare(next,2,"//")==0){
-                auto close=source.find('\n',next+2);
-                if(close==std::string::npos){next=source.size();break;}
-                next=close+1;continue;
-            }
-            break;
-        }
-        if(next<source.size()&&source[next]=='('){pos=end;continue;}
-        source.replace(pos,7,"optGeometryAtlas");pos+=16;
-    }
-    optReplaceAll(source,"texture2DGradARB(","textureGrad(");
-    optReplaceAll(source,"texture2DLodARB(","optTexture2DLod(");
-    optReplaceAll(source,"texture2DProj(","textureProj(");
+    // A legacy sampler called texture must not collide with the modern
+    // texture() built-in. Preserve call tokens and comments.
+    optRewriteToken(source,"texture","optGeometryAtlas",OptRewriteKind::NonCall);
+    optLowerLegacyCalls(source);
     return source;
 }
 static std::string optTranslateGeometryVertex(std::string source){
-    std::istringstream input(source);std::string line,clean;
-    while(std::getline(input,line)){
-        auto at=line.find_first_not_of(" \t\r");
-        if(at!=std::string::npos&&(line.compare(at,8,"#version")==0||
-            line.compare(at,36,"#extension GL_ARB_shader_texture_lod")==0||
-            line.compare(at,41,"#extension GL_ARB_shader_image_load_store")==0)){
-            clean+='\n';continue;
-        }
-        clean+=line;clean+='\n';
-    }
+    auto clean=optStripDesktopDirectives(std::move(source));
     clean=optGeometryLegacyNames(std::move(clean));
     optReplaceIdentifier(clean,"varying","out");
     optReplaceIdentifier(clean,"attribute","in");
@@ -612,13 +643,10 @@ static std::string optTranslateGeometryVertex(std::string source){
     optReplaceIdentifier(clean,"gl_ProjectionMatrix","optProjection");
     optReplaceIdentifier(clean,"gl_ModelViewProjectionMatrix","optModelViewProjection");
     optReplaceIdentifier(clean,"gl_NormalMatrix","optNormalMatrix");
-    optReplaceAll(clean,"gl_TextureMatrix[0]","optTextureMatrix0");
-    optReplaceAll(clean,"gl_TextureMatrix[1]","optTextureMatrix1");
-    optReplaceIdentifier(clean,"ftransform","optGeometryTransform");
-    optReplaceAll(clean,"texture2D(","texture(");
-    optReplaceAll(clean,"textureCube(","texture(");
-    optReplaceAll(clean,"texture2DLod(","optTexture2DLod(");
-    optReplaceAll(clean,"shadow2D(","optShadow2D(");
+    optReplaceIndexed(clean,"gl_TextureMatrix",0,"optTextureMatrix0");
+    optReplaceIndexed(clean,"gl_TextureMatrix",1,"optTextureMatrix1");
+    optRewriteToken(clean,"ftransform","optGeometryTransform",OptRewriteKind::Call);
+    optLowerLegacyCalls(clean);
     return optGlesCompatibilityHeader()+std::string(R"GLSL(
 in vec4 optPosition;
 in vec4 optColor;
