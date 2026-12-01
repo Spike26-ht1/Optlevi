@@ -6,6 +6,7 @@
 #include "ShaderCameraMath.h"
 #include "ShaderNativeMeshSample.h"
 #include "ShaderNativeCameraBridge.h"
+#include "ShaderNativePlayerBridge.h"
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderMeshMapping.h"
 #include "ShaderPackUniforms.h"
@@ -16,6 +17,20 @@
 #include <thread>
 int main(){
     using namespace modmenu::android::shaderdiagnostics;
+    {
+        namespace player=modmenu::android::shaderbridge::nativeplayer;
+        player::Effects e;e.dimension=42;
+        assert(player::classify(15,0,e)&&!e.blindness);
+        assert(player::classify(15,100,e)&&e.blindness);
+        assert(player::classify(16,-1,e)&&e.nightVision);
+        assert(player::classify(26,30,e)&&e.conduit);
+        assert(player::classify(30,10,e)&&e.darkness);
+        assert(!player::classify(0,1,e)&&!player::classify(38,1,e)&&!player::classify(16,-2,e));
+        player::Mailbox mailbox;mailbox.publish(e);
+        assert(!mailbox.latest(43));
+        auto copy=mailbox.latest(42);assert(copy&&copy->nightVision&&!copy->observed);
+        mailbox.clear();assert(!mailbox.latest(42));
+    }
     {
         namespace bm=modmenu::android::shaderbridge::buffermirror;
         bm::Mirror mirror;mirror.configure(true);mirror.beginFrame(1,true);

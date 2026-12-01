@@ -3007,7 +3007,11 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         if(bounded)r.prerequisiteRejected=true;
         return fail(error);
     }
-    if(graph&&!acquireGeometryProgram("shadow",shadow,error)){
+    // The observed blend/depth classification establishes only translucent
+    // vs opaque terrain. Use the pack's water shadow program for translucent
+    // terrain; keep the base shadow program for unsplit solid/cutout batches.
+    const std::string shadowName=blended?"shadow_water":"shadow";
+    if(graph&&!acquireGeometryProgram(shadowName,shadow,error)){
         if(bounded)r.prerequisiteRejected=true;
         return fail(error);
     }
@@ -3189,7 +3193,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
             replayFrameSerial,temporary,retained,error))return fail(error);
         draw.vao=temporary.vao;draw.count=temporary.count;draw.indexType=GL_UNSIGNED_INT;
         batch.geometry=draw;
-        auto caster=draw;caster.program="shadow";
+        auto caster=draw;caster.program=shadowName;
         // Keep the camera matrices needed by pack uniforms, but the legacy
         // gl_ModelViewProjectionMatrix is replaced by renderShadowScene.
         r.queuedBytes+=temporary.bytes;

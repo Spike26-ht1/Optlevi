@@ -241,6 +241,13 @@ int main(int argc,char** argv){
     EGLSurface surface=eglCreatePbufferSurface(d,config,surfaceAttrs);
     EGLContext ctx=eglCreateContext(d,config,EGL_NO_CONTEXT,ctxAttrs);
     if(surface==EGL_NO_SURFACE||ctx==EGL_NO_CONTEXT||!eglMakeCurrent(d,surface,surface,ctx))return 3;
+    if(geometryFallback("gbuffers_particles_translucent")!="gbuffers_particles"||
+       geometryFallback("gbuffers_particles")!="gbuffers_textured_lit"||
+       geometryFallback("gbuffers_water")!="gbuffers_terrain"||
+       geometryFallback("shadow_water")!="shadow"||
+       !geometryFallback("unknown_program").empty()){
+        std::cerr<<"Java program family resolution failed\n";return 4;
+    }
     auto pack=optReadPack(argv[1]);std::vector<Pass> passes;std::string error;
     if(!optBuildJavaPipeline(pack,passes,error,argv[2])){
         std::cerr<<"Real pack parser failed: "<<error<<"\n";return 4;
