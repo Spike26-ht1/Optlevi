@@ -1,5 +1,6 @@
 #pragma once
 #include "ShaderNativeCameraBridge.h"
+#include "ShaderEyeInputs.h"
 #include "ShaderNativeMaterialBridge.h"
 #if defined(__ANDROID__)
 #include <dlfcn.h>
@@ -39,6 +40,8 @@ struct Effects {
     bool observed=false,blindness=false,nightVision=false,darkness=false,conduit=false;
     std::optional<int> hurtTicks,heldBlockLight,offhandBlockLight;
     bool fullNightVision=false,fullBlindness=false;
+    std::optional<int> blindnessTicks;
+    eyeinputs::Sample eye;
 };
 // Known absent effects may provide zero. Active effects require the Java
 // transition/pulse functions, which are not represented by native durations alone.
@@ -46,13 +49,20 @@ inline bool classify(std::uint32_t id,int duration,Effects& e){
     if(id==0||id>37||duration < -1)return false;
     if(!duration)return true;
     switch(id){
-        case 15:e.blindness=true;e.fullBlindness|=duration==-1||duration>=20;break;
+        case 15:e.blindness=true;e.fullBlindness|=duration==-1||duration>=20;
+            if(!e.blindnessTicks||duration==-1||(*e.blindnessTicks!=-1&&duration>*e.blindnessTicks))e.blindnessTicks=duration;break;
         case 16:e.nightVision=true;e.fullNightVision|=duration==-1||duration>200;break;
         case 26:e.conduit=true;break;
         case 30:e.darkness=true;break;
         default:break;
     }
     return true;
+}
+inline std::optional<float> blindnessStrength(Effects const& e){
+    if(!e.observed)return {};
+    if(!e.blindness)return 0.0f;
+    if(!e.blindnessTicks)return {};
+    return *e.blindnessTicks==-1?1.0f:std::clamp(float(*e.blindnessTicks)/20.0f,0.0f,1.0f);
 }
 #if defined(__ANDROID__)
 inline std::optional<int> stackEmission(std::uintptr_t stack){

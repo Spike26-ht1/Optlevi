@@ -10,6 +10,7 @@
 #include "ShaderNativeMeshSample.h"
 #include "ShaderNativeCameraBridge.h"
 #include "ShaderNativePlayerBridge.h"
+#include "ShaderEyeInputs.h"
 #include "ShaderNativeMaterialBridge.h"
 #include "ShaderNativeBufferMirror.h"
 #include "ShaderNativeMaterialContract.h"
@@ -148,6 +149,97 @@ using ClientUpdateFn=bool(*)(void*,bool,bool);
 std::atomic<ClientUpdateFn> clientUpdateOriginal{nullptr};
 void* clientUpdateTarget=nullptr;
 bool environmentHookAttempted=false;
+// Public LeviLamina declarations provide names and signatures, not Android
+// offsets. Resolve only an actual symbol exported by the exact loaded game.
+// Do not apply a Windows vtable index to an ARM64 object.
+struct NativeEyeGetters {
+    struct Vec3 {float x,y,z;};
+    struct BrightnessPair {std::uint8_t sky,block;};
+    Vec3(*eye)(void const*)=nullptr;
+    BrightnessPair(*light)(void const*,nativematerial::Cell const&)=nullptr;
+    int(*sky)(void const*,nativematerial::Cell const&)=nullptr;
+    const void*(*block)(void const*,nativematerial::Cell const&)=nullptr;
+    const void*(*liquid)(void const*,nativematerial::Cell const&)=nullptr;
+} eyeGetters;
+void resolveEyeGetters(){
+    void* handle=dlopen("libminecraftpe.so",RTLD_NOW|RTLD_NOLOAD);
+    if(!handle){
+        shaderdiagnostics::record("Native eye inputs","Loaded game handle unavailable; named getter path disabled");return;
+    }
+    auto resolve=[&](char const* name,auto& fn){
+        auto address=dlsym(handle,name);
+        Dl_info info{};
+        if(!address||!dladdr(address,&info)||!info.dli_fname||
+           std::string_view(info.dli_fname).find("libminecraftpe.so")==std::string_view::npos)return;
+        // Executable PT_LOAD membership for this exact image; data symbols
+        // and another DSO's exported methods are not valid getter targets.
+        struct Check {std::uintptr_t address,base;bool valid=false;};
+        Check check{reinterpret_cast<std::uintptr_t>(address),reinterpret_cast<std::uintptr_t>(info.dli_fbase)};
+        dl_iterate_phdr([](dl_phdr_info* module,std::size_t,void* raw){
+            auto& c=*static_cast<Check*>(raw);
+            if(std::uintptr_t(module->dlpi_addr)!=c.base)return 0;
+            for(std::size_t i=0;i<module->dlpi_phnum;++i){
+                auto const& p=module->dlpi_phdr[i];
+                if(p.p_type==PT_LOAD&&(p.p_flags&PF_X)&&c.address>=c.base+p.p_vaddr&&
+                   c.address-(c.base+p.p_vaddr)<p.p_filesz){c.valid=true;break;}
+            }
+            return 1;
+        },&check);
+        if(check.valid)fn=reinterpret_cast<std::remove_reference_t<decltype(fn)>>(address);
+    };
+    resolve("_ZNK5Actor9getEyePosEv",eyeGetters.eye);
+    resolve("_ZNK11BlockSource17getBrightnessPairERK8BlockPos",eyeGetters.light);
+    resolve("_ZNK11BlockSource21getSkylightBrightnessERK8BlockPos",eyeGetters.sky);
+    resolve("_ZNK11BlockSource8getBlockERK8BlockPos",eyeGetters.block);
+    resolve("_ZNK11BlockSource14getLiquidBlockERK8BlockPos",eyeGetters.liquid);
+    dlclose(handle);
+    shaderdiagnostics::record("Native eye inputs","Named eye="+std::to_string(bool(eyeGetters.eye))+
+        " lightPair="+std::to_string(bool(eyeGetters.light))+" sky="+std::to_string(bool(eyeGetters.sky))+
+        " block="+std::to_string(bool(eyeGetters.block))+" liquid="+std::to_string(bool(eyeGetters.liquid)));
+}
+eyeinputs::Sample sampleEye(void* player,std::uintptr_t renderer,std::uintptr_t region,camera::Vec const& camera){
+    eyeinputs::Sample out;
+    out.world=nativematerial::registry.activeGeneration();out.camera=camera;
+    if(!out.world||!player||!renderer||!region||!nativecamera::validEye(camera))return out;
+    std::uintptr_t table=0,chunk=0;
+    std::int16_t low=0,high=0;
+    if(!nativecamera::readSelf(region,0,&table,sizeof(table))||
+       !nativecamera::readSelf(table,0x138,&chunk,sizeof(chunk))||
+       !nativecamera::readSelf(region,0x42,&low,sizeof(low))||
+       !nativecamera::readSelf(region,0x40,&high,sizeof(high))||low>=high||!chunk)return out;
+    Dl_info info{};
+    if(!dladdr(reinterpret_cast<void*>(chunk),&info)||!info.dli_fname||
+       std::string_view(info.dli_fname).find("libminecraftpe.so")==std::string_view::npos)return out;
+    auto source=reinterpret_cast<void*>(region);
+    auto loaded=[&](camera::Vec const& p,nativematerial::Cell& cell){
+        if(!nativecamera::validEye(p))return false;
+        for(unsigned i=0;i<3;++i)cell[i]=int(std::floor(p[i]));
+        if(cell[1]<low||cell[1]>=high)return false;
+        using Chunk=void*(*)(void*,nativematerial::Cell const&);
+        return reinterpret_cast<Chunk>(chunk)(source,cell)!=nullptr;
+    };
+    if(eyeGetters.eye){
+        auto e=eyeGetters.eye(player);camera::Vec eye{e.x,e.y,e.z};
+        if(nativecamera::validEye(eye)&&std::hypot(eye[0]-camera[0],eye[1]-camera[1],eye[2]-camera[2])<=128){
+            out.eye=eye;
+            nativematerial::Cell cell{};
+            if(eyeGetters.light&&loaded(eye,cell)){
+                auto pair=eyeGetters.light(source,cell);
+                eyeinputs::Light light{pair.block,pair.sky};
+                if(light.valid()&&(!eyeGetters.sky||eyeGetters.sky(source,cell)==int(light.sky)))out.light=light;
+            }
+        }
+    }
+    nativematerial::Cell cameraCell{};
+    unsigned char medium=255;
+    if(eyeGetters.block&&eyeGetters.liquid&&loaded(camera,cameraCell)&&
+       nativecamera::readSelf(renderer,0x949,&medium,1)){
+        auto block=nativematerial::blockName(eyeGetters.block(source,cameraCell));
+        auto liquid=nativematerial::blockName(eyeGetters.liquid(source,cameraCell));
+        out.medium=eyeinputs::immersion(medium,liquid,block);
+    }
+    return out;
+}
 struct WorldGetters {
     void*(*player)(void*)=nullptr;
     bool(*actorRemoved)(void*)=nullptr;
@@ -201,19 +293,21 @@ bool clientUpdateObserver(void* client,bool a,bool b){
     const bool linkedRenderer=nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(client),0x1b8,&renderer,sizeof(renderer))&&
         nativecamera::readSelf(renderer,0x430,&playerRenderer,sizeof(playerRenderer))&&
         nativecamera::readSelf(playerRenderer,0x968,&rendererDimension,sizeof(rendererDimension))&&rendererDimension==dimension;
-    if(linkedRenderer&&nativecamera::readRendererEye(reinterpret_cast<void*>(renderer),eye)&&
+    const bool validCamera=linkedRenderer&&nativecamera::readRendererEye(reinterpret_cast<void*>(renderer),eye)&&
        nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x228,&state,sizeof(state))&&
        nativecamera::readSelf(state,0,playerPos.data(),sizeof(playerPos))&&
        nativecamera::validEye({playerPos[0],playerPos[1],playerPos[2]})&&
-       std::hypot(eye[0]-playerPos[0],eye[1]-playerPos[1],eye[2]-playerPos[2])<=128.0){
+       std::hypot(eye[0]-playerPos[0],eye[1]-playerPos[1],eye[2]-playerPos[2])<=128.0;
+    if(validCamera){
         clientCameraMailbox.publish(eye);++clientCameraSamples;
     }else{clientCameraMailbox.clear();++clientCameraFailures;}
-    playerMailbox.publish(nativeplayer::sample(player,dimension));
+    auto playerData=nativeplayer::sample(player,dimension);
     // The client callback can service queries even if RenderLevel and GLES
     // are on different threads. Use the source-verified region pointer.
     if(linkedRenderer&&nativecamera::readSelf(playerRenderer,0x958,&region,sizeof(region))&&region){
         currentRegion.store(region,std::memory_order_release);
         serviceMaterialQueries(region);
+        if(validCamera)playerData.eye=sampleEye(player,playerRenderer,region,eye);
         // Biome does not depend on the celestial clock conversion. Keep
         // independent evidence so invalid weather cannot hide a real biome.
         nativecamera::Environment biome;
@@ -221,6 +315,7 @@ bool clientUpdateObserver(void* client,bool a,bool b){
         if(!biome.biome.empty()){biomeMailbox.publish(biome);++nativeBiomeSamples;}
         else biomeMailbox.clear();
     }else{biomeMailbox.clear();currentRegion.store(0,std::memory_order_release);}
+    playerMailbox.publish(playerData);
     if(!worldGetters.ticks||!worldGetters.timeOfDay||
        !nativecamera::readSelf(dimension,0x1b8,&weather,sizeof(weather))||!weather){
         ++environmentReadFailures;environmentMailbox.clear();return result;
@@ -876,8 +971,7 @@ void captureNativeJavaCamera(GLuint program){
                 WorldUniform u;u.name=name;u.glType=GL_FLOAT;u.floats[0]=0;values.push_back(u);
             };
             if(player->observed){
-                if(!player->blindness)absent("blindness");
-                else if(player->fullBlindness){absent("blindness");values.back().floats[0]=1.0f;}
+                if(auto strength=nativeplayer::blindnessStrength(*player)){absent("blindness");values.back().floats[0]=*strength;}
                 if(!player->nightVision&&!player->conduit)absent("nightVision");
                 else if(player->fullNightVision){absent("nightVision");values.back().floats[0]=1.0f;}
                 if(!player->darkness){absent("darknessFactor");absent("darknessLightFactor");}
@@ -894,6 +988,8 @@ void captureNativeJavaCamera(GLuint program){
                 values.push_back(u);
             }
             if(!values.empty()&&publishWorldUniforms(values,error))frame.captureCount+=unsigned(values.size());
+            if(eyeinputs::matches(player->eye,nativematerial::registry.activeGeneration(),verified.eye)&&
+               publishNativeEyeInputs(player->eye,verified.eye,error))++frame.captureCount;
         }
         auto biome=biomeMailbox.latest(dimension);
         if(biome&&!biome->biome.empty()&&publishNativeBiome(biome->biome,error)){
@@ -1846,6 +1942,7 @@ static void installEnvironmentHook(bedrockbuild::Evidence const& e){
     if(e.status!=bedrockbuild::Status::ExactBuild)return;
     std::lock_guard lock(installMu);
     if(environmentHookAttempted)return;environmentHookAttempted=true;
+    resolveEyeGetters();
     // Exact-build Immersive Storms GetBiome, verified against PT_LOAD.
     // Avoid a broad signature matching a different getter.
     const auto biome=e.getBiomeAddress;

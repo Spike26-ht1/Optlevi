@@ -22,6 +22,30 @@
 int main(){
     using namespace modmenu::android::shaderdiagnostics;
     {
+        namespace eye=modmenu::android::shaderbridge::eyeinputs;
+        auto start=eye::Clock::now();eye::Smoother smooth;
+        auto a=smooth.update(1,{0,15},10,start);
+        assert(a&&(*a)[0]==0&&(*a)[1]==240);
+        auto b=smooth.update(1,{15,0},10,start+std::chrono::seconds(1));
+        assert(b&&(*b)[0]==120&&(*b)[1]==120);
+        auto c=smooth.update(2,{15,0},10,start+std::chrono::milliseconds(1100));
+        assert(c&&(*c)[0]==240&&(*c)[1]==0);
+        assert(!smooth.update(2,{16,0},10,start));
+        eye::Sample s;s.world=2;s.camera={4,5,6};s.eye=eye::Vec{1,2,3};
+        assert(eye::matches(s,2,s.camera)&&!eye::matches(s,3,s.camera));
+        auto relative=eye::relative(s,s.camera);assert(relative&&(*relative)[0]==3);
+        assert(eye::immersion(1,"minecraft:water","minecraft:air")==1);
+        assert(eye::immersion(1,"minecraft:lava","minecraft:lava")==2);
+        assert(eye::immersion(0,"minecraft:air","minecraft:air")==0);
+        assert(!eye::immersion(0,"minecraft:water","minecraft:water"));
+        assert(!eye::immersion(1,"minecraft:air","minecraft:stone"));
+        namespace player=modmenu::android::shaderbridge::nativeplayer;
+        player::Effects e;e.observed=true;
+        assert(player::blindnessStrength(e)==0.0f);
+        assert(player::classify(15,10,e)&&player::blindnessStrength(e)==0.5f);
+        assert(player::classify(15,-1,e)&&player::blindnessStrength(e)==1.0f);
+    }
+    {
         using namespace modmenu::android::shaderbridge::nativematerial;
         Registry cache;assert(cache.activeGeneration()==0);
         cache.worldChanged(10,20);auto world=cache.activeGeneration();assert(world!=0);

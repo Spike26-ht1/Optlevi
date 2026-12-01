@@ -5,6 +5,7 @@
 #include <utility>
 #include <array>
 #include "ShaderMeshMapping.h"
+#include "ShaderEyeInputs.h"
 #include "ShaderLiveMesh.h"
 #include "ShaderPackUniforms.h"
 #include "ShaderPackProfiles.h"
@@ -74,6 +75,7 @@ struct Pass {
     // Imported Java pack with default Iris clear semantics on explicitly
     // declared color attachments. Never set by external native providers.
     bool declaredBufferClears=false;
+    float eyeBrightnessHalfLife=10.0f;
     // Clear=false history is reflected via enabledProbe; no history buffer
     // is usable without an actual writer in the graph.
 };
@@ -137,6 +139,7 @@ struct UniformMapping {
 // GLES program's actual uniform values using explicit semantic mappings.
 // All values expire at the next swap; missing data is never defaulted.
 bool publishWorldUniforms(std::vector<WorldUniform> const& values,std::string& error);
+bool publishNativeEyeInputs(shaderbridge::eyeinputs::Sample const& sample,shaderbridge::camera::Vec const& camera,std::string& error);
 // The adapter supplies verified Java-coordinate absolute eye and actual
 // camera-relative model-view/projection, together, on the render thread.
 // Publishes coherent geometry and composite matrices for this frame only.

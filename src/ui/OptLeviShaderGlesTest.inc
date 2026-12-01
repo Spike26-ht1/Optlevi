@@ -322,6 +322,23 @@ static bool optBuildJavaPipeline(
     };
     std::vector<modmenu::android::shaderworld::custom::Rule> calculated;
     if(!modmenu::android::shaderworld::custom::parse(properties,calculated,error))return false;
+    std::optional<float> eyeHalfLife;
+    auto readEyeHalfLife=[&](std::string const& source){
+        auto tokens=optShaderTokens(source);
+        auto at=[&](size_t i){return i<tokens.size()?source.substr(tokens[i].begin,tokens[i].end-tokens[i].begin):std::string{};};
+        for(size_t i=0;i+5<tokens.size();++i){
+            if(at(i)!="const"||at(i+1)!="float"||at(i+2)!="eyeBrightnessHalflife"||at(i+3)!="=")continue;
+            auto number=at(i+4);
+            if(!number.empty()&&(number.back()=='f'||number.back()=='F'))number.pop_back();
+            std::istringstream value(number);float n=0;std::string extra;
+            if(at(i+5)!=";"||!(value>>n)||value>>extra||!std::isfinite(n)||n<0||n>36000||
+               (eyeHalfLife&&*eyeHalfLife!=n)){
+                error="Unsupported or conflicting eyeBrightnessHalflife directive";return false;
+            }
+            eyeHalfLife=n;
+        }
+        return true;
+    };
     size_t total=0;
     std::vector<std::pair<unsigned,std::string>> colorFormats;
     auto append=[&](std::string const& name,bool finalPass)->bool {
@@ -334,7 +351,7 @@ static bool optBuildJavaPipeline(
         if(!optExpandJavaMember(pack,member,expanded,stack,bytes,0)){
             error=gOptJavaSourceError;return false;
         }
-        if(!applyProfile(expanded)){error=member+": "+error;return false;}
+        if(!applyProfile(expanded)||!readEyeHalfLife(expanded)){error=member+": "+error;return false;}
         if(!optReadColorFormats(expanded,colorFormats,error)){error=member+": "+error;return false;}
         std::string expression,probe;
         bool hasRule=false;
@@ -363,7 +380,7 @@ static bool optBuildJavaPipeline(
             if(!optExpandJavaMember(pack,vertexMember,vertexExpanded,vertexStack,vertexBytes,0)){
                 error=gOptJavaSourceError;return false;
             }
-            if(!applyProfile(vertexExpanded)){error=vertexMember+": "+error;return false;}
+            if(!applyProfile(vertexExpanded)||!readEyeHalfLife(vertexExpanded)){error=vertexMember+": "+error;return false;}
             if(!optReadColorFormats(vertexExpanded,colorFormats,error)){error=vertexMember+": "+error;return false;}
             vertex=optTranslateFullscreenVertex(std::move(vertexExpanded));
         }
@@ -414,7 +431,7 @@ static bool optBuildJavaPipeline(
         if(!optExpandJavaMember(pack,vertexMember,vertexSource,stack,bytes,0)){
             error=vertexMember+": "+gOptJavaSourceError;return false;
         }
-        if(!applyProfile(vertexSource)||!applyProfile(fragmentSource)){error=member+": "+error;return false;}
+        if(!applyProfile(vertexSource)||!applyProfile(fragmentSource)||!readEyeHalfLife(vertexSource)||!readEyeHalfLife(fragmentSource)){error=member+": "+error;return false;}
         modmenu::android::shaderworld::GeometryProgram program;
         program.name=name;program.shadow=program.name.rfind("shadow",0)==0;
         if(program.name=="shadow"){
@@ -475,6 +492,7 @@ static bool optBuildJavaPipeline(
         }
     }
     passes.front().declaredBufferClears=defaultClears;
+    if(eyeHalfLife)passes.front().eyeBrightnessHalfLife=*eyeHalfLife;
     passes.front().colorFormats=std::move(colorFormats);
     passes.front().bufferScales=std::move(scales);
     passes.front().nativeTerrainPhase=nativeTerrainPhase;

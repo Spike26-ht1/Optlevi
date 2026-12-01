@@ -107,6 +107,8 @@ struct DepthFrame {
     std::optional<shaderbridge::camera::FrameCamera> javaCamera;
     std::string nativeBiomeSymbol;
     custom::Smooth smoothPrevious,smoothNext;
+    shaderbridge::eyeinputs::Smoother eyeSmooth;
+    bool eyePublished=false;
     std::chrono::steady_clock::time_point previousTime{},frameTime{};
 };
 thread_local DepthFrame depthFrame;
@@ -216,6 +218,8 @@ struct ConsumeDepthFrame {
         if(rendered){depthFrame.smoothPrevious=std::move(depthFrame.smoothNext);depthFrame.previousTime=depthFrame.frameTime;}
         else {depthFrame.smoothPrevious.clear();depthFrame.previousTime={};}
         depthFrame.smoothNext.clear();depthFrame.frameTime={};
+        if(!rendered||!depthFrame.eyePublished)depthFrame.eyeSmooth.clear();
+        depthFrame.eyePublished=false;
     }
 };
 std::string resourceSignature(){
@@ -1474,6 +1478,42 @@ bool publishWorldUniforms(std::vector<WorldUniform> const& values,std::string& e
         v.name=="gbufferProjectionInverse"||v.name=="near"||v.name=="far")
         depthFrame.javaCamera.reset();
     depthFrame.uniforms=std::move(next);deriveCamera();refreshCustomUniforms();
+    return true;
+}
+
+bool publishNativeEyeInputs(shaderbridge::eyeinputs::Sample const& sample,shaderbridge::camera::Vec const& camera,std::string& error){
+    namespace eye=shaderbridge::eyeinputs;
+    if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
+       eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface||!captureRequested()||
+       !eye::matches(sample,shaderbridge::nativematerial::registry.activeGeneration(),camera)){
+        error="Eye inputs require matching live-world and camera evidence";return false;
+    }
+    syncDepthContext();
+    std::vector<WorldUniform> values;
+    if(auto relative=eye::relative(sample,camera)){
+        WorldUniform position;position.name="eyePosition";position.glType=GL_FLOAT_VEC3;
+        WorldUniform offset;offset.name="relativeEyePosition";offset.glType=GL_FLOAT_VEC3;
+        for(unsigned i=0;i<3;++i){position.floats[i]=float((*sample.eye)[i]);offset.floats[i]=float((*relative)[i]);}
+        values.push_back(position);values.push_back(offset);
+    }
+    if(sample.medium&&*sample.medium>=0&&*sample.medium<=3){
+        WorldUniform u;u.name="isEyeInWater";u.glType=GL_INT;u.ints[0]=*sample.medium;values.push_back(u);
+    }
+    auto next=depthFrame.eyeSmooth;
+    bool lightPublished=false;
+    if(sample.light&&sample.light->valid()&&!selectedSource.empty()){
+        auto smoothed=next.update(sample.world,*sample.light,selectedSource.front().eyeBrightnessHalfLife,
+            shaderbridge::nativecamera::Clock::now());
+        if(smoothed){
+            auto raw=sample.light->java();
+            WorldUniform a;a.name="eyeBrightness";a.glType=GL_INT_VEC2;a.ints[0]=raw[0];a.ints[1]=raw[1];
+            WorldUniform b;b.name="eyeBrightnessSmooth";b.glType=GL_INT_VEC2;b.ints[0]=(*smoothed)[0];b.ints[1]=(*smoothed)[1];
+            values.push_back(a);values.push_back(b);lightPublished=true;
+        }
+    }
+    if(values.empty()){error="No verified native eye inputs";return false;}
+    if(!publishWorldUniforms(values,error))return false;
+    if(lightPublished){depthFrame.eyeSmooth=next;depthFrame.eyePublished=true;}
     return true;
 }
 
@@ -4192,6 +4232,7 @@ void beforeSwap(int width,int height) {
         discardGeometry();discardGpu();discardPackResources();
         depthFrame.previousCamera.clear();deriveCamera();
         depthFrame.smoothPrevious.clear();depthFrame.previousTime={};depthFrame.frameTime={};
+        depthFrame.eyeSmooth.clear();depthFrame.eyePublished=false;
         selectedSource=std::move(passes);selectedLabel=std::move(label);
         waitingForResources=true;attemptedResources=false;
     }
