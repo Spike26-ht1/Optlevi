@@ -59,6 +59,10 @@ nativecamera::Mailbox clientCameraMailbox;
 std::atomic<unsigned> clientCameraSamples{0},clientCameraFailures{0};
 nativecamera::EnvironmentMailbox environmentMailbox;
 std::atomic<std::uintptr_t> currentDimension{0};
+// The verified ClientInstance callback owns world identity once observed.
+std::atomic<bool> clientWorldAuthority{false};
+std::mutex worldIdentityMu;
+std::atomic<unsigned> clientWorldSamples{0},materialQueriesServiced{0};
 using GetBlockFn=const void*(*)(void*,const nativematerial::Cell*,std::int32_t);
 using GetPlainBlockFn=const void*(*)(void*,const nativematerial::Cell&);
 using GetBiomeFn=void*(*)(void*,const nativematerial::Cell&);
@@ -71,25 +75,26 @@ std::atomic<unsigned> environmentCalls{0},environmentNoCapture{0},environmentNoP
     environmentWrongDimension{0},environmentReadFailures{0},environmentInvalid{0};
 std::atomic<unsigned> meshBuildCalls{0},tessBlockCalls{0},tessVertexCalls{0},
     tessCellFailures{0},tessNameFailures{0},tessAcceptedBlocks{0};
-// Only query live world objects on the world callback thread, after the
-// original call. Region/chunk getter offsets are from Immersive Storms.
-void serviceMaterialQueries(std::uintptr_t renderer){
+// Only query live world objects on their callback thread. Validate the
+// region before draining the queue; a failed read must not discard requests.
+void serviceMaterialQueries(std::uintptr_t region){
     auto getBlock=getBlockForLookup.load(std::memory_order_acquire);
     auto plain=plainBlockForLookup.load(std::memory_order_acquire);
     if((!getBlock&&!plain)||!captureRequested())return;
-    std::uint64_t epoch=0;
-    auto cells=nativematerial::registry.takeQueries(epoch,384);
-    if(cells.empty())return;
-    std::uintptr_t region=0,vtable=0,chunkAddress=0;
+    std::uintptr_t vtable=0,chunkAddress=0;
     std::int16_t low=0,high=0;
-    if(!nativecamera::readSelf(renderer,0x958,&region,sizeof(region))||
-       !nativecamera::readSelf(region,0,&vtable,sizeof(vtable))||
+    if(!nativecamera::readSelf(region,0,&vtable,sizeof(vtable))||
        !nativecamera::readSelf(vtable,0x138,&chunkAddress,sizeof(chunkAddress))||
        !nativecamera::readSelf(region,0x42,&low,sizeof(low))||
        !nativecamera::readSelf(region,0x40,&high,sizeof(high))||low>=high||!chunkAddress)return;
     Dl_info info{};
     if(!dladdr(reinterpret_cast<void*>(chunkAddress),&info)||!info.dli_fname||
        std::string_view(info.dli_fname).find("libminecraftpe.so")==std::string_view::npos)return;
+    // Bound lookups per callback. Never force a terrain rebuild or wait
+    // for the GPU in order to obtain a missing block name.
+    std::uint64_t epoch=0;
+    auto cells=nativematerial::registry.takeQueries(epoch,96);
+    if(cells.empty())return;
     using GetChunkFn=void*(*)(void*,const nativematerial::Cell&);
     auto getChunk=reinterpret_cast<GetChunkFn>(chunkAddress);
     std::vector<std::pair<nativematerial::Cell,std::string>> results;results.reserve(cells.size());
@@ -103,6 +108,7 @@ void serviceMaterialQueries(std::uintptr_t renderer){
         results.emplace_back(cell,std::move(name));
     }
     nativematerial::registry.submitQueries(epoch,results);
+    materialQueriesServiced.fetch_add(unsigned(results.size()),std::memory_order_relaxed);
 }
 // Read the biome of the local player (not the third-person camera)
 // on the same client callback that owns the world data. This follows
@@ -144,14 +150,22 @@ struct WorldGetters {
     float(*rain)(void*,float)=nullptr;
     float(*lightning)(void*,float)=nullptr;
 } worldGetters;
+void clearClientWorld(){
+    clientCameraMailbox.clear();environmentMailbox.clear();
+    std::lock_guard lock(worldIdentityMu);
+    if(clientWorldAuthority.load(std::memory_order_relaxed)){
+        currentDimension.store(0,std::memory_order_release);
+        nativematerial::registry.worldChanged(0,0);
+    }
+}
 bool clientUpdateObserver(void* client,bool a,bool b){
     auto original=clientUpdateOriginal.load(std::memory_order_acquire);if(!original)return false;
     environmentCalls.fetch_add(1,std::memory_order_relaxed);
     bool result=original(client,a,b);
-    if(!captureRequested()||!client){++environmentNoCapture;environmentMailbox.clear();clientCameraMailbox.clear();return result;}
+    if(!captureRequested()||!client){++environmentNoCapture;clearClientWorld();return result;}
     auto player=worldGetters.player(client);
-    if(!player){++environmentNoPlayer;environmentMailbox.clear();clientCameraMailbox.clear();return result;}
-    if(worldGetters.dimensionId(player)!=0){++environmentWrongDimension;environmentMailbox.clear();clientCameraMailbox.clear();return result;}
+    if(!player){++environmentNoPlayer;clearClientWorld();return result;}
+    if(worldGetters.dimensionId(player)!=0){++environmentWrongDimension;clearClientWorld();return result;}
     // BedrockTools SDK ClientInstance::mLevelRenderer (0x1b8),
     // LevelRenderer::mLevelRendererPlayer (0x430), mCamPos (0x614).
     // Copy on the native callback thread; the GLES consumer must still
@@ -162,10 +176,26 @@ bool clientUpdateObserver(void* client,bool a,bool b){
        nativecamera::readRendererEye(reinterpret_cast<void*>(renderer),eye)){
         clientCameraMailbox.publish(eye);++clientCameraSamples;
     }else{clientCameraMailbox.clear();++clientCameraFailures;}
-    std::uintptr_t level=0,dimension=0,weather=0;
+    std::uintptr_t level=0,dimension=0,weather=0,region=0;
     if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1f0,&level,sizeof(level))||
        !nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1e0,&dimension,sizeof(dimension))||
-       !nativecamera::readSelf(dimension,0x1b8,&weather,sizeof(weather))||!level||!dimension||!weather){
+       !level||!dimension){
+        ++environmentReadFailures;clearClientWorld();return result;
+    }
+    {
+        std::lock_guard lock(worldIdentityMu);
+        clientWorldAuthority.store(true,std::memory_order_release);
+        currentDimension.store(dimension,std::memory_order_release);
+        nativematerial::registry.worldChanged(level,dimension);
+    }
+    clientWorldSamples.fetch_add(1,std::memory_order_relaxed);
+    // The actual Level and Dimension from the local Player are independent
+    // of time/weather availability. Service missing block identities from
+    // the dimension's region rather than a transient RenderLevel argument.
+    if(nativecamera::readSelf(dimension,0xd0,&region,sizeof(region))&&region)
+        serviceMaterialQueries(region);
+    if(!worldGetters.ticks||!worldGetters.timeOfDay||!worldGetters.rain||!worldGetters.lightning||
+       !nativecamera::readSelf(dimension,0x1b8,&weather,sizeof(weather))||!weather){
         ++environmentReadFailures;environmentMailbox.clear();return result;
     }
     auto* d=reinterpret_cast<void*>(dimension);
@@ -304,17 +334,20 @@ void renderLevelObserver(void* renderer,void* screen,void* frameInfo){
     // source. Forward once, preserving vanilla and its original arguments.
     if(auto original=renderLevelOriginal.load(std::memory_order_acquire)){
         original(renderer,screen,frameInfo);
-        if(renderLevelDepth==1){
-            std::uintptr_t playerRenderer=0,dimension=0;
+        if(captureRequested()&&renderLevelDepth==1&&!clientWorldAuthority.load(std::memory_order_acquire)){
+            std::uintptr_t playerRenderer=0,dimension=0,region=0;
             if(screen&&nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(renderer),0x430,&playerRenderer,sizeof(playerRenderer))&&
                nativecamera::readSelf(playerRenderer,0x968,&dimension,sizeof(dimension))&&dimension){
-                currentDimension.store(dimension,std::memory_order_release);
-                nativematerial::registry.worldChanged(reinterpret_cast<std::uintptr_t>(renderer),dimension);
-                serviceMaterialQueries(playerRenderer);
-            }else{
-                currentDimension.store(0,std::memory_order_release);
-                nativematerial::registry.worldChanged(0,0);
+                std::lock_guard lock(worldIdentityMu);
+                if(!clientWorldAuthority.load(std::memory_order_relaxed)){
+                    currentDimension.store(dimension,std::memory_order_release);
+                    nativematerial::registry.worldChanged(reinterpret_cast<std::uintptr_t>(renderer),dimension);
+                    if(nativecamera::readSelf(playerRenderer,0x958,&region,sizeof(region))&&region)
+                        serviceMaterialQueries(region);
+                }
             }
+            // A transient invalid RenderLevel argument is not proof of a
+            // world transition. The client callback owns unload/reset.
         }
         if(captureRequested()&&renderLevelDepth==1){
             camera::Vec eye{};
@@ -1634,10 +1667,11 @@ static void installEnvironmentHook(bedrockbuild::Evidence const& e){
     getBiomeForLookup.store(reinterpret_cast<GetBiomeFn>(biome),std::memory_order_release);
     shaderdiagnostics::record("Native biome",biome?"Unique biome getter resolved":"Biome getter unavailable");
     auto ticks=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? 91 55 D0 3B D5 ? ? ? F9 ? ? ? F8 ? ? ? F9 ? ? ? F9 00 01 3F D6 ? ? ? F9");
-    if(!ticks||!e.clientUpdateAddress||!e.localPlayerAddress||!e.dimensionIdAddress||
-       !e.timeOfDayAddress||!e.rainLevelAddress||!e.lightningLevelAddress){
-        shaderdiagnostics::record("Native celestial inputs","Exact-build world getter unavailable");return;
+    if(!e.clientUpdateAddress||!e.localPlayerAddress||!e.dimensionIdAddress){
+        shaderdiagnostics::record("Native world inputs","Exact-build client/player getter unavailable");return;
     }
+    if(!ticks||!e.timeOfDayAddress||!e.rainLevelAddress||!e.lightningLevelAddress)
+        shaderdiagnostics::record("Native celestial inputs","Incomplete optional time/weather getters; client world and camera still enabled");
     worldGetters={reinterpret_cast<decltype(worldGetters.player)>(e.localPlayerAddress),
         reinterpret_cast<decltype(worldGetters.dimensionId)>(e.dimensionIdAddress),
         reinterpret_cast<decltype(worldGetters.ticks)>(ticks),
@@ -1649,7 +1683,7 @@ static void installEnvironmentHook(bedrockbuild::Evidence const& e){
         if(trampoline){
             clientUpdateOriginal.store(reinterpret_cast<ClientUpdateFn>(trampoline),std::memory_order_release);
             clientUpdateTarget=target;
-            shaderdiagnostics::record("Native celestial inputs","Time/weather sampling installed on exact game build");return;
+            shaderdiagnostics::record("Native world inputs","Client world, camera and available environment getters installed on exact build");return;
         }
         pl::memory::unhook(target,reinterpret_cast<void*>(clientUpdateObserver));
     }
@@ -1738,8 +1772,10 @@ bool install(){
 }
 
 void uninstallRenderLevelObserver(){
-    cameraMailbox.clear();
-    nativematerial::registry.worldChanged(0,0);
+    cameraMailbox.clear();clientCameraMailbox.clear();
+    {std::lock_guard worldLock(worldIdentityMu);
+     clientWorldAuthority.store(false,std::memory_order_release);
+     nativematerial::registry.worldChanged(0,0);}
     std::lock_guard lock(installMu);
     auto remove=[&](void*& target,auto detour,auto& original){
         if(target&&pl::memory::unhook(target,reinterpret_cast<void*>(detour))){
@@ -1833,6 +1869,9 @@ PresentGuard::PresentGuard(){
             " noCapture="+std::to_string(environmentNoCapture.load())+" noPlayer="+std::to_string(environmentNoPlayer.load())+
             " wrongDimension="+std::to_string(environmentWrongDimension.load())+
             " readFailed="+std::to_string(environmentReadFailures.load())+" invalid="+std::to_string(environmentInvalid.load());
+        current+="\nNative world source: clientAuthority="+std::to_string(clientWorldAuthority.load())+
+            " clientWorldSamples="+std::to_string(clientWorldSamples.load())+
+            " materialQueriesServiced="+std::to_string(materialQueriesServiced.load());
         current+="\nNative mesher source: builders="+std::to_string(meshBuildCalls.load())+
             " blocks="+std::to_string(tessBlockCalls.load())+" capturedVertices="+std::to_string(tessVertexCalls.load())+
             " invalidCell="+std::to_string(tessCellFailures.load())+" missingName="+std::to_string(tessNameFailures.load())+
