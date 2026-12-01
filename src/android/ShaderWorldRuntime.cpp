@@ -330,6 +330,9 @@ struct NativeFrameTransaction {
     struct Span {unsigned phase,sequence;std::size_t first,count;};
     std::vector<Span> asyncSpans;
     const asynccommands::Command* activeCommand=nullptr;
+    struct Armed {std::uint64_t id,revision;OptLeviAsyncDrawV1 expected;};
+    std::optional<Armed> armed;
+    std::unordered_map<std::uint64_t,std::uint64_t> packedRevisions;
 };
 NativeFrameTransaction nativeFrame;
 bool phaseOpen(unsigned phase){
@@ -369,7 +372,7 @@ bool nativeFrameMatches(std::uint64_t token){
 }
 void invalidateNativeFrame(){
     nativeFrame.failed=true;
-    nativeFrame.activeCommand=nullptr;nativeFrame.scene={};releaseNativeSurfaceMeshes();
+    nativeFrame.activeCommand=nullptr;nativeFrame.armed.reset();nativeFrame.scene={};releaseNativeSurfaceMeshes();
 }
 float frameTime=0,frameDelta=0;
 bool frameClockReady=false;
@@ -2687,9 +2690,9 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
 
 bool capturePackedTerrainQuads(PackedTerrainSource const& source,
     std::vector<TerrainFaceMetadata> const& metadata,
-    std::vector<TerrainQuad>& output,std::string& error){
+    std::vector<TerrainQuad>& output,std::string& error,bool uploadOnly){
     std::vector<std::array<mesh::NativeVertex,4>> faces;
-    if(!readPackedTerrainFaces(source,metadata.size(),faces,error))return false;
+    if(!readPackedTerrainFaces(source,metadata.size(),faces,error,uploadOnly))return false;
     std::vector<TerrainQuad> result;
     result.reserve(faces.size());
     for(std::size_t i=0;i<faces.size();++i){
@@ -2876,7 +2879,7 @@ bool preparePackedTerrainDraw(unsigned nativeProgram,PackedTerrainSource const& 
     if(it!=terrainMeshes.end())token=it->token;
     else {
         std::vector<TerrainQuad> faces;
-        if(!capturePackedTerrainQuads(source,metadata,faces,error)||
+        if(!capturePackedTerrainQuads(source,metadata,faces,error,nativeFrame.async.has_value())||
            !prepareTerrainMesh(batchKey,revision,faces,token,error))return false;
     }
     result.terrainMesh=token;
@@ -3839,6 +3842,8 @@ bool submitBoundPackedTerrainBatch(std::uint64_t token,NativeWorldPhase phase,
     if(!phaseOpen(unsigned(phase))||
        indexCount<=0||indexCount%6||indexCount>16384*6)
         return fail("Invalid bound terrain phase or topology");
+    auto [revisionIt,inserted]=nativeFrame.packedRevisions.emplace(batchKey,revision);
+    if(!inserted&&revisionIt->second!=revision)return fail("Conflicting packed mesh revisions inside one frame");
     auto cached=std::find_if(terrainMeshes.begin(),terrainMeshes.end(),
         [&](auto const& m){return m.key==batchKey&&m.revision==revision;});
     if((cached!=terrainMeshes.end()&&cached->count!=indexCount)||
@@ -4686,12 +4691,13 @@ int asyncAttach(uint64_t ticket,int32_t width,int32_t height,const float* fog,ui
 template<class Submit>
 int asyncSubmit(uint64_t token,uint64_t id,uint64_t revision,unsigned kind,const char* program,Submit&& submit){
     int ok=providerCall([&]{
-        if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||!nativeFrame.async||nativeFrame.activeCommand||
+        if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||!nativeFrame.async||nativeFrame.activeCommand||nativeFrame.armed||
            nativeFrame.async->world!=shaderbridge::nativematerial::registry.activeGeneration())
             return providerReject("Async frame expired or world changed");
         std::string name;
-        if(kind!=OPTLEVI_ASYNC_BOUND_SURFACE&&!providerString(program,64,name))return providerReject("Missing async program identity");
-        auto* command=nativeFrame.async->claim(id,revision,kind,kind==OPTLEVI_ASYNC_BOUND_SURFACE?nullptr:&name);
+        const bool owned=kind==OPTLEVI_ASYNC_BOUND_SURFACE||kind==OPTLEVI_ASYNC_BOUND_PACKED;
+        if(!owned&&!providerString(program,64,name))return providerReject("Missing async program identity");
+        auto* command=nativeFrame.async->claim(id,revision,kind,owned?nullptr:&name);
         if(!command)return providerReject("Unmatched async command identity/revision");
         auto phase=command->phase;auto first=phaseSize(phase);
         nativeFrame.activeCommand=command;
@@ -4729,10 +4735,47 @@ int asyncSurface(uint64_t token,uint64_t id,uint64_t revision,OptLeviSurfaceDraw
         return abiSurface(token,c.phase,in)!=0;
     });
 }
+int asyncBoundPacked(uint64_t token,uint64_t id,uint64_t revision,OptLeviAsyncDrawV1 const* in){
+    return asyncSubmit(token,id,revision,OPTLEVI_ASYNC_BOUND_PACKED,nullptr,[&](asynccommands::Command const& c){
+        if(!in||in->struct_size!=sizeof(*in)||!c.packed||!in->native_program||!in->index_type||
+           in->instances!=1||in->count<=0||in->count%6)return providerReject("Invalid native packed command");
+        std::vector<OptLeviFaceV1> faces;std::vector<std::vector<OptLeviPropertyV1>> properties;
+        std::vector<OptLeviSamplerV1> samplers;std::vector<OptLeviUniformV1> uniforms;
+        auto draw=c.packed->bind(c.program,*in,faces,properties,samplers,uniforms);
+        auto attrib=[&](char const* name,uint32_t& out){
+            auto loc=glGetAttribLocation(in->native_program,name);
+            if(loc<0)return false;out=uint32_t(loc);return true;
+        };
+        if(!attrib("a_position",draw.position)||!attrib("a_color0",draw.color)||
+           !attrib("a_texcoord0",draw.uv)||!attrib("a_texcoord1",draw.light))
+            return providerReject("Native packed command attributes unavailable");
+        return abiSubmit(token,c.phase,&draw)!=0;
+    });
+}
+int asyncArm(uint64_t token,uint64_t id,uint64_t revision,OptLeviAsyncDrawV1 const* expected){
+    int ok=providerCall([&]{
+        if(!expected||expected->struct_size!=sizeof(*expected)||!expected->native_program||
+           expected->count<=0||expected->count%3||expected->instances<1||expected->first<0||
+           expected->index_offset>UINTPTR_MAX||!nativeFrameMatches(token)||nativeFrame.failed||
+           nativeFrame.finished||!nativeFrame.async||nativeFrame.armed||nativeFrame.activeCommand)
+            return providerReject("Invalid native executor arm");
+        auto it=nativeFrame.async->commands.find(id);
+        if(it==nativeFrame.async->commands.end()||it->second.consumed||it->second.revision!=revision||
+           (it->second.kind!=OPTLEVI_ASYNC_BOUND_SURFACE&&it->second.kind!=OPTLEVI_ASYNC_BOUND_PACKED))
+            return providerReject("Native executor command identity unavailable");
+        nativeFrame.armed=NativeFrameTransaction::Armed{id,revision,*expected};return true;
+    });
+    if(!ok)abortNativeWorldFrame(token);
+    return ok;
+}
+int asyncCancelDraw(uint64_t token){
+    return providerCall([&]{return (nativeFrameMatches(token)&&nativeFrame.armed&&abortNativeWorldFrame(token))||
+        providerReject("No armed native command to cancel");});
+}
 int asyncFinish(uint64_t token,uint32_t fbo){
     int ok=providerCall([&]{
         if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||!nativeFrame.async||
-           nativeFrame.activeCommand||!nativeFrame.async->complete()||
+           nativeFrame.activeCommand||nativeFrame.armed||!nativeFrame.async->complete()||
            nativeFrame.async->world!=shaderbridge::nativematerial::registry.activeGeneration())
             return providerReject("Incomplete or stale async world frame");
         auto& s=nativeFrame.scene;
@@ -4760,6 +4803,7 @@ int abiRelease(uint64_t key,uint64_t revision){
     return providerCall([&]{
         if(eglGetCurrentContext()==EGL_NO_CONTEXT||eglGetCurrentContext()!=context||
            eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface)return providerReject("Invalid release context");
+        if(nativeFrame.token&&!nativeFrame.finished&&!nativeFrame.failed)return providerReject("Cannot release a batch during an active native frame");
         auto it=std::find_if(terrainMeshes.begin(),terrainMeshes.end(),
             [&](auto const& m){return m.key==key&&m.revision==revision;});
         return (it!=terrainMeshes.end()&&releaseTerrainMesh(it->token))||providerReject("Unknown provider batch revision");
@@ -4770,6 +4814,28 @@ const OptLeviWorldApiV1 providerApi{1,sizeof(OptLeviWorldApiV1),abiBegin,abiCame
     abiSubmit,abiMapped,abiSeal,abiFinish,abiAbort,abiRelease,abiError};
 }
 }
+namespace modmenu::android::shaderworld {
+bool consumeArmedNativeDraw(unsigned program,unsigned mode,int count,int first,int instances,
+    unsigned indexType,std::uintptr_t offset,int baseVertex){
+    if(!nativeFrame.armed||!nativeFrameMatches(nativeFrame.token))return false;
+    auto armed=*nativeFrame.armed;nativeFrame.armed.reset();
+    const auto& e=armed.expected;const auto token=nativeFrame.token;
+    if(mode!=GL_TRIANGLES||program!=e.native_program||count!=e.count||first!=e.first||
+       instances!=e.instances||indexType!=e.index_type||offset!=e.index_offset||baseVertex!=e.base_vertex){
+        abortNativeWorldFrame(token);
+        shaderdiagnostics::record("Native async command","Armed command did not match intercepted GLES draw; vanilla preserved");
+        return true;
+    }
+    OptLeviAsyncDrawV1 actual{sizeof(actual),program,indexType,count,first,instances,baseVertex,offset};
+    const auto kind=nativeFrame.async->commands.at(armed.id).kind;
+    int ok=kind==OPTLEVI_ASYNC_BOUND_PACKED?asyncBoundPacked(token,armed.id,armed.revision,&actual):
+        asyncBound(token,armed.id,armed.revision,&actual);
+    if(!ok)shaderdiagnostics::record("Native async command",providerError+"; vanilla preserved");
+    return true;
+}
+}
+extern "C" int optlevi_async_arm_draw_v1(uint64_t token,uint64_t id,uint64_t rev,const OptLeviAsyncDrawV1* draw){return modmenu::android::shaderworld::asyncArm(token,id,rev,draw);}
+extern "C" int optlevi_async_cancel_draw_v1(uint64_t token){return modmenu::android::shaderworld::asyncCancelDraw(token);}
 extern "C" int optlevi_async_begin_v1(const uint32_t counts[5],uint64_t* ticket){return modmenu::android::shaderworld::asyncBegin(counts,ticket);}
 extern "C" int optlevi_async_record_v1(uint64_t ticket,const OptLeviAsyncCommandV1* command){return modmenu::android::shaderworld::asyncRecord(ticket,command);}
 extern "C" int optlevi_async_close_v1(uint64_t ticket){return modmenu::android::shaderworld::asyncClose(ticket);}

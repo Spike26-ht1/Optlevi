@@ -159,7 +159,7 @@ int optlevi_submit_bound_surface_v1(uint64_t token,uint32_t phase,const OptLeviB
 // Borrowed GPU resource contents must remain immutable until finish.
 enum OptLeviAsyncCommandKindV1 {
     OPTLEVI_ASYNC_PACKED=0, OPTLEVI_ASYNC_MAPPED=1,
-    OPTLEVI_ASYNC_SURFACE=2, OPTLEVI_ASYNC_BOUND_SURFACE=3
+    OPTLEVI_ASYNC_SURFACE=2, OPTLEVI_ASYNC_BOUND_SURFACE=3, OPTLEVI_ASYNC_BOUND_PACKED=4
 };
 typedef struct OptLeviAsyncCommandV1 {
     uint32_t struct_size,phase,kind,sequence;
@@ -169,6 +169,10 @@ typedef struct OptLeviAsyncCommandV1 {
     // producer. Native GL program, index/vertex draw fields are supplied at
     // consumption, never read from the producer thread.
     const OptLeviBoundSurfaceV1* bound_surface;
+    // Optional immutable block-state and per-face terrain contract for a
+    // native indexed draw. The renderer supplies actual GL program, index
+    // format, count, base vertex and offset when executing this command.
+    const OptLeviPackedDrawV1* bound_packed;
 } OptLeviAsyncCommandV1;
 typedef struct OptLeviAsyncDrawV1 {
     uint32_t struct_size,native_program,index_type;
@@ -189,6 +193,12 @@ OPTLEVI_ASYNC_EXPORT int optlevi_async_submit_bound_v1(uint64_t token,uint64_t c
 OPTLEVI_ASYNC_EXPORT int optlevi_async_submit_packed_v1(uint64_t token,uint64_t command_id,uint64_t material_revision,const OptLeviPackedDrawV1* draw);
 OPTLEVI_ASYNC_EXPORT int optlevi_async_submit_mapped_v1(uint64_t token,uint64_t command_id,uint64_t material_revision,const OptLeviMappedDrawV1* draw);
 OPTLEVI_ASYNC_EXPORT int optlevi_async_submit_surface_v1(uint64_t token,uint64_t command_id,uint64_t material_revision,const OptLeviSurfaceDrawV1* draw);
+// Native executor arms precisely one upcoming triangle draw after binding
+// its program/VAO. Expected fields come from that command, and OptLevi's
+// intercepted GLES draw must agree before consuming the manifest entry.
+// The arm is on the render thread only. Cancel aborts an incomplete frame.
+OPTLEVI_ASYNC_EXPORT int optlevi_async_arm_draw_v1(uint64_t token,uint64_t command_id,uint64_t material_revision,const OptLeviAsyncDrawV1* expected);
+OPTLEVI_ASYNC_EXPORT int optlevi_async_cancel_draw_v1(uint64_t token);
 OPTLEVI_ASYNC_EXPORT int optlevi_async_finish_v1(uint64_t token,uint32_t verified_pre_hud_fbo);
 #undef OPTLEVI_ASYNC_EXPORT
 

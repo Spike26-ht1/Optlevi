@@ -364,7 +364,10 @@ in vec4 v;out vec4 color;void main(){color=v;}
         OptLeviAsyncDrawV1 actual{sizeof(actual),native,0,3,0,2,0,0};
         // Commands execute in reverse producer sequence. The Java frame
         // reorders spans, retaining the per-command instance order.
-        if(!optlevi_async_submit_bound_v1(token,102,9,&actual)||!optlevi_async_submit_bound_v1(token,101,9,&actual))
+        if(!optlevi_async_arm_draw_v1(token,102,9,&actual)||
+           !consumeArmedNativeDraw(native,GL_TRIANGLES,3,0,2,0,0,0)||nativeFrame.failed||
+           !optlevi_async_arm_draw_v1(token,101,9,&actual)||
+           !consumeArmedNativeDraw(native,GL_TRIANGLES,3,0,2,0,0,0)||nativeFrame.failed)
             return finish(false);
         if(nativeFrame.asyncSpans.size()!=2||nativeFrame.asyncSpans[0].sequence!=1||
            nativeFrame.asyncSpans[1].sequence!=0){error="Async arrival order not captured";return finish(false);}

@@ -62,6 +62,19 @@ int main(){
         assert(mailbox.begin(7,{0,0,1,0,0},ticket));
         command.phase=2;command.sequence=0;assert(mailbox.record(ticket,command)&&mailbox.close(ticket));
         assert(!mailbox.take(ticket,8));
+        // Producer's packed block-state data is copied before it goes away.
+        assert(mailbox.begin(7,{0,0,1,0,0},ticket));
+        char block[]="minecraft:oak_log",key[]="axis",value[]="y";
+        OptLeviPropertyV1 property{key,value};
+        OptLeviFaceV1 face{block,&property,1,{0.5f,0.5f,0.5f}};
+        OptLeviPackedDrawV1 packed{};packed.struct_size=sizeof(packed);packed.batch_key=1;packed.revision=2;
+        packed.faces=&face;packed.face_count=1;
+        OptLeviAsyncCommandV1 terrain{sizeof(terrain),2,OPTLEVI_ASYNC_BOUND_PACKED,0,104,2,"gbuffers_terrain",nullptr,&packed};
+        assert(mailbox.record(ticket,terrain)&&mailbox.close(ticket));
+        block[0]='X';value[0]='x';
+        auto terrainFrame=mailbox.take(ticket,7);assert(terrainFrame);
+        auto* t=terrainFrame->claim(104,2,OPTLEVI_ASYNC_BOUND_PACKED);assert(t&&t->packed);
+        assert(t->packed->faces[0].block=="minecraft:oak_log"&&t->packed->faces[0].states[0].second=="y");
     }
     {
         namespace rs=modmenu::android::shaderbridge::renderscope;

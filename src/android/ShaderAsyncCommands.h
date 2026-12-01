@@ -62,11 +62,67 @@ struct OwnedBound {
         return out;
     }
 };
+struct OwnedPacked {
+    OptLeviPackedDrawV1 value{};
+    struct Face {std::string block;std::vector<std::pair<std::string,std::string>> states;std::array<float,3> center{};};
+    std::vector<Face> faces;
+    OwnedBound bindings;
+    bool copy(OptLeviPackedDrawV1 const& in,std::size_t& bytes){
+        if(in.struct_size!=sizeof(in)||!in.batch_key||!in.revision||
+           in.face_count>16384||(in.face_count&&!in.faces)||in.light_component>1||in.has_chunk_origin>1)return false;
+        value=in;
+        value.java_program=nullptr;value.faces=nullptr;value.samplers=nullptr;value.uniforms=nullptr;
+        value.native_program=value.index_type=0;value.index_count=value.base_vertex=0;value.index_offset=0;
+        // Attribute locations belong to the consumer's reflected GL program.
+        value.position=value.color=value.uv=value.light=0;
+        OptLeviBoundSurfaceV1 common{};
+        common.struct_size=sizeof(common);common.attributes=OPTLEVI_SURFACE_POSITION;
+        common.samplers=in.samplers;common.sampler_count=in.sampler_count;
+        common.uniforms=in.uniforms;common.uniform_count=in.uniform_count;
+        if(!bindings.copy(common,bytes))return false;
+        bytes+=sizeof(in);faces.reserve(in.face_count);
+        for(unsigned i=0;i<in.face_count;++i){
+            auto const& f=in.faces[i];Face face;
+            if(!copyString(f.block,256,face.block)||f.property_count>32||(f.property_count&&!f.properties))return false;
+            bytes+=sizeof(face)+face.block.size();
+            std::copy_n(f.center,3,face.center.begin());
+            for(unsigned j=0;j<f.property_count;++j){
+                std::string key,value;
+                if(!copyString(f.properties[j].name,127,key)||!copyString(f.properties[j].value,127,value)||
+                   std::any_of(face.states.begin(),face.states.end(),[&](auto const& s){return s.first==key;}))return false;
+                bytes+=sizeof(std::pair<std::string,std::string>)+key.size()+value.size();
+                if(bytes>maxPayload)return false;
+                face.states.emplace_back(std::move(key),std::move(value));
+            }
+            if(bytes>maxPayload)return false;
+            faces.push_back(std::move(face));
+        }
+        return true;
+    }
+    OptLeviPackedDrawV1 bind(std::string const& program,OptLeviAsyncDrawV1 const& draw,
+        std::vector<OptLeviFaceV1>& f,std::vector<std::vector<OptLeviPropertyV1>>& states,
+        std::vector<OptLeviSamplerV1>& s,std::vector<OptLeviUniformV1>& u)const{
+        auto out=value;
+        states.resize(faces.size());f.reserve(faces.size());
+        for(std::size_t i=0;i<faces.size();++i){
+            auto const& x=faces[i];auto& st=states[i];
+            for(auto const& [k,v]:x.states)st.push_back({k.c_str(),v.c_str()});
+            OptLeviFaceV1 face{};face.block=x.block.c_str();face.properties=st.data();face.property_count=std::uint32_t(st.size());
+            std::copy(x.center.begin(),x.center.end(),face.center);f.push_back(face);
+        }
+        auto common=bindings.bind(program,draw,s,u);
+        out.java_program=program.c_str();out.faces=f.data();out.samplers=common.samplers;out.uniforms=common.uniforms;
+        out.native_program=draw.native_program;out.index_type=draw.index_type;out.index_count=draw.count;
+        out.base_vertex=draw.base_vertex;out.index_offset=draw.index_offset;
+        return out;
+    }
+};
 struct Command {
     std::uint64_t id=0,revision=0;
     unsigned phase=0,kind=0,sequence=0;
     std::string program;
     std::optional<OwnedBound> bound;
+    std::optional<OwnedPacked> packed;
     bool consumed=false;
 };
 struct Frame {
@@ -104,14 +160,21 @@ public:
     }
     bool record(std::uint64_t ticket,OptLeviAsyncCommandV1 const& in){
         if(in.struct_size!=sizeof(in)||!in.command_id||!in.material_revision||in.phase>=5||
-           in.kind>OPTLEVI_ASYNC_BOUND_SURFACE||
-           bool(in.bound_surface)!=(in.kind==OPTLEVI_ASYNC_BOUND_SURFACE))return false;
+           in.kind>OPTLEVI_ASYNC_BOUND_PACKED||
+           bool(in.bound_surface)!=(in.kind==OPTLEVI_ASYNC_BOUND_SURFACE)||
+           bool(in.bound_packed)!=(in.kind==OPTLEVI_ASYNC_BOUND_PACKED))return false;
         Command c;c.id=in.command_id;c.revision=in.material_revision;c.phase=in.phase;c.kind=in.kind;c.sequence=in.sequence;
         if(!copyString(in.java_program,64,c.program))return false;
         std::size_t bytes=sizeof(c)+c.program.size();
         if(in.bound_surface){
             std::size_t extra=0;c.bound.emplace();
             if(!c.bound->copy(*in.bound_surface,extra)||extra>maxPayload-bytes)return false;
+            bytes+=extra;
+        }
+        if(in.bound_packed){
+            std::size_t extra=0;c.packed.emplace();
+            if(!c.packed->copy(*in.bound_packed,extra)||extra>maxPayload-bytes||
+               in.bound_packed->revision!=in.material_revision)return false;
             bytes+=extra;
         }
         std::lock_guard lock(mu);

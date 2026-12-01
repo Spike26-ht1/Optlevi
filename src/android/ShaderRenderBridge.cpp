@@ -1236,6 +1236,11 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                 frame.trace.add({TraceKind::Draw,unsigned(p),unsigned(fbo),evidence.mode,evidence.variant});
             }else frame.trace.omit();
             captureBeforeDraw(evidence,p);
+            // The native executor supplies a verified manifest identity;
+            // the actual hooked GLES call supplies the bound draw arguments.
+            // A mismatch aborts only OptLevi's transaction, never vanilla.
+            consumeArmedNativeDraw(GLuint(std::max(0,p)),evidence.mode,evidence.count,evidence.first,
+                evidence.instances,evidence.indexed?evidence.indexType:0,evidence.indexOffset,evidence.baseVertex);
             if(renderLevelDepth>0)
                 renderLevelDraws.fetch_add(1,std::memory_order_relaxed);
             if(renderStageDepth>0)

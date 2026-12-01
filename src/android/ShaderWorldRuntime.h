@@ -223,7 +223,7 @@ struct TerrainFaceMetadata {
 bool assembleIndexedTerrainQuads(std::vector<mesh::NativeVertex> const& vertices,
     std::vector<std::uint32_t> const& indices,int baseVertex,
     std::vector<TerrainFaceMetadata> const& metadata,
-    std::vector<TerrainQuad>& output,std::string& error);
+    std::vector<TerrainQuad>& output,std::string& error,bool uploadOnly=false);
 // A verified packed RenderChunk draw, not an arbitrary native VAO.
 // Attribute locations refer to the currently bound native VAO. The adapter
 // supplies the verified packed-light component and affine coordinate mapping.
@@ -339,6 +339,10 @@ bool submitBoundPackedTerrainBatch(std::uint64_t token,NativeWorldPhase phase,
 bool sealNativeWorldPhase(std::uint64_t token,NativeWorldPhase phase,std::string& error);
 bool finishNativeWorldFrame(std::uint64_t token,unsigned verifiedPreHudFramebuffer,std::string& error);
 bool abortNativeWorldFrame(std::uint64_t token);
+// Actual GLES hook dispatch; returns true when an armed command was consumed
+// or rejected. A missing arm is ordinary vanilla drawing.
+bool consumeArmedNativeDraw(unsigned program,unsigned mode,int count,int first,int instances,
+    unsigned indexType,std::uintptr_t offset,int baseVertex);
 void beforeSwap(int width,int height);
 void stop();
 } // namespace modmenu::android::shaderworld
