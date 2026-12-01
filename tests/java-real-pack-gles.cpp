@@ -193,6 +193,38 @@ static bool testObservedSnapshots(std::string& error){
     std::cout<<"Native buffer snapshot regression: deferred index + vertex copies, stale rejection, CPU upload cache hit OK\n";
     error.clear();return finish(true);
 }
+// Regression for the observed-path immutable GPU mesh cache. The fixture
+// passes real translated data, never uses a native GL name as identity.
+static bool testObservedMeshCache(std::string& error){
+    mesh::JavaVertex a{},b{},c{},d{};
+    a.position={0,0,0,1};b.position={1,0,0,1};c.position={1,1,0,1};d.position={0,1,0,1};
+    std::vector<mesh::JavaVertex> vertices{a,b,c,d};
+    const std::vector<std::uint32_t> indices{0,1,2,0,2,3};
+    CachedTerrainMesh first{},same{},changed{},maskChange{};
+    bool retained=false;
+    auto fail=[&](const char* reason){error=reason;clearTerrainMeshes(true);return false;};
+    if(!acquireObservedMesh(vertices,indices,0x1ff,1,first,retained,error)||!retained)
+        return fail("Initial observed mesh was not retained");
+    if(!acquireObservedMesh(vertices,indices,0x1ff,2,same,retained,error)||
+       !retained||first.vao!=same.vao||observedMeshHits!=1)
+        return fail("Unchanged translated geometry was uploaded again");
+    vertices[0].entity[0]=123.0f;
+    if(!acquireObservedMesh(vertices,indices,0x1ff,2,changed,retained,error)||
+       !retained||changed.vao==first.vao)
+        return fail("Changed material reused stale geometry");
+    if(!acquireObservedMesh(vertices,indices,0xdf,2,maskChange,retained,error)||
+       !retained||maskChange.vao==changed.vao)
+        return fail("Different attribute mask reused incompatible VAO");
+    if(observedMeshCache.size()!=3||observedMeshMisses!=3||
+       observedMeshCacheBytes!=terrainMeshBytes||!glIsVertexArray(first.vao))
+        return fail("Observed mesh cache accounting or frame pinning failed");
+    clearTerrainMeshes(true);
+    if(observedMeshCacheBytes||terrainMeshBytes||!observedMeshCache.empty()||
+       glIsVertexArray(first.vao)||glIsVertexArray(changed.vao))
+        return fail("Observed mesh resources survived invalidation");
+    std::cout<<"Observed GPU mesh cache: reuse, material/mask invalidation, cleanup OK\n";
+    return true;
+}
 int main(int argc,char** argv){
     if(argc!=3&&argc!=4)return 2;
     bool drawFixture=argc==4&&std::string_view(argv[3])=="--draw-bsl";
@@ -262,6 +294,9 @@ int main(int argc,char** argv){
             std::cout<<" "<<name<<"("<<type<<","<<size<<")";
         }
         std::cout<<"\n";
+    }
+    if(drawFixture&&!failures&&!testObservedMeshCache(error)){
+        ++failures;std::cerr<<"Observed terrain mesh cache regression: "<<error<<"\n";
     }
     if(drawFixture&&!failures&&!testObservedSnapshots(error)){
         ++failures;std::cerr<<"Native asynchronous buffer regression: "<<error<<"\n";
