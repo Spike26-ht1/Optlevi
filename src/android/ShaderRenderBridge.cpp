@@ -403,6 +403,7 @@ thread_local unsigned drawNesting=0;
 thread_local unsigned buildProbeFrames=0;
 thread_local std::string latestBuildEvidence;
 thread_local bool exactBedrockBuild=false;
+thread_local std::chrono::steady_clock::time_point nextFullObservation{};
 
 void note(std::string const& message){
     if(frame.details.size()+message.size()<3500){
@@ -1806,7 +1807,10 @@ PresentGuard::PresentGuard(){
         GLint current=0;glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&current);
         if(GLuint(current)==frame.terrainFramebuffer)describeTerrainCandidate();
     }
-    if(captureRequested()&&frame.context==ctx&&frame.surface==surface){
+    const auto observationNow=std::chrono::steady_clock::now();
+    if(captureRequested()&&frame.context==ctx&&frame.surface==surface&&
+       observationNow>=nextFullObservation){
+        nextFullObservation=observationNow+std::chrono::seconds(2);
         std::string current="Native GLES hook entrypoints: "+std::to_string(hookCount.load())+
             "\nOuter hooked draws (all contexts, cumulative): "+std::to_string(outerDraws.load())+
             "\nDraws outside accepted context (cumulative): "+std::to_string(foreignDraws.load())+

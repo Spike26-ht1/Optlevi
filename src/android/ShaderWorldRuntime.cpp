@@ -2708,6 +2708,7 @@ struct TerrainReplayState {
     ObservedTerrainBuffers info;
     std::uint64_t bytes=0,queuedBytes=0;
     bool rejected=false,graph=false,executed=false,graphOk=false,livePresented=false;
+    bool depthMatchConfirmed=false;
     unsigned skipped=0,skippedFaces=0;
     shaderbridge::replaybudget::FrameBudget budget;
     bool prerequisiteRejected=false;
@@ -2720,7 +2721,35 @@ thread_local TerrainReplayState terrainReplay;
 // A single slow driver call cannot be interrupted safely. Back off on
 // later frames instead of repeating it on every native draw.
 thread_local unsigned observedCooldown=0;
+thread_local std::uint64_t replayFrameSerial=1;
+struct DepthMatchQuery {
+    EGLContext ctx=EGL_NO_CONTEXT;
+    GLuint name=0;
+    std::uint64_t serial=0;
+    unsigned age=0;
+};
+thread_local DepthMatchQuery pendingDepthMatch;
+void pollDepthMatch(){
+    auto& q=pendingDepthMatch;
+    if(!q.name)return;
+    if(q.ctx!=eglGetCurrentContext()){q={};return;}
+    GLuint available=0;
+    glGetQueryObjectuiv(q.name,GL_QUERY_RESULT_AVAILABLE,&available);
+    if(available){
+        GLuint passed=0;
+        glGetQueryObjectuiv(q.name,GL_QUERY_RESULT,&passed);
+        if(q.serial==replayFrameSerial){
+            terrainReplay.livePresented=passed!=0;
+            terrainReplay.depthMatchConfirmed=passed!=0;
+        }
+        shaderdiagnostics::record("Java depth coverage",passed?
+            "Native depth query confirmed matching shader samples":
+            "Native depth query found zero matching samples",true);
+    }
+    if(available||++q.age>120){glDeleteQueries(1,&q.name);q={};}
+}
 void releaseTerrainReplay(){
+    ++replayFrameSerial;
     auto& r=terrainReplay;
     if(r.ctx!=EGL_NO_CONTEXT&&r.ctx==eglGetCurrentContext()){
         if(r.fbo)glDeleteFramebuffers(1,&r.fbo);
@@ -2872,8 +2901,27 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
        std::abs(view[11])>1e-5f||std::abs(view[15]-1.0f)>1e-5f)return fail("Nonaffine terrain view");
     GeometryHandle g,shadow;
     const std::string programName=blended?"gbuffers_water":"gbuffers_terrain";
-    if(!acquireGeometryProgram(programName,g,error))return fail(error);
-    if(graph&&!acquireGeometryProgram("shadow",shadow,error))return fail(error);
+    if(!acquireGeometryProgram(programName,g,error)){
+        if(bounded)r.prerequisiteRejected=true;
+        return fail(error);
+    }
+    if(graph&&!acquireGeometryProgram("shadow",shadow,error)){
+        if(bounded)r.prerequisiteRejected=true;
+        return fail(error);
+    }
+    // Strict native mode must not read/upload batches for a pack whose
+    // active player-specific uniforms have not been sourced yet.
+    if(bounded&&!selectedSource.front().controlledWorldTest&&!r.info.batches){
+        for(auto name:{"relativeEyePosition","nightVision","blindness","darknessFactor",
+                       "darknessLightFactor","isEyeInWater","eyeBrightnessSmooth",
+                       "heldBlockLightValue","heldBlockLightValue2"}){
+            if((glGetUniformLocation(g.program,name)>=0||
+                glGetUniformLocation(shadow.program,name)>=0)&&!findWorldUniform(name)){
+                r.prerequisiteRejected=true;
+                return fail("Strict native mode waiting for "+std::string(name));
+            }
+        }
+    }
     // Real geometry can derive all of these attributes. Block IDs and block
     // centers are not inferred, and their VAO slots remain disabled.
     constexpr unsigned geometricMask=0xdfu;
@@ -3710,13 +3758,14 @@ bool presentObservedTerrainDepthMatched(unsigned framebuffer,int width,int heigh
         error="No current terrain graph for native depth boundary";return false;
     }
     {std::lock_guard lock(mu);if(pendingAction){error="Shader selection changed";return false;}}
-    GLint native=0,samples=0,bits=0,draw=0,viewport[4]{},activeQuery=0;
+    GLint native=0,samples=0,bits=0,draw=0,viewport[4]{},activeQuery=0,activeConservative=0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&native);
     glGetIntegerv(GL_SAMPLES,&samples);glGetIntegerv(GL_DEPTH_BITS,&bits);
     glGetIntegerv(GL_DRAW_BUFFER0,&draw);glGetIntegerv(GL_VIEWPORT,viewport);
     glGetQueryiv(GL_ANY_SAMPLES_PASSED,GL_CURRENT_QUERY,&activeQuery);
+    glGetQueryiv(GL_ANY_SAMPLES_PASSED_CONSERVATIVE,GL_CURRENT_QUERY,&activeConservative);
     GLfloat range[2]{};glGetFloatv(GL_DEPTH_RANGE,range);
-    if(unsigned(native)!=framebuffer||samples||bits!=24||activeQuery||
+    if(unsigned(native)!=framebuffer||samples||bits!=24||activeQuery||activeConservative||
        viewport[0]||viewport[1]||viewport[2]!=width||viewport[3]!=height||
        range[0]!=0||range[1]!=1||(framebuffer==0?draw!=GL_BACK:draw!=GL_COLOR_ATTACHMENT0)||
        glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE||
@@ -3764,7 +3813,8 @@ void main(){
     SavedState saved;
     GLint oldDepth=0;glGetIntegerv(GL_DEPTH_FUNC,&oldDepth);
     const bool polygon=glIsEnabled(GL_POLYGON_OFFSET_FILL),coverage=glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE);
-    GLuint query=0;glGenQueries(1,&query);
+    GLuint query=0;
+    if(!pendingDepthMatch.name)glGenQueries(1,&query);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,framebuffer);
     glViewport(0,0,width,height);
     glDisable(GL_SCISSOR_TEST);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
@@ -3777,16 +3827,20 @@ void main(){
     glUniform1i(glGetUniformLocation(depthMatchedProgram,"javaDepth"),0);
     glActiveTexture(GL_TEXTURE1);glBindSampler(1,0);glBindTexture(GL_TEXTURE_2D,outputTex);
     glUniform1i(glGetUniformLocation(depthMatchedProgram,"javaColor"),1);
-    bool ok=query&&glGetError()==GL_NO_ERROR;
-    GLuint passed=0;
+    bool ok=glGetError()==GL_NO_ERROR;
     if(ok){
-        glBeginQuery(GL_ANY_SAMPLES_PASSED,query);
-        if(glGetError()==GL_NO_ERROR){
-            glDrawArrays(GL_TRIANGLES,0,3);
-            glEndQuery(GL_ANY_SAMPLES_PASSED);
-            glGetQueryObjectuiv(query,GL_QUERY_RESULT,&passed);
-            ok=glGetError()==GL_NO_ERROR&&passed!=0;
-        }else ok=false;
+        bool measuring=false;
+        if(query){
+            glBeginQuery(GL_ANY_SAMPLES_PASSED,query);
+            measuring=glGetError()==GL_NO_ERROR;
+        }
+        glDrawArrays(GL_TRIANGLES,0,3);
+        if(measuring)glEndQuery(GL_ANY_SAMPLES_PASSED);
+        ok=glGetError()==GL_NO_ERROR;
+        if(ok&&measuring){
+            pendingDepthMatch={eglGetCurrentContext(),query,replayFrameSerial,0};
+            query=0; // poll only when result is available
+        }
     }
     if(query)glDeleteQueries(1,&query);
     glDepthFunc(GLenum(oldDepth));
@@ -3794,8 +3848,8 @@ void main(){
     if(coverage)glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     saved.restore();
     r.livePresented=ok;
-    if(!ok){error="No matching native terrain depth samples";return false;}
-    shaderdiagnostics::record("Java world test","Depth-matched actual Java terrain presented before native clear (partial scene)",true);
+    if(!ok){error="Native depth-match draw submission failed";return false;}
+    shaderdiagnostics::record("Java world test","Actual Java depth-matched draw submitted before native clear; sample coverage pending (partial scene)",true);
     error.clear();return true;
 }
 
@@ -3835,6 +3889,7 @@ void beforeSwap(int width,int height) {
     auto surface=eglGetCurrentSurface(EGL_DRAW);
     bm::mirror.beginFrame(reinterpret_cast<std::uintptr_t>(now),captureRequested());
     collectObservedBufferSnapshots(now);
+    pollDepthMatch();
     // The private, incomplete terrain stream is never presented at swap.
     // A future verified provider can consume it before this boundary.
     const unsigned directBatches=directTerrainRequested()&&terrainReplay.ctx==now&&
@@ -3843,6 +3898,7 @@ void beforeSwap(int width,int height) {
     const bool candidateGraph=terrainReplay.graph&&terrainReplay.ctx==now&&terrainReplay.surface==surface;
     bool candidateOk=terrainReplay.graphOk,previewOk=terrainReplay.livePresented;
     const bool liveTerrain=terrainReplay.livePresented;
+    const bool liveConfirmed=terrainReplay.depthMatchConfirmed;
     const bool testSelected=!selectedSource.empty()&&selectedSource.front().observedWorldTest;
     std::string candidateError;
     auto testStart=std::chrono::steady_clock::now();
@@ -3939,7 +3995,7 @@ void beforeSwap(int width,int height) {
                 renderMetrics.averageCpuMs=renderMetrics.presentedFrames==1?ms:renderMetrics.averageCpuMs*0.9f+ms*0.1f;
             }else ++renderMetrics.waitingFrames;
         }
-        statusMessage(previewOk,previewOk?(liveTerrain?"World Test native depth match (partial terrain; not full BSL): ":"World Test inset (partial terrain; not full BSL): ")+testCounts:
+        statusMessage(previewOk,previewOk?(liveTerrain?(liveConfirmed?"World Test native depth match (partial terrain; not full BSL): ":"World Test depth draw submitted (partial terrain; sample coverage pending): "):"World Test inset (partial terrain; not full BSL): ")+testCounts:
             "World Test waiting: "+(candidateError.empty()?std::string("enter Overworld and load fresh chunks"):candidateError)+
             "; vanilla preserved; "+testCounts);
         return;
