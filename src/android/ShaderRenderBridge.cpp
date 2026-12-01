@@ -63,6 +63,11 @@ std::atomic<GetBlockFn> getBlockForLookup{nullptr};
 std::atomic<GetPlainBlockFn> plainBlockForLookup{nullptr};
 std::atomic<GetBiomeFn> getBiomeForLookup{nullptr};
 std::atomic<unsigned> cameraSamples{0},environmentSamples{0};
+std::atomic<unsigned> cameraAttempts{0},cameraNoScreen{0},cameraReadFailures{0};
+std::atomic<unsigned> environmentCalls{0},environmentNoCapture{0},environmentNoPlayer{0},
+    environmentWrongDimension{0},environmentReadFailures{0},environmentInvalid{0};
+std::atomic<unsigned> meshBuildCalls{0},tessBlockCalls{0},tessVertexCalls{0},
+    tessCellFailures{0},tessNameFailures{0},tessAcceptedBlocks{0};
 // Only query live world objects on the world callback thread, after the
 // original call. Region/chunk getter offsets are from Immersive Storms.
 void serviceMaterialQueries(std::uintptr_t renderer){
@@ -138,15 +143,17 @@ struct WorldGetters {
 } worldGetters;
 bool clientUpdateObserver(void* client,bool a,bool b){
     auto original=clientUpdateOriginal.load(std::memory_order_acquire);if(!original)return false;
+    environmentCalls.fetch_add(1,std::memory_order_relaxed);
     bool result=original(client,a,b);
-    if(!captureRequested()||!client){environmentMailbox.clear();return result;}
+    if(!captureRequested()||!client){++environmentNoCapture;environmentMailbox.clear();return result;}
     auto player=worldGetters.player(client);
-    if(!player||worldGetters.dimensionId(player)!=0){environmentMailbox.clear();return result;}
+    if(!player){++environmentNoPlayer;environmentMailbox.clear();return result;}
+    if(worldGetters.dimensionId(player)!=0){++environmentWrongDimension;environmentMailbox.clear();return result;}
     std::uintptr_t level=0,dimension=0,weather=0;
     if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1f0,&level,sizeof(level))||
        !nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1e0,&dimension,sizeof(dimension))||
        !nativecamera::readSelf(dimension,0x1b8,&weather,sizeof(weather))||!level||!dimension||!weather){
-        environmentMailbox.clear();return result;
+        ++environmentReadFailures;environmentMailbox.clear();return result;
     }
     auto* d=reinterpret_cast<void*>(dimension);
     auto* w=reinterpret_cast<void*>(weather);
@@ -156,7 +163,7 @@ bool clientUpdateObserver(void* client,bool a,bool b){
         env.dimension=dimension;
         env.biome=samplePlayerBiome(player,dimension);
         environmentMailbox.publish(env);++environmentSamples;
-    }else environmentMailbox.clear();
+    }else{++environmentInvalid;environmentMailbox.clear();}
     return result;
 }
 using MeshBuildFn=void(*)(void*,void*,bool,std::int32_t,bool,const void*);
@@ -178,6 +185,7 @@ struct CapturedBlock {
 thread_local CapturedBlock* capturedBlock=nullptr;
 void meshBuildObserver(void* builder,void* result,bool a,std::int32_t b,bool c,const void* d){
     auto original=meshBuildOriginal.load(std::memory_order_acquire);if(!original)return;
+    meshBuildCalls.fetch_add(1,std::memory_order_relaxed);
     bool outer=meshBuildDepth++==0;
     if(outer){meshEntries.clear();meshGeneration=nativematerial::registry.generation();}
     original(builder,result,a,b,c,d);
@@ -190,16 +198,18 @@ void meshBuildObserver(void* builder,void* result,bool a,std::int32_t b,bool c,c
 bool tessBlockObserver(void* tess,void* meshTess,const void* block,const nativematerial::Cell* pos,
                        std::uint64_t faces,const void* extra){
     auto original=tessBlockOriginal.load(std::memory_order_acquire);if(!original)return false;
+    tessBlockCalls.fetch_add(1,std::memory_order_relaxed);
     if(!captureRequested()||capturedBlock||!meshTess||!pos||!block||
        meshEntries.size()>=8192)
         return original(tess,meshTess,block,pos,faces,extra);
     CapturedBlock observed;
     observed.tess=meshTess;
     if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(pos),0,&observed.entry.cell,sizeof(observed.entry.cell))||
-       !nativematerial::validCell(observed.entry.cell))
-        return original(tess,meshTess,block,pos,faces,extra);
+       !nativematerial::validCell(observed.entry.cell)){
+        tessCellFailures.fetch_add(1,std::memory_order_relaxed);return original(tess,meshTess,block,pos,faces,extra);
+    }
     observed.entry.name=nativematerial::blockName(block);
-    if(observed.entry.name.empty())return original(tess,meshTess,block,pos,faces,extra);
+    if(observed.entry.name.empty()){tessNameFailures.fetch_add(1,std::memory_order_relaxed);return original(tess,meshTess,block,pos,faces,extra);}
     auto generation=nativematerial::registry.generation();
     capturedBlock=&observed;
     bool ok=original(tess,meshTess,block,pos,faces,extra);
@@ -211,6 +221,7 @@ bool tessBlockObserver(void* tess,void* meshTess,const void* block,const nativem
             if(nativematerial::normalizeFace(raw,observed.entry.cell,face))observed.entry.faces.push_back(face);
         }
         if(!observed.entry.faces.empty()){
+            tessAcceptedBlocks.fetch_add(1,std::memory_order_relaxed);
             if(meshBuildDepth)meshEntries.push_back(std::move(observed.entry));
             else nativematerial::registry.submit(generation,{observed.entry});
         }
@@ -220,6 +231,7 @@ bool tessBlockObserver(void* tess,void* meshTess,const void* block,const nativem
 void tessVertexObserver(void* tess,float x,float y,float z){
     auto original=tessVertexOriginal.load(std::memory_order_acquire);if(!original)return;
     if(capturedBlock&&capturedBlock->tess==tess&&!capturedBlock->failed){
+        tessVertexCalls.fetch_add(1,std::memory_order_relaxed);
         auto& block=*capturedBlock;
         nativematerial::Vertex vertex;vertex.pos={x,y,z};
         if(block.count>=block.vertices.size()||
@@ -293,8 +305,10 @@ void renderLevelObserver(void* renderer,void* screen,void* frameInfo){
         }
         if(captureRequested()&&renderLevelDepth==1){
             camera::Vec eye{};
-            if(screen&&nativecamera::readRendererEye(renderer,eye)){cameraMailbox.publish(eye);++cameraSamples;}
-            else cameraMailbox.clear();
+            ++cameraAttempts;
+            if(!screen){++cameraNoScreen;cameraMailbox.clear();}
+            else if(nativecamera::readRendererEye(renderer,eye)){cameraMailbox.publish(eye);++cameraSamples;}
+            else{++cameraReadFailures;cameraMailbox.clear();}
         }else if(renderLevelDepth==1)cameraMailbox.clear();
     }
 }
@@ -1828,6 +1842,16 @@ PresentGuard::PresentGuard(){
             "; celestial samples="+std::to_string(environmentSamples.load())+
             "\nNative materials: "+nativematerial::registry.queryReport()+
             "\nNative geometry source: "+bm::mirror.report();
+        current+="\nNative camera source: attempts="+std::to_string(cameraAttempts.load())+
+            " noScreen="+std::to_string(cameraNoScreen.load())+" readFailed="+std::to_string(cameraReadFailures.load());
+        current+="\nNative celestial source: callbacks="+std::to_string(environmentCalls.load())+
+            " noCapture="+std::to_string(environmentNoCapture.load())+" noPlayer="+std::to_string(environmentNoPlayer.load())+
+            " wrongDimension="+std::to_string(environmentWrongDimension.load())+
+            " readFailed="+std::to_string(environmentReadFailures.load())+" invalid="+std::to_string(environmentInvalid.load());
+        current+="\nNative mesher source: builders="+std::to_string(meshBuildCalls.load())+
+            " blocks="+std::to_string(tessBlockCalls.load())+" capturedVertices="+std::to_string(tessVertexCalls.load())+
+            " invalidCell="+std::to_string(tessCellFailures.load())+" missingName="+std::to_string(tessNameFailures.load())+
+            " acceptedBlocks="+std::to_string(tessAcceptedBlocks.load());
         current+="\n"+worldThreadCorrelation.report();
         current+="\n"+frame.geometrySurvey.report();
         if(!frame.markerCount)current+="\nNo verified OptLevi phase-marker material was observed.";
