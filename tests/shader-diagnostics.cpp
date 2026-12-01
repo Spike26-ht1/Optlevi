@@ -52,6 +52,22 @@ int main(){
         assert((*mesh.value(*instance,0,0))[0]==0&&(*mesh.value(*instance,2,1))[0]==0);
         assert((*mesh.value(*instance,0,2))[0]==2&&(*mesh.value(*instance,2,3))[0]==2);
         assert(!mesh.value(*instance,0,4));
+        // Feed the recognized native vertex/color data into the surface
+        // mapper, preserving instance selection and explicit semantic flags.
+        namespace sw=modmenu::android::shaderworld;
+        OptLeviBoundSurfaceV1 contract{};
+        contract.struct_size=sizeof(contract);contract.attributes=OPTLEVI_SURFACE_POSITION|OPTLEVI_SURFACE_COLOR;
+        contract.uv_scale_offset[0]=contract.uv_scale_offset[1]=1;
+        std::vector<OptLeviSurfaceVertexV1> surfaceVertices;std::vector<std::uint32_t> surfaceIndices;
+        assert(sw::surface::fromLive(mesh,contract,2,surfaceVertices,surfaceIndices,error));
+        assert(surfaceVertices.size()==3&&surfaceVertices[1].position[0]==2&&surfaceVertices[1].color[1]==1);
+        contract.attributes|=OPTLEVI_SURFACE_LIGHT;
+        assert(!sw::surface::fromLive(mesh,contract,2,surfaceVertices,surfaceIndices,error));
+        std::vector<OptLeviSurfaceVertexV1> semantics(12);
+        semantics[7].block_light=9;semantics[7].sky_light=14;
+        contract.semantic_vertices=semantics.data();contract.semantic_count=12;
+        assert(sw::surface::fromLive(mesh,contract,2,surfaceVertices,surfaceIndices,error));
+        assert(surfaceVertices[1].block_light==9&&surfaceVertices[1].sky_light==14);
         draw.attributes.pop_back();draw.instances=1025;assert(!lm::decode(draw,reader,mesh,error));
         draw.instances=1;v[1].pos[0]=std::numeric_limits<float>::infinity();
         assert(!lm::decode(draw,reader,mesh,error));

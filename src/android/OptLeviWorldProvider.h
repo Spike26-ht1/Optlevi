@@ -119,6 +119,36 @@ __attribute__((visibility("default")))
 #endif
 int optlevi_submit_surface_v1(uint64_t token,uint32_t phase,const OptLeviSurfaceDrawV1* draw);
 
+// Bound surface extension: provider verifies program/phase and native
+// transform/UV semantics. Capture reads the currently bound VAO/EBO, not
+// caller-supplied position, color, normal or texture coordinate arrays.
+// Semantic vertices supply ONLY light/entity/mid-UV/tangent/mid-block,
+// in instance-major order over the full effective vertex span (including
+// gaps). Pass no semantic array if none of those attributes are requested.
+enum OptLeviBoundTransformV1 {
+    OPTLEVI_BOUND_MODEL=0, OPTLEVI_BOUND_BONES=1, OPTLEVI_BOUND_INSTANCE_COLUMNS=2
+};
+typedef struct OptLeviBoundSurfaceV1 {
+    uint32_t struct_size,native_program,index_type,attributes;
+    int32_t count,first,instances,base_vertex;
+    uint64_t index_offset;
+    uint32_t transform,packed_uv,use_frame_camera;
+    const char* java_program;
+    const OptLeviSurfaceVertexV1* semantic_vertices;
+    uint32_t semantic_count;
+    // Affine transform of decoded UV (scale.xy, offset.xy). Identity is
+    // {1,1,0,0}; provider supplies native UVAnimation semantics if applicable.
+    float uv_scale_offset[4];
+    const OptLeviSamplerV1* samplers;
+    uint32_t sampler_count;
+    const OptLeviUniformV1* uniforms;
+    uint32_t uniform_count;
+} OptLeviBoundSurfaceV1;
+#if defined(__GNUC__)
+__attribute__((visibility("default")))
+#endif
+int optlevi_submit_bound_surface_v1(uint64_t token,uint32_t phase,const OptLeviBoundSurfaceV1* draw);
+
 // A versioned observation-only draw event. This is not a renderer phase,
 // and it contains no block identity or valid scene attachment guarantee.
 typedef struct OptLeviNativeDrawV1 {

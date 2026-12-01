@@ -4524,6 +4524,76 @@ int abiSurface(uint64_t token,uint32_t phase,OptLeviSurfaceDrawV1 const* in){
     if(!ok)abortNativeWorldFrame(token);
     return ok;
 }
+// Read the actual reflected mat4 bone array element-by-element. A
+// successful glGetUniformLocation alone is not sufficient ABI evidence.
+bool boundBones(GLuint program,std::vector<float>& bones){
+    GLint count=0;glGetProgramiv(program,GL_ACTIVE_UNIFORMS,&count);
+    if(count<0||count>512)return false;
+    for(GLint i=0;i<count;++i){
+        GLchar name[128]{};GLsizei len=0;GLint size=0;GLenum type=0;
+        glGetActiveUniform(program,GLuint(i),sizeof(name),&len,&size,&type,name);
+        if(std::string_view(name)!="Bones[0]"&&std::string_view(name)!="Bones")continue;
+        if(type!=GL_FLOAT_MAT4||size<1||size>8)return false;
+        bones.resize(std::size_t(size)*16);
+        for(GLint k=0;k<size;++k){
+            auto element="Bones["+std::to_string(k)+"]";
+            auto loc=glGetUniformLocation(program,element.c_str());
+            if(loc<0)return false;
+            glGetUniformfv(program,loc,bones.data()+16*k);
+        }
+        return surface::finite(bones.data(),unsigned(bones.size()));
+    }
+    return false;
+}
+int abiBoundSurface(uint64_t token,uint32_t phase,OptLeviBoundSurfaceV1 const* in){
+    int ok=providerCall([&]{
+        OwnedGpuScope owned;
+        if(!in||in->struct_size!=sizeof(OptLeviBoundSurfaceV1)||phase>4||
+           !nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||phase!=nativeFrame.nextPhase||
+           in->instances<1||in->instances>64||in->transform>OPTLEVI_BOUND_INSTANCE_COLUMNS||
+           in->index_offset>UINTPTR_MAX||in->use_frame_camera>1||in->packed_uv>1||
+           (in->transform!=OPTLEVI_BOUND_INSTANCE_COLUMNS&&in->instances!=1))
+            return providerReject("Invalid bound native surface transaction");
+        // Caller supplies the verified semantic phase/program. Recognition
+        // reads real streams without inferring that semantic from GL names.
+        using Family=shaderbridge::materialcontract::Family;
+        shaderbridge::livemesh::Mesh mesh;
+        if(!recognizeNativeMesh(in->native_program,in->transform==OPTLEVI_BOUND_BONES?Family::Actor:Family::HandCandidate,
+            GL_TRIANGLES,in->count,in->first,in->instances,in->index_type,std::uintptr_t(in->index_offset),
+            in->base_vertex,mesh,providerError))return false;
+        if(mesh.vertexCount()*mesh.instances>65536||mesh.indices.size()*mesh.instances>196608)
+            return providerReject("Expanded instance geometry exceeds frame budget");
+        shaderbridge::camera::Matrix model{};
+        if(in->transform!=OPTLEVI_BOUND_INSTANCE_COLUMNS&&
+           !readNativeMatrix(in->native_program,"u_model[0]",model)&&
+           !readNativeMatrix(in->native_program,"u_model",model))
+            return providerReject("Missing native surface model matrix");
+        std::vector<float> bones;
+        if(in->transform==OPTLEVI_BOUND_BONES&&!boundBones(in->native_program,bones))
+            return providerReject("Missing reflected native bone matrices");
+        for(unsigned i=0;i<mesh.instances;++i){
+            if(in->transform==OPTLEVI_BOUND_INSTANCE_COLUMNS&&!surface::instanceMatrix(mesh,i,model))
+                return providerReject("Missing verified four-column native instance matrix");
+            std::vector<OptLeviSurfaceVertexV1> vertices;
+            std::vector<std::uint32_t> indices;
+            if(!surface::fromLive(mesh,*in,i,vertices,indices,providerError))return false;
+            OptLeviSurfaceDrawV1 draw{};
+            draw.struct_size=sizeof(draw);draw.attributes=in->attributes;
+            draw.java_program=in->java_program;draw.use_frame_camera=in->use_frame_camera;
+            draw.vertices=vertices.data();draw.vertex_count=uint32_t(vertices.size());
+            draw.indices=indices.data();draw.index_count=uint32_t(indices.size());
+            std::copy(model.begin(),model.end(),draw.model);
+            draw.bones=bones.empty()?nullptr:bones.data();draw.bone_count=uint32_t(bones.size()/16);
+            draw.native_program=in->native_program;draw.samplers=in->samplers;draw.sampler_count=in->sampler_count;
+            draw.uniforms=in->uniforms;draw.uniform_count=in->uniform_count;
+            // UVs have already been decoded and transformed by fromLive.
+            if(!abiSurface(token,phase,&draw))return false;
+        }
+        return true;
+    });
+    if(!ok)abortNativeWorldFrame(token);
+    return ok;
+}
 int abiSeal(uint64_t token,uint32_t phase){
     return providerCall([&]{
         return sealNativeWorldPhase(token,NativeWorldPhase(phase),providerError);
@@ -4548,6 +4618,9 @@ char const* abiError(){return providerError.c_str();}
 const OptLeviWorldApiV1 providerApi{1,sizeof(OptLeviWorldApiV1),abiBegin,abiCamera,abiUniforms,
     abiSubmit,abiMapped,abiSeal,abiFinish,abiAbort,abiRelease,abiError};
 }
+}
+extern "C" int optlevi_submit_bound_surface_v1(uint64_t token,uint32_t phase,const OptLeviBoundSurfaceV1* draw){
+    return modmenu::android::shaderworld::abiBoundSurface(token,phase,draw);
 }
 extern "C" int optlevi_submit_surface_v1(uint64_t token,uint32_t phase,const OptLeviSurfaceDrawV1* draw){
     return modmenu::android::shaderworld::abiSurface(token,phase,draw);
