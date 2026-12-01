@@ -828,9 +828,18 @@ void captureNativeJavaCamera(GLuint program){
             };
             if(player->observed){
                 if(!player->blindness)absent("blindness");
+                else if(player->fullBlindness){absent("blindness");values.back().floats[0]=1.0f;}
                 if(!player->nightVision&&!player->conduit)absent("nightVision");
+                else if(player->fullNightVision){absent("nightVision");values.back().floats[0]=1.0f;}
                 if(!player->darkness){absent("darknessFactor");absent("darknessLightFactor");}
             }
+            auto held=[&](char const* name,std::optional<int> light){
+                if(!light)return;
+                WorldUniform u;u.name=name;u.glType=GL_INT;u.ints[0]=*light;
+                values.push_back(u);
+            };
+            held("heldBlockLightValue",player->heldBlockLight);
+            held("heldBlockLightValue2",player->offhandBlockLight);
             if(player->hurtTicks){
                 WorldUniform u;u.name="is_hurt";u.glType=GL_BOOL;u.ints[0]=*player->hurtTicks>0;
                 values.push_back(u);

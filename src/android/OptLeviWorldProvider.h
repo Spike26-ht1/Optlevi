@@ -126,7 +126,8 @@ int optlevi_submit_surface_v1(uint64_t token,uint32_t phase,const OptLeviSurface
 // in instance-major order over the full effective vertex span (including
 // gaps). Pass no semantic array if none of those attributes are requested.
 enum OptLeviBoundTransformV1 {
-    OPTLEVI_BOUND_MODEL=0, OPTLEVI_BOUND_BONES=1, OPTLEVI_BOUND_INSTANCE_COLUMNS=2
+    OPTLEVI_BOUND_MODEL=0, OPTLEVI_BOUND_BONES=1, OPTLEVI_BOUND_INSTANCE_COLUMNS=2,
+    OPTLEVI_BOUND_INSTANCE_ROWS=3, OPTLEVI_BOUND_INSTANCE_ROWS_BONES=4
 };
 typedef struct OptLeviBoundSurfaceV1 {
     uint32_t struct_size,native_program,index_type,attributes;

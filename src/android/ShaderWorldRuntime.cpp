@@ -4550,40 +4550,72 @@ int abiBoundSurface(uint64_t token,uint32_t phase,OptLeviBoundSurfaceV1 const* i
         OwnedGpuScope owned;
         if(!in||in->struct_size!=sizeof(OptLeviBoundSurfaceV1)||phase>4||
            !nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished||phase!=nativeFrame.nextPhase||
-           in->instances<1||in->instances>64||in->transform>OPTLEVI_BOUND_INSTANCE_COLUMNS||
+           in->instances<1||in->instances>64||in->transform>OPTLEVI_BOUND_INSTANCE_ROWS_BONES||
            in->index_offset>UINTPTR_MAX||in->use_frame_camera>1||in->packed_uv>1||
-           (in->transform!=OPTLEVI_BOUND_INSTANCE_COLUMNS&&in->instances!=1))
+           (in->transform<OPTLEVI_BOUND_INSTANCE_COLUMNS&&in->instances!=1))
             return providerReject("Invalid bound native surface transaction");
         // Caller supplies the verified semantic phase/program. Recognition
         // reads real streams without inferring that semantic from GL names.
         using Family=shaderbridge::materialcontract::Family;
         shaderbridge::livemesh::Mesh mesh;
-        if(!recognizeNativeMesh(in->native_program,in->transform==OPTLEVI_BOUND_BONES?Family::Actor:Family::HandCandidate,
+        const bool skinned=in->transform==OPTLEVI_BOUND_BONES||in->transform==OPTLEVI_BOUND_INSTANCE_ROWS_BONES;
+        const bool rows=in->transform>=OPTLEVI_BOUND_INSTANCE_ROWS;
+        if(!recognizeNativeMesh(in->native_program,skinned?Family::Actor:Family::HandCandidate,
             GL_TRIANGLES,in->count,in->first,in->instances,in->index_type,std::uintptr_t(in->index_offset),
             in->base_vertex,mesh,providerError))return false;
         if(mesh.vertexCount()*mesh.instances>65536||mesh.indices.size()*mesh.instances>196608)
             return providerReject("Expanded instance geometry exceeds frame budget");
         shaderbridge::camera::Matrix model{};
-        if(in->transform!=OPTLEVI_BOUND_INSTANCE_COLUMNS&&
+        if((in->transform<OPTLEVI_BOUND_INSTANCE_COLUMNS||(rows&&(in->attributes&OPTLEVI_SURFACE_NORMAL)))&&
            !readNativeMatrix(in->native_program,"u_model[0]",model)&&
            !readNativeMatrix(in->native_program,"u_model",model))
             return providerReject("Missing native surface model matrix");
         std::vector<float> bones;
-        if(in->transform==OPTLEVI_BOUND_BONES&&!boundBones(in->native_program,bones))
+        if(skinned&&!boundBones(in->native_program,bones))
             return providerReject("Missing reflected native bone matrices");
+        const auto normalModel=model;
+        if(rows&&(in->attributes&(OPTLEVI_SURFACE_TANGENT|OPTLEVI_SURFACE_MID_BLOCK)))
+            return providerReject("Three-row native tangent/mid-block semantics require an explicit mapped surface");
         for(unsigned i=0;i<mesh.instances;++i){
             if(in->transform==OPTLEVI_BOUND_INSTANCE_COLUMNS&&!surface::instanceMatrix(mesh,i,model))
                 return providerReject("Missing verified four-column native instance matrix");
             std::vector<OptLeviSurfaceVertexV1> vertices;
             std::vector<std::uint32_t> indices;
             if(!surface::fromLive(mesh,*in,i,vertices,indices,providerError))return false;
+            // Compiled actor/hand three-row variants transform positions
+            // via the instance matrix, but normals via model or model*bone.
+            // Bake both independently and submit an identity local transform.
+            if(rows){
+                if(!surface::instanceRows(mesh,i,model))
+                    return providerReject("Missing native three-row instance matrix");
+                for(auto& v:vertices){
+                    auto p=surface::transform(model,v.position,1);
+                    std::copy(p.begin(),p.end(),v.position);
+                    if(in->attributes&OPTLEVI_SURFACE_NORMAL){
+                        auto nModel=normalModel;
+                        if(skinned){
+                            if(v.bone_index>=bones.size()/16)return providerReject("Native instance bone index out of range");
+                            shaderbridge::camera::Matrix bone{};
+                            std::copy_n(bones.data()+16*v.bone_index,16,bone.begin());
+                            if(!surface::affine(bone))return providerReject("Invalid native bone matrix");
+                            nModel=shaderbridge::camera::multiply(normalModel,bone);
+                        }
+                        // Match the actual compiled shader's forward normal transform.
+                        auto n=surface::transform(nModel,v.normal,0);
+                        if(!mesh::unit(n))return providerReject("Invalid native instance normal");
+                        std::copy(n.begin(),n.end(),v.normal);
+                    }
+                    v.bone_index=0;
+                }
+                model={};model[0]=model[5]=model[10]=model[15]=1;
+            }
             OptLeviSurfaceDrawV1 draw{};
             draw.struct_size=sizeof(draw);draw.attributes=in->attributes;
             draw.java_program=in->java_program;draw.use_frame_camera=in->use_frame_camera;
             draw.vertices=vertices.data();draw.vertex_count=uint32_t(vertices.size());
             draw.indices=indices.data();draw.index_count=uint32_t(indices.size());
             std::copy(model.begin(),model.end(),draw.model);
-            draw.bones=bones.empty()?nullptr:bones.data();draw.bone_count=uint32_t(bones.size()/16);
+            draw.bones=rows||bones.empty()?nullptr:bones.data();draw.bone_count=rows?0:uint32_t(bones.size()/16);
             draw.native_program=in->native_program;draw.samplers=in->samplers;draw.sampler_count=in->sampler_count;
             draw.uniforms=in->uniforms;draw.uniform_count=in->uniform_count;
             // UVs have already been decoded and transformed by fromLive.

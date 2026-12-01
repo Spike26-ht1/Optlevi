@@ -122,13 +122,25 @@ inline bool map(OptLeviSurfaceDrawV1 const& source,unsigned required,
 }
 namespace live=shaderbridge::livemesh;
 // Gold Mine RenderChunk/Clouds variants use four instance matrix columns.
-// Three-stream actor instMul is NOT assumed equivalent to this layout.
+// Compiled vanilla materials use three rows instead; they are a separate contract.
 inline bool instanceMatrix(live::Mesh const& mesh,unsigned instance,camera::Matrix& model){
     for(unsigned c=0;c<4;++c){
         auto* s=mesh.find("i_data"+std::to_string(c));
         if(!s||!s->layout.divisor||s->layout.components!=4||s->layout.integer)return false;
         auto* v=mesh.value(*s,0,instance);if(!v)return false;
         for(unsigned r=0;r<4;++r)model[c*4+r]=float((*v)[r]);
+    }
+    return affine(model);
+}
+// Actual Gold Mine compiled ESSL: i_data1,2,3 are affine rows,
+// including translation in w. Reconstruct the column-major matrix.
+inline bool instanceRows(live::Mesh const& mesh,unsigned instance,camera::Matrix& model){
+    model={};model[15]=1.0f;
+    for(unsigned r=0;r<3;++r){
+        auto* s=mesh.find("i_data"+std::to_string(r+1));
+        if(!s||!s->layout.divisor||s->layout.components!=4||s->layout.integer)return false;
+        auto* v=mesh.value(*s,0,instance);if(!v)return false;
+        for(unsigned c=0;c<4;++c)model[c*4+r]=float((*v)[c]);
     }
     return affine(model);
 }
@@ -177,7 +189,7 @@ inline bool fromLive(live::Mesh const& source,OptLeviBoundSurfaceV1 const& contr
                 if(!finite(v.uv,2))return fail("Invalid transformed native UV");
             }
             v.bone_index=0;
-            if(contract.transform==OPTLEVI_BOUND_BONES){
+            if(contract.transform==OPTLEVI_BOUND_BONES||contract.transform==OPTLEVI_BOUND_INSTANCE_ROWS_BONES){
                 float bone=0;
                 if(!get("a_indices",i,1,&bone)||bone<0||bone>=8||std::floor(bone)!=bone)
                     return fail("Invalid native actor bone index");

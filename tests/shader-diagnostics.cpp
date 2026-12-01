@@ -68,6 +68,18 @@ int main(){
         contract.semantic_vertices=semantics.data();contract.semantic_count=12;
         assert(sw::surface::fromLive(mesh,contract,2,surfaceVertices,surfaceIndices,error));
         assert(surfaceVertices[1].block_light==9&&surfaceVertices[1].sky_light==14);
+        // Compiled vanilla instance rows carry translation in their w fields.
+        lm::Mesh rowMesh;rowMesh.vertices=3;rowMesh.instances=2;
+        for(unsigned i=0;i<3;++i){
+            lm::Stream stream;stream.layout.name="i_data"+std::to_string(i+1);
+            stream.layout.components=4;stream.layout.divisor=1;
+            std::array<double,4> a{};a[i]=1;auto b=a;b[3]=double(i+4);
+            stream.values={a,b};rowMesh.streams.push_back(stream);
+        }
+        modmenu::android::shaderbridge::camera::Matrix matrix{};
+        assert(sw::surface::instanceRows(rowMesh,1,matrix));
+        assert(matrix[12]==4&&matrix[13]==5&&matrix[14]==6&&matrix[15]==1);
+        rowMesh.streams.pop_back();assert(!sw::surface::instanceRows(rowMesh,1,matrix));
         draw.attributes.pop_back();draw.instances=1025;assert(!lm::decode(draw,reader,mesh,error));
         draw.instances=1;v[1].pos[0]=std::numeric_limits<float>::infinity();
         assert(!lm::decode(draw,reader,mesh,error));
@@ -115,8 +127,8 @@ int main(){
         namespace player=modmenu::android::shaderbridge::nativeplayer;
         player::Effects e;e.dimension=42;
         assert(player::classify(15,0,e)&&!e.blindness);
-        assert(player::classify(15,100,e)&&e.blindness);
-        assert(player::classify(16,-1,e)&&e.nightVision);
+        assert(player::classify(15,100,e)&&e.blindness&&e.fullBlindness);
+        assert(player::classify(16,-1,e)&&e.nightVision&&e.fullNightVision);
         assert(player::classify(26,30,e)&&e.conduit);
         assert(player::classify(30,10,e)&&e.darkness);
         assert(!player::classify(0,1,e)&&!player::classify(38,1,e)&&!player::classify(16,-2,e));
