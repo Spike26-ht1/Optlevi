@@ -4722,6 +4722,7 @@ int asyncBound(uint64_t token,uint64_t id,uint64_t revision,OptLeviAsyncDrawV1 c
 }
 int asyncPacked(uint64_t token,uint64_t id,uint64_t revision,OptLeviPackedDrawV1 const* in){
     return asyncSubmit(token,id,revision,OPTLEVI_ASYNC_PACKED,in?in->java_program:nullptr,[&](auto const& c){
+        if(!in||in->revision!=c.revision)return providerReject("Packed payload revision differs from async command");
         return abiSubmit(token,c.phase,in)!=0;
     });
 }
@@ -4827,7 +4828,19 @@ bool consumeArmedNativeDraw(unsigned program,unsigned mode,int count,int first,i
         return true;
     }
     OptLeviAsyncDrawV1 actual{sizeof(actual),program,indexType,count,first,instances,baseVertex,offset};
-    const auto kind=nativeFrame.async->commands.at(armed.id).kind;
+    if(!nativeFrame.async){
+        abortNativeWorldFrame(token);
+        return true;
+    }
+    const auto command=nativeFrame.async->commands.find(armed.id);
+    if(command==nativeFrame.async->commands.end()||command->second.consumed||
+       command->second.revision!=armed.revision||
+       nativeFrame.async->world!=shaderbridge::nativematerial::registry.activeGeneration()){
+        abortNativeWorldFrame(token);
+        shaderdiagnostics::record("Native async command","Armed command expired; vanilla preserved");
+        return true;
+    }
+    const auto kind=command->second.kind;
     int ok=kind==OPTLEVI_ASYNC_BOUND_PACKED?asyncBoundPacked(token,armed.id,armed.revision,&actual):
         asyncBound(token,armed.id,armed.revision,&actual);
     if(!ok)shaderdiagnostics::record("Native async command",providerError+"; vanilla preserved");
