@@ -223,7 +223,7 @@ struct TerrainFaceMetadata {
 bool assembleIndexedTerrainQuads(std::vector<mesh::NativeVertex> const& vertices,
     std::vector<std::uint32_t> const& indices,int baseVertex,
     std::vector<TerrainFaceMetadata> const& metadata,
-    std::vector<TerrainQuad>& output,std::string& error,bool uploadOnly=false);
+    std::vector<TerrainQuad>& output,std::string& error);
 // A verified packed RenderChunk draw, not an arbitrary native VAO.
 // Attribute locations refer to the currently bound native VAO. The adapter
 // supplies the verified packed-light component and affine coordinate mapping.
@@ -239,7 +239,7 @@ struct PackedTerrainSource {
 };
 bool capturePackedTerrainQuads(PackedTerrainSource const& source,
     std::vector<TerrainFaceMetadata> const& metadata,
-    std::vector<TerrainQuad>& output,std::string& error);
+    std::vector<TerrainQuad>& output,std::string& error,bool uploadOnly=false);
 // The native adapter supplies verified faces and per-draw inputs. Uses
 // the selected geometry/shadow program with a generated mapped VAO.
 bool drawTerrainQuads(GeometryDraw const& draw,std::vector<TerrainQuad> const& faces,std::string& error);
