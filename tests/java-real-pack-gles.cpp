@@ -122,6 +122,77 @@ static bool drawBslFixture(unsigned frame,std::array<unsigned char,4>& rgba,std:
     releaseTerrainMesh(stone);releaseTerrainMesh(water);glDeleteTextures(1,&atlas);
     return ok;
 }
+// The fixture explicitly completes the host GPU queue between frames.
+// The production observed path itself uses only zero-timeout fence polling.
+static bool testObservedSnapshots(std::string& error){
+    namespace mirror=modmenu::android::shaderbridge::buffermirror;
+    auto ctx=eglGetCurrentContext();
+    auto key=reinterpret_cast<std::uintptr_t>(ctx);
+    GLint oldVao=0,oldVbo=0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&oldVao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&oldVbo);
+    GLuint vao=0,vbo=0,ebo=0;
+    glGenVertexArrays(1,&vao);glBindVertexArray(vao);
+    glGenBuffers(1,&vbo);glBindBuffer(GL_ARRAY_BUFFER,vbo);
+    struct Vertex{std::uint16_t pos[4];std::uint8_t color[4];std::uint16_t uv[2],light[2];};
+    const Vertex vertices[]={
+        {{0xbc00,0xbc00,0,0x3c00},{150,140,130,255},{6554,6554},{0,15}},
+        {{0x3c00,0xbc00,0,0x3c00},{150,140,130,255},{13107,6554},{0,15}},
+        {{0x3c00,0x3c00,0,0x3c00},{150,140,130,255},{13107,13107},{0,15}},
+        {{0xbc00,0x3c00,0,0x3c00},{150,140,130,255},{6554,13107},{0,15}}
+    };
+    glBufferData(GL_ARRAY_BUFFER,sizeof(vertices),vertices,GL_STATIC_DRAW);
+    glVertexAttribPointer(0,4,GL_HALF_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,pos)));
+    glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,color)));
+    glVertexAttribPointer(2,2,GL_UNSIGNED_SHORT,GL_TRUE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,uv)));
+    glVertexAttribPointer(3,2,GL_UNSIGNED_SHORT,GL_TRUE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,light)));
+    for(unsigned i=0;i<4;++i)glEnableVertexAttribArray(i);
+    glGenBuffers(1,&ebo);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,ebo);
+    const std::uint16_t indices[]={0,1,2,0,2,3};
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,sizeof(indices),indices,GL_STATIC_DRAW);
+    mirror::mirror.configure(true);mirror::mirror.beginFrame(key,true);
+    collectObservedBufferSnapshots(ctx);
+    auto finish=[&](bool ok){
+        mirror::mirror.beginFrame(key,false);collectObservedBufferSnapshots(ctx);
+        mirror::mirror.configure(false);
+        glBindVertexArray(GLuint(oldVao));glBindBuffer(GL_ARRAY_BUFFER,GLuint(oldVbo));
+        glDeleteVertexArrays(1,&vao);glDeleteBuffers(1,&vbo);glDeleteBuffers(1,&ebo);
+        return ok;
+    };
+    PackedTerrainSource source;source.position=0;source.color=1;source.uv=2;source.light=3;
+    source.indexType=GL_UNSIGNED_SHORT;source.scale={1,1,1};
+    std::vector<std::array<mesh::NativeVertex,4>> faces;
+    if(readPackedTerrainFaces(source,1,faces,error,true)||pendingSnapshots.size()!=1){
+        error="Uncached native EBO did not defer its snapshot";return finish(false);
+    }
+    glFinish();collectObservedBufferSnapshots(ctx);
+    if(readPackedTerrainFaces(source,1,faces,error,true)||pendingSnapshots.size()!=1){
+        error="Uncached native VBO did not defer its snapshot";return finish(false);
+    }
+    glFinish();collectObservedBufferSnapshots(ctx);
+    if(!readPackedTerrainFaces(source,1,faces,error,true)||faces.size()!=1||
+       faces[0][0].position!=mesh::V3{-1,-1,0}||
+       std::abs(faces[0][0].packedLight-15.0f/65535.0f)>1e-7f){
+        error="Asynchronous packed terrain reconstruction failed: "+error;return finish(false);
+    }
+    // A write after scheduling must make the in-flight copy ineligible.
+    mirror::mirror.invalidate(vbo);
+    if(readPackedTerrainFaces(source,1,faces,error,true)||pendingSnapshots.size()!=1){
+        error="Invalidated native VBO did not defer";return finish(false);
+    }
+    mirror::mirror.invalidate(vbo);glFinish();collectObservedBufferSnapshots(ctx);
+    std::vector<unsigned char> stale;
+    if(mirror::mirror.read(key,vbo,0,sizeof(vertices),stale)){
+        error="Stale async native copy survived mutation";return finish(false);
+    }
+    // An actual observed CPU upload supplies the data without staging.
+    mirror::mirror.allocation(key,vbo,sizeof(vertices),vertices);
+    if(!readPackedTerrainFaces(source,1,faces,error,true)||!pendingSnapshots.empty()){
+        error="Observed CPU upload did not avoid staging";return finish(false);
+    }
+    std::cout<<"Native buffer snapshot regression: deferred index + vertex copies, stale rejection, CPU upload cache hit OK\n";
+    error.clear();return finish(true);
+}
 int main(int argc,char** argv){
     if(argc!=3&&argc!=4)return 2;
     bool drawFixture=argc==4&&std::string_view(argv[3])=="--draw-bsl";
@@ -191,6 +262,9 @@ int main(int argc,char** argv){
             std::cout<<" "<<name<<"("<<type<<","<<size<<")";
         }
         std::cout<<"\n";
+    }
+    if(drawFixture&&!failures&&!testObservedSnapshots(error)){
+        ++failures;std::cerr<<"Native asynchronous buffer regression: "<<error<<"\n";
     }
     if(drawFixture&&!failures){
         constexpr unsigned frames=60;

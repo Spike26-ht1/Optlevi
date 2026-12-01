@@ -2273,7 +2273,7 @@ bool assembleIndexedTerrainQuads(std::vector<mesh::NativeVertex> const& vertices
     output=std::move(result);error.clear();return true;
 }
 
-static // Missing pre-existing GPU buffers are staged once and collected only
+// Missing pre-existing GPU buffers are staged once and collected only
 // after a fence has signaled on a later swap. Never wait for the GPU in
 // an observed terrain draw. Mutation hooks invalidate the snapshot ticket.
 namespace {
@@ -2350,7 +2350,7 @@ void scheduleObservedBufferSnapshot(GLuint object){
     }else if(staging)glDeleteBuffers(1,&staging);
 }
 }
-bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t faceCount,
+static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t faceCount,
     std::vector<std::array<mesh::NativeVertex,4>>& output,std::string& error,bool uploadOnly=false){
     OwnedGpuScope owned;
     using namespace shaderbridge::meshsample;
