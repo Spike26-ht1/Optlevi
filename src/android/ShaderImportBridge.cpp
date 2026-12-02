@@ -23,6 +23,11 @@ std::atomic<bool> enabled{false};
 std::atomic<bool> registered{false};
 std::atomic<bool> pending{false};
 std::atomic<bool> working{false};
+std::atomic<bool> pickerActive{false},returnRequested{false};
+std::mutex workerMutex,catalogMutex;
+using Pack=optlevi::engine::shaderpack::Pack;
+std::vector<std::shared_ptr<const Pack>> catalog;
+void publish(std::shared_ptr<const Pack> p){std::lock_guard lock(catalogMutex);catalog.push_back(std::move(p));}
 std::thread importWorker;
 std::mutex resultMutex;
 Result lastResult;
@@ -112,8 +117,9 @@ static void importOnWorker(fs::path staging,std::string name) noexcept {
                         fs::remove(target,ignored);
                         report(false,"Failed to copy shader pack to OptLevi");
                     } else {
-                        report(true,"Imported "+target.filename().string()+
-                               " ("+std::to_string(size)+" bytes)");
+                        auto pack=optlevi::engine::shaderpack::inspectZip(target);
+                        publish(pack);
+                        report(true,"Imported "+pack->name+(pack->executable()?" — ready for final-stage validation":" — "+pack->reason));
                     }
                 }
             }
@@ -132,7 +138,9 @@ void JNICALL received(JNIEnv* env,jclass,jboolean success,jstring path,
                       jstring displayName,jstring error) {
     // JNI entrypoints may not propagate C++ exceptions into the JVM.
     // Consume the pending picker flag before handling duplicate deliveries.
+    std::lock_guard workerLock(workerMutex);
     if(!enabled.load()||!pending.exchange(false))return;
+    struct Return {~Return(){pickerActive=false;returnRequested=true;}} resume;
     try {
         if(success!=JNI_TRUE){
             std::string message=str(env,error);
@@ -140,9 +148,8 @@ void JNICALL received(JNIEnv* env,jclass,jboolean success,jstring path,
             return;
         }
         auto name=safeName(str(env,displayName));
-        if(name.empty()||!(ends(name,".zip")||ends(name,".mcpack")||
-                            ends(name,".material.bin"))){
-            report(false,"Choose a .zip, .mcpack or .material.bin pack");
+        if(name.empty()||!ends(name,".zip")){
+            report(false,"Choose a shader pack .zip");
             return;
         }
         fs::path input(str(env,path));
@@ -215,6 +222,26 @@ bool install() {
     }
     enabled.store(ok);
     registered.store(ok);
+    if(ok){
+        std::lock_guard lock(workerMutex);
+        if(!importWorker.joinable()){
+            working=true;
+            try{importWorker=std::thread([]{
+                try{
+                    std::error_code ec;
+                    auto directory=paths::selfDir()/"shaderpacks";
+                    fs::create_directories(directory,ec);
+                    unsigned count=0;
+                    for(fs::directory_iterator it(directory,ec),end;!ec&&it!=end&&count<128;it.increment(ec)){
+                        std::error_code typeError;
+                        if(it->is_symlink(typeError)||typeError||!it->is_regular_file(typeError)||typeError||!ends(it->path().filename().string(),".zip"))continue;
+                        publish(optlevi::engine::shaderpack::inspectZip(it->path()));++count;
+                    }
+                }catch(...){report(false,"Could not refresh shader pack catalog");}
+                working=false;
+            });}catch(...){working=false;}
+        }
+    }
     e->PopLocalFrame(nullptr);
     modmenu::log::info("OptLevi Android ACTION_OPEN_DOCUMENT import bridge {}",ok?"ready":"unavailable");
     return ok;
@@ -225,28 +252,34 @@ void uninstall() {
     // Do not unregister the whole PreloaderInput class: that would break
     // the launcher touch/keyboard JNI functions.
     enabled.store(false);
-    pending.store(false);
+    pending.store(false);pickerActive=false;returnRequested=false;
+    std::lock_guard lock(workerMutex);
     if(importWorker.joinable())importWorker.join();
 }
 
 bool available(){return enabled.load()&&registered.load();}
+bool busy(){return working.load()||pending.load()||pickerActive.load();}
+bool pickerOpen(){return pickerActive.load();}
+bool takeReturnRequest(){return returnRequested.exchange(false);}
+std::vector<std::shared_ptr<const Pack>> packs(){std::lock_guard lock(catalogMutex);return catalog;}
 
 bool openPicker() {
     if(!available()||working.load()||pending.exchange(true))return false;
+    pickerActive=true;
     JNIEnv* e=jni::env();
-    if(!e||e->PushLocalFrame(8)!=0){pending=false;return false;}
+    if(!e||e->PushLocalFrame(8)!=0){pending=false;pickerActive=false;return false;}
     jobject activity=jni::currentActivity(e);
     jclass cls=activity?e->GetObjectClass(activity):nullptr;
     jmethodID open=cls?e->GetMethodID(cls,"openPreloaderDocumentPicker",
                                     "(Ljava/lang/String;)V"):nullptr;
     bool ok=activity&&open;
     if(ok){
-        jstring mime=e->NewStringUTF("*/*");
+        jstring mime=e->NewStringUTF("application/zip");
         e->CallVoidMethod(activity,open,mime);
         if(!jni::takeException(e).empty())ok=false;
     }else jni::takeException(e);
     e->PopLocalFrame(nullptr);
-    if(!ok){pending=false;report(false,"LeviLauncher document picker not available");}
+    if(!ok){pending=false;pickerActive=false;report(false,"LeviLauncher document picker not available");}
     return ok;
 }
 

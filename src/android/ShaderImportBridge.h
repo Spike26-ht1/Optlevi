@@ -1,5 +1,8 @@
 #pragma once
 #include <string>
+#include <memory>
+#include <vector>
+#include "engine/shaderpack/ZipPack.h"
 namespace modmenu::android::shaderimport {
 // Bridges the launcher's EXISTING Android ACTION_OPEN_DOCUMENT flow to OptLevi.
 // The launcher supplies a temporary app-private file and deletes it immediately
@@ -10,4 +13,8 @@ void uninstall();
 bool openPicker();
 bool consumeResult(Result& result);
 bool available();
+bool busy();
+bool pickerOpen();
+bool takeReturnRequest();
+std::vector<std::shared_ptr<const optlevi::engine::shaderpack::Pack>> packs();
 } // namespace modmenu::android::shaderimport
