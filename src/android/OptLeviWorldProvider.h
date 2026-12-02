@@ -186,6 +186,18 @@ typedef struct OptLeviAsyncDrawV1 {
 #endif
 OPTLEVI_ASYNC_EXPORT int optlevi_async_begin_v1(const uint32_t expected[5],uint64_t* ticket);
 OPTLEVI_ASYNC_EXPORT int optlevi_async_record_v1(uint64_t ticket,const OptLeviAsyncCommandV1* command);
+// Optional immutable world inputs, copied on the producer thread before
+// closing its manifest. No GL calls or producer-owned pointers survive.
+// Uniforms carry verified time, weather, player/light and other pack inputs;
+// the camera fields are authoritative for the camera-related uniform family.
+typedef struct OptLeviAsyncFrameInputsV1 {
+    uint32_t struct_size,uniform_count;
+    double eye[3];
+    float view[16],projection[16];
+    const char* native_biome;
+    const OptLeviUniformV1* uniforms;
+} OptLeviAsyncFrameInputsV1;
+OPTLEVI_ASYNC_EXPORT int optlevi_async_set_frame_inputs_v1(uint64_t ticket,const OptLeviAsyncFrameInputsV1* inputs);
 OPTLEVI_ASYNC_EXPORT int optlevi_async_close_v1(uint64_t ticket);
 OPTLEVI_ASYNC_EXPORT int optlevi_async_cancel_v1(uint64_t ticket);
 OPTLEVI_ASYNC_EXPORT int optlevi_async_attach_v1(uint64_t ticket,int32_t width,int32_t height,const float fog[4],uint64_t* token);

@@ -116,7 +116,7 @@ std::uint64_t colorTargetBytes=0;
 std::uint64_t terrainMeshBytes=0;
 constexpr std::uint64_t kTerrainMeshLimit=24ull*1024*1024;
 struct CachedTerrainMesh {
-    std::uint64_t key=0,revision=0,token=0,bytes=0;
+    std::uint64_t key=0,revision=0,token=0,bytes=0,world=0;
     GLuint vao=0,vbo=0,ebo=0;
     int count=0;
 };
@@ -139,6 +139,12 @@ void deleteTerrainBuffers(CachedTerrainMesh const& m){
     if(m.vao)glDeleteVertexArrays(1,&m.vao);
     if(m.vbo)glDeleteBuffers(1,&m.vbo);
     if(m.ebo)glDeleteBuffers(1,&m.ebo);
+}
+void pruneStaleProviderTerrain(std::uint64_t world){
+    for(auto it=terrainMeshes.begin();it!=terrainMeshes.end();){
+        if(it->world==world){++it;continue;}
+        deleteTerrainBuffers(*it);terrainMeshBytes-=it->bytes;it=terrainMeshes.erase(it);
+    }
 }
 void clearTerrainMeshes(bool deleteNames){
     if(deleteNames){
@@ -1989,7 +1995,7 @@ static bool drawGeometryInternal(GeometryDraw const& draw,std::string& error,boo
             error="Invalid cached terrain draw";return false;
         }
         auto entry=std::find_if(terrainMeshes.begin(),terrainMeshes.end(),
-            [&](auto const& m){return m.token==draw.terrainMesh;});
+            [&](auto const& m){return m.token==draw.terrainMesh&&m.world==shaderbridge::nativematerial::registry.activeGeneration();});
         if(entry==terrainMeshes.end()){error="Expired terrain mesh token";return false;}
         auto resolved=draw;
         resolved.terrainMesh=0;resolved.vao=entry->vao;resolved.count=entry->count;
@@ -2871,8 +2877,10 @@ bool prepareTerrainMesh(std::uint64_t batchKey,std::uint64_t revision,
         error="Invalid terrain cache identity or context";return false;
     }
     {std::lock_guard lock(mu);if(pendingAction){error="Java shader selection changing";return false;}}
+    const auto cacheWorld=shaderbridge::nativematerial::registry.activeGeneration();
+    pruneStaleProviderTerrain(cacheWorld);
     auto it=std::find_if(terrainMeshes.begin(),terrainMeshes.end(),
-        [&](auto const& m){return m.key==batchKey;});
+        [&](auto const& m){return m.key==batchKey&&m.world==cacheWorld;});
     if(it!=terrainMeshes.end()&&it->revision==revision){token=it->token;error.clear();return true;}
     // A revision mismatch immediately invalidates the old data, even if
     // replacement fails. Never silently render stale chunk geometry.
@@ -2886,7 +2894,7 @@ bool prepareTerrainMesh(std::uint64_t batchKey,std::uint64_t revision,
     if(terrainMeshBytes+bytes>kTerrainMeshLimit){error="Terrain cache budget exceeded; release unloaded batches";return false;}
     CachedTerrainMesh entry;
     if(!uploadTerrainMesh(faces,GL_STATIC_DRAW,entry,error))return false;
-    entry.key=batchKey;entry.revision=revision;entry.token=nextTerrainToken++;
+    entry.key=batchKey;entry.revision=revision;entry.world=cacheWorld;entry.token=nextTerrainToken++;
     terrainMeshes.push_back(entry);terrainMeshBytes+=entry.bytes;token=entry.token;error.clear();return true;
 }
 
@@ -2903,8 +2911,10 @@ bool preparePackedTerrainDraw(unsigned nativeProgram,PackedTerrainSource const& 
         error="Invalid packed draw submission";return false;
     }
     {std::lock_guard lock(mu);if(pendingAction){error="Java shader selection changing";return false;}}
+    const auto cacheWorld=shaderbridge::nativematerial::registry.activeGeneration();
+    pruneStaleProviderTerrain(cacheWorld);
     auto it=std::find_if(terrainMeshes.begin(),terrainMeshes.end(),
-        [&](auto const& m){return m.key==batchKey;});
+        [&](auto const& m){return m.key==batchKey&&m.world==cacheWorld;});
     // Invalidate obsolete revisions even when later material capture fails.
     if(it!=terrainMeshes.end()&&it->revision!=revision){
         deleteTerrainBuffers(*it);terrainMeshBytes-=it->bytes;
@@ -3905,8 +3915,9 @@ bool submitBoundPackedTerrainBatch(std::uint64_t token,NativeWorldPhase phase,
         return fail("Invalid bound terrain phase or topology");
     auto [revisionIt,inserted]=nativeFrame.packedRevisions.emplace(batchKey,revision);
     if(!inserted&&revisionIt->second!=revision)return fail("Conflicting packed mesh revisions inside one frame");
+    pruneStaleProviderTerrain(nativeFrame.world);
     auto cached=std::find_if(terrainMeshes.begin(),terrainMeshes.end(),
-        [&](auto const& m){return m.key==batchKey&&m.revision==revision;});
+        [&](auto const& m){return m.key==batchKey&&m.revision==revision&&m.world==nativeFrame.world;});
     if((cached!=terrainMeshes.end()&&cached->count!=indexCount)||
        (cached==terrainMeshes.end()&&metadata.size()!=std::size_t(indexCount/6)))
         return fail("Native draw count does not match mesh metadata/revision");
@@ -4739,6 +4750,22 @@ int asyncRecord(uint64_t ticket,OptLeviAsyncCommandV1 const* command){
     return providerCall([&]{return (command&&captureRequested()&&asynccommands::mailbox.record(ticket,*command))||
         providerReject("Invalid, duplicate or excessive async command");});
 }
+int asyncSetInputs(uint64_t ticket,OptLeviAsyncFrameInputsV1 const* in){
+    return providerCall([&]{
+        if(!captureRequested()||!in||in->struct_size!=sizeof(*in))
+            return providerReject("Missing asynchronous frame inputs");
+        std::vector<WorldUniform> values;
+        if(!providerUniforms(in->uniforms,in->uniform_count,values))
+            return providerReject("Invalid asynchronous world uniforms");
+        for(auto const& u:values){
+            for(char c:u.name)if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||
+                                  (c>='0'&&c<='9')||c=='_'))return providerReject("Invalid asynchronous uniform name");
+            if(!integerUniform(u.glType))for(int i=0;i<uniformComponents(u.glType);++i)
+                if(!std::isfinite(u.floats[i]))return providerReject("Nonfinite asynchronous uniform");
+        }
+        return asynccommands::mailbox.setInputs(ticket,*in)||providerReject("Invalid or already sealed asynchronous frame inputs");
+    });
+}
 int asyncClose(uint64_t ticket){return providerCall([&]{return asynccommands::mailbox.close(ticket)||
     providerReject("Incomplete async producer manifest");});}
 int asyncCancel(uint64_t ticket){return providerCall([&]{return asynccommands::mailbox.cancel(ticket)||
@@ -4749,8 +4776,35 @@ int asyncAttach(uint64_t ticket,int32_t width,int32_t height,const float* fog,ui
         auto frame=asynccommands::mailbox.take(ticket,shaderbridge::nativematerial::registry.activeGeneration());
         if(!frame)return providerReject("Async manifest incomplete, busy or stale");
         std::array<float,4> color{};std::copy_n(fog,4,color.begin());
-        if(!beginNativeWorldFrame(width,height,color,*token,providerError))return false;
-        nativeFrame.async=std::move(frame);return true;
+        std::uint64_t attached=0;
+        *token=0;
+        if(!beginNativeWorldFrame(width,height,color,attached,providerError))return false;
+        if(frame->world!=nativeFrame.world){
+            invalidateNativeFrame();return providerReject("World changed during async attach");
+        }
+        if(frame->inputs){
+            auto const& inputs=*frame->inputs;
+            std::vector<WorldUniform> values;
+            for(auto const& u:inputs.uniforms){
+                WorldUniform v;v.name=u.name;v.glType=u.value.gl_type;
+                std::copy_n(u.value.floats,16,v.floats.begin());
+                std::copy_n(u.value.ints,4,v.ints.begin());values.push_back(std::move(v));
+            }
+            // The sealed snapshot is authoritative: do not mix inputs from
+            // unrelated same-swap observations or a previous world.
+            depthFrame.uniforms.clear();depthFrame.javaCamera.reset();
+            depthFrame.nativeBiomeSymbol.clear();deriveCamera();refreshCustomUniforms();
+            if(!publishWorldUniforms(values,providerError)||
+               !publishJavaCamera(inputs.eye,inputs.view,inputs.projection,providerError)||
+               !publishNativeBiome(inputs.biome,providerError)||!nativeFrameWorldCurrent()){
+                depthFrame.uniforms.clear();depthFrame.javaCamera.reset();
+                depthFrame.nativeBiomeSymbol.clear();deriveCamera();refreshCustomUniforms();
+                invalidateNativeFrame();
+                if(providerError.empty())providerError="World changed during async input publication";
+                return false;
+            }
+        }
+        nativeFrame.async=std::move(frame);*token=attached;return true;
     });
 }
 template<class Submit>
@@ -4916,6 +4970,7 @@ extern "C" int optlevi_async_arm_draw_v1(uint64_t token,uint64_t id,uint64_t rev
 extern "C" int optlevi_async_cancel_draw_v1(uint64_t token){return modmenu::android::shaderworld::asyncCancelDraw(token);}
 extern "C" int optlevi_async_begin_v1(const uint32_t counts[5],uint64_t* ticket){return modmenu::android::shaderworld::asyncBegin(counts,ticket);}
 extern "C" int optlevi_async_record_v1(uint64_t ticket,const OptLeviAsyncCommandV1* command){return modmenu::android::shaderworld::asyncRecord(ticket,command);}
+extern "C" int optlevi_async_set_frame_inputs_v1(uint64_t ticket,const OptLeviAsyncFrameInputsV1* in){return modmenu::android::shaderworld::asyncSetInputs(ticket,in);}
 extern "C" int optlevi_async_close_v1(uint64_t ticket){return modmenu::android::shaderworld::asyncClose(ticket);}
 extern "C" int optlevi_async_cancel_v1(uint64_t ticket){return modmenu::android::shaderworld::asyncCancel(ticket);}
 extern "C" int optlevi_async_attach_v1(uint64_t ticket,int32_t w,int32_t h,const float fog[4],uint64_t* token){return modmenu::android::shaderworld::asyncAttach(ticket,w,h,fog,token);}

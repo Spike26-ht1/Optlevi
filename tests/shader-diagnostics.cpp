@@ -78,6 +78,18 @@ int main(){
         std::uint64_t ticket=0;
         assert(mailbox.begin(7,{0,0,2,1,0},ticket));
         assert(!mailbox.close(ticket)&&!mailbox.take(ticket,7));
+        OptLeviAsyncFrameInputsV1 inputs{};
+        inputs.struct_size=sizeof(inputs);inputs.eye[1]=64;
+        for(unsigned i=0;i<16;i+=5)inputs.view[i]=1;
+        const float proj[]={1,0,0,0,0,1,0,0,0,0,-101.f/99.f,-1,0,0,-200.f/99.f,0};
+        std::copy_n(proj,16,inputs.projection);
+        char biome[]="minecraft:plains";inputs.native_biome=biome;
+        char uniformName[]="rainStrength";
+        OptLeviUniformV1 uniform{};uniform.name=uniformName;uniform.gl_type=0x1406;uniform.floats[0]=0.25f;
+        inputs.uniform_count=1;inputs.uniforms=&uniform;
+        assert(mailbox.setInputs(ticket,inputs));
+        assert(!mailbox.setInputs(ticket,inputs));
+        biome[0]='X';uniformName[0]='X';uniform.floats[0]=0;
         char name[]="gbuffers_entities";
         OptLeviSurfaceVertexV1 semantic{};semantic.block_light=9;
         OptLeviBoundSurfaceV1 bound{};bound.struct_size=sizeof(bound);
@@ -93,6 +105,8 @@ int main(){
         });producer.join();
         name[0]='X';semantic.block_light=0;
         auto frame=mailbox.take(ticket,7);assert(frame&&!mailbox.take(ticket,7));
+        assert(frame->inputs&&frame->inputs->biome=="minecraft:plains"&&frame->inputs->eye[1]==64);
+        assert(frame->inputs->uniforms[0].name=="rainStrength"&&frame->inputs->uniforms[0].value.floats[0]==0.25f);
         auto* c=frame->claim(103,20,OPTLEVI_ASYNC_BOUND_SURFACE);
         assert(c&&c->phase==3&&c->program=="gbuffers_entities"&&c->bound->semantics[0].block_light==9);
         assert(!frame->claim(103,20,OPTLEVI_ASYNC_BOUND_SURFACE));

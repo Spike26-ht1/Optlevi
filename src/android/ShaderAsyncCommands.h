@@ -1,5 +1,6 @@
 #pragma once
 #include "OptLeviWorldProvider.h"
+#include "ShaderNativeCameraBridge.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -126,10 +127,40 @@ struct Command {
     std::optional<OwnedPacked> packed;
     bool consumed=false;
 };
+struct OwnedFrameInputs {
+    shaderbridge::camera::Vec eye{};
+    shaderbridge::camera::Matrix view{},projection{};
+    std::string biome;
+    std::vector<OwnedBound::Uniform> uniforms;
+    bool copy(OptLeviAsyncFrameInputsV1 const& in,std::size_t& bytes){
+        if(in.struct_size!=sizeof(in)||in.uniform_count>118||
+           (in.uniform_count&&!in.uniforms)||!copyString(in.native_biome,127,biome)||
+           shaderbridge::nativecamera::biomeSymbol(biome).empty())return false;
+        std::copy_n(in.eye,3,eye.begin());
+        std::copy_n(in.view,16,view.begin());
+        std::copy_n(in.projection,16,projection.begin());
+        shaderbridge::camera::FrameCamera camera;
+        if(!shaderbridge::camera::frameCamera(eye,view,projection,camera))return false;
+        bytes=sizeof(*this)+biome.size();
+        for(unsigned i=0;i<in.uniform_count;++i){
+            OwnedBound::Uniform u;u.value=in.uniforms[i];u.value.name=nullptr;
+            if(!copyString(in.uniforms[i].name,127,u.name)||
+               std::any_of(uniforms.begin(),uniforms.end(),[&](auto const& old){return old.name==u.name;}))return false;
+            // Camera state is published atomically from the matrices above.
+            for(auto reserved:{"cameraPosition","cameraPositionInt","cameraPositionFract",
+                    "gbufferModelView","gbufferModelViewInverse","gbufferProjection",
+                    "gbufferProjectionInverse","eyeAltitude","near","far"})
+                if(u.name==reserved)return false;
+            bytes+=sizeof(u)+u.name.size();uniforms.push_back(std::move(u));
+        }
+        return bytes<=maxPayload;
+    }
+};
 struct Frame {
     std::uint64_t ticket=0,world=0;
     std::chrono::steady_clock::time_point created{};
     std::array<unsigned,5> expected{},recorded{};
+    std::optional<OwnedFrameInputs> inputs;
     std::array<std::vector<bool>,5> sequenceUsed;
     std::unordered_map<std::uint64_t,Command> commands;
     std::size_t payload=0,consumed=0;
@@ -197,6 +228,15 @@ public:
         auto phase=c.phase,seq=c.sequence;
         f.commands.emplace(c.id,std::move(c));f.sequenceUsed[phase][seq]=true;
         ++f.recorded[phase];f.payload+=bytes;return true;
+    }
+    bool setInputs(std::uint64_t ticket,OptLeviAsyncFrameInputsV1 const& in){
+        OwnedFrameInputs copied;std::size_t bytes=0;
+        if(!copied.copy(in,bytes))return false;
+        std::lock_guard lock(mu);
+        auto it=frames.find(ticket);
+        if(it==frames.end()||it->second.closed||it->second.inputs||
+           bytes>maxPayload-it->second.payload)return false;
+        it->second.payload+=bytes;it->second.inputs=std::move(copied);return true;
     }
     bool close(std::uint64_t ticket){
         std::lock_guard lock(mu);auto it=frames.find(ticket);
