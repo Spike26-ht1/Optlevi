@@ -142,14 +142,14 @@ void observeClear(GLbitfield mask){
             auto const& v=frame.light.towardWorld;
             journal::record("Deferred celestial direction","Candidate x="+std::to_string(v[0])+" y="+std::to_string(v[1])+" z="+std::to_string(v[2]),true);
         }else journal::record("Deferred celestial direction",
-            "Unavailable; contact only (camera="+std::to_string(frame.light.camera)+
+            "Unavailable; contact fallback, ambient atmosphere if inputs valid (camera="+std::to_string(frame.light.camera)+
             " celestial="+std::to_string(frame.light.celestial)+" ambiguous="+std::to_string(frame.light.ambiguous)+")",true);
     }
     if(frame.renderer.apply(frame.width,frame.height,config.mode(),error,&frame.coverage,config.shadowStrength(),&light,config.quality,config.fog,config.clouds))
         report("Deferred effects submitted: directional="+std::to_string(light.valid&&deferred::shadowEnabled(config.mode())&&config.mode()!=Mode::Proof)+
             " scale="+std::to_string(config.quality==1?4:config.quality==2?1:2)+
-            " fog="+std::to_string(config.atmosphere()&&config.fog&&light.valid&&light.cameraValid&&light.fogValid)+
-            " clouds="+std::to_string(config.atmosphere()&&config.clouds&&light.valid&&light.cameraValid&&light.timeValid));
+            " fog="+std::to_string(config.atmosphere()&&config.fog&&light.cameraValid&&light.fogValid)+
+            " clouds="+std::to_string(config.atmosphere()&&config.clouds&&light.cameraValid&&light.timeValid));
     else report("Candidate pre-clear rejected: "+error);
 }
 void observeWater(GLenum primitive,GLsizei count,GLenum type,const void* offset,GLsizei instances){

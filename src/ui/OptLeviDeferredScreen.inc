@@ -86,7 +86,7 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
         }else if(currentPage==Page::Atmosphere){
             ImGui::Checkbox("Volumetric fog (experimental)",&pending.fog);
             ImGui::Checkbox("Cumulus volume (experimental)",&pending.clouds);
-            ImGui::TextWrapped("Requires observed camera and celestial direction; fog uses native fog color. Clouds and height fog are camera-relative until absolute world position is available. Both off by default.");
+            ImGui::TextWrapped("Requires observed camera and fog color/time. Celestial direction adds forward scattering and cloud lighting; ambient atmosphere remains without it. Clouds and height fog are camera-relative. Both off by default.");
         }else if(currentPage==Page::Advanced){
             if(ImGui::Button("Reset to defaults",{-1,34*u})){
                 auto enabled=pending.enabled;pending=DeferredSettings{};pending.enabled=enabled;feedback="Defaults staged.";

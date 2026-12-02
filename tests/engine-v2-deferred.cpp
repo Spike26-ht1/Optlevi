@@ -86,8 +86,26 @@ int main(){
     }
     std::cout<<"Reduced effects: fog blue "<<int(beforeFog[2])<<" -> "<<int(afterFog[2])<<"; cloud pixels "<<changed<<" animated "<<animated<<" foreground "<<nearChanges<<std::endl;
     assert(changed>50&&animated>50&&nearChanges==0);
-    // Missing celestial data must leave an atmosphere-only frame unchanged.
-    cloudScene();atmosphere.valid=false;
+    // Loss of the celestial draw must not remove the cloud volume or
+    // ambient fog. The current camera is still independently verified.
+    atmosphere.valid=false;
+    cloudScene();assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,false,true));
+    auto ambientCloud=image();unsigned ambientPixels=0;
+    for(unsigned p=0;p<ambientCloud.size();p+=4)
+        ambientPixels+=ambientCloud[p]!=original[p]||ambientCloud[p+1]!=original[p+1]||ambientCloud[p+2]!=original[p+2];
+    assert(ambientPixels>50);
+    castScene();assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,false));
+    auto ambientFog=pixel(16,32);assert(ambientFog[2]>beforeFog[2]);
+    // Same geometry, direction toward/away from the measured view ray.
+    // Controlled direction fixture only; not sun identity or device data.
+    atmosphere.valid=true;atmosphere.towardWorld={0,0.8f,-0.6f};
+    atmosphere.towardView={-0.436f,0.014f,-0.9f};normalize(atmosphere.towardView);
+    castScene();assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,false));auto forwardFog=pixel(16,32);
+    for(auto& v:atmosphere.towardView)v=-v;
+    castScene();assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,false));auto backwardFog=pixel(16,32);
+    assert(forwardFog[0]>backwardFog[0]);
+    std::cout<<"Ambient dropout: cloud pixels "<<ambientPixels<<"; fog blue "<<int(ambientFog[2])<<"; phase red "<<int(forwardFog[0])<<" vs "<<int(backwardFog[0])<<std::endl;
+    cloudScene();atmosphere.cameraValid=false;
     assert(!r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,true)&&image()==original);
     skyModel[12]=-100;assert(lightFrame.observeCelestial(skyModel,projection));assert(!lightFrame.light().valid);
     r.release();eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);

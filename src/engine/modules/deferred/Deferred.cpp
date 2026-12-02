@@ -16,7 +16,7 @@ uniform sampler2D sceneColor;
 uniform highp sampler2D sceneDepth;
 uniform int mode;
 uniform float shadowStrength;
-uniform int hasEffects,shadowActive,fogEnabled,cloudsEnabled;
+uniform int hasEffects,shadowActive,fogEnabled,cloudsEnabled,celestialValid;
 uniform vec3 nativeFog,celestialWorld;
 uniform highp sampler2D effectsTexture;
 layout(location=0) out vec4 color;
@@ -44,7 +44,9 @@ void main(){
     vec4 effects=hasEffects!=0?readEffects((vec2(p)+0.5)/vec2(size),d):vec4(0.0);
     if(d>=1.0){
         if(cloudsEnabled==0||effects.a<=0.001)discard;
-        vec3 cloudColor=mix(vec3(0.88,0.59,0.42),vec3(0.93,0.95,1.0),smoothstep(0.04,0.45,celestialWorld.y));
+        float confidence=celestialValid!=0?smoothstep(0.02,0.15,celestialWorld.y):0.0;
+        vec3 litColor=mix(vec3(0.88,0.59,0.42),vec3(0.93,0.95,1.0),smoothstep(0.04,0.45,celestialWorld.y));
+        vec3 cloudColor=mix(vec3(0.90,0.92,0.96),litColor,confidence);
         color=vec4(base*(1.0-effects.a)+cloudColor*effects.b,1.0);return;
     }
     float contact=0.0;
@@ -54,9 +56,15 @@ void main(){
         contact+=smoothstep(0.00025,0.015,d-n);
     }
     float local=clamp(shadowStrength*contact,0.0,0.72);
-    float directionalOcclusion=effects.r*clamp(shadowStrength*2.5,0.0,0.60);
+    float confidence=celestialValid!=0?smoothstep(0.02,0.15,celestialWorld.y):0.0;
+    float directionalOcclusion=effects.r*clamp(shadowStrength*2.5,0.0,0.60)*confidence;
     vec3 shaded=base*(1.0-max(local,directionalOcclusion));
-    if(fogEnabled!=0)shaded=mix(shaded,nativeFog,effects.g);
+    if(fogEnabled!=0){
+        shaded=mix(shaded,nativeFog,effects.g);
+        // Native fog supplies the ambient hue; warm/cool celestial
+        // identity is not established, so keep the added light neutral.
+        shaded+=mix(nativeFog,vec3(1.0),0.35)*effects.b*0.30;
+    }
     color=vec4(mode==1?mix(shaded,vec3(0.04,0.76,0.90),0.55):shaded,1.0);
 }
 )GLSL";
@@ -153,8 +161,8 @@ bool Renderer::prepareEffects(int w,int h,std::string& error){
 bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength,DirectionalLight const* light,unsigned quality,bool fog,bool clouds){
     error.clear();
     bool directional=light&&light->valid&&shadowEnabled(mode)&&mode!=Mode::Proof;
-    fog=fog&&mode!=Mode::Proof&&mode!=Mode::Off&&light&&light->valid&&light->cameraValid&&light->fogValid;
-    clouds=clouds&&mode!=Mode::Proof&&mode!=Mode::Off&&light&&light->valid&&light->cameraValid&&light->timeValid;
+    fog=fog&&mode!=Mode::Proof&&mode!=Mode::Off&&light&&light->cameraValid&&light->fogValid;
+    clouds=clouds&&mode!=Mode::Proof&&mode!=Mode::Off&&light&&light->cameraValid&&light->timeValid;
     if(!shadowEnabled(mode)&&!fog&&!clouds){error="No enabled effects with verified inputs";return false;}
     bool reduced=directional||fog||clouds;
     int scale=quality==1?4:quality==2?1:2;
@@ -200,6 +208,7 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
         glUniformMatrix4fv(glGetUniformLocation(effectsProgram_,"inverseModelView"),1,GL_FALSE,light->inverseModelView.data());
         glUniform3fv(glGetUniformLocation(effectsProgram_,"towardWorld"),1,light->towardWorld.data());
         glUniform1i(glGetUniformLocation(effectsProgram_,"directional"),directional);
+        glUniform1i(glGetUniformLocation(effectsProgram_,"celestialValid"),light->valid);
         glUniform1i(glGetUniformLocation(effectsProgram_,"fogEnabled"),fog);
         glUniform1i(glGetUniformLocation(effectsProgram_,"cloudsEnabled"),clouds);
         glUniform1f(glGetUniformLocation(effectsProgram_,"nativeTime"),light->nativeTime);
@@ -223,7 +232,8 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     glUniform1i(glGetUniformLocation(program_,"fogEnabled"),fog);
     glUniform1i(glGetUniformLocation(program_,"cloudsEnabled"),clouds);
     if(fog)glUniform3fv(glGetUniformLocation(program_,"nativeFog"),1,light->fogColor.data());
-    if(clouds)glUniform3fv(glGetUniformLocation(program_,"celestialWorld"),1,light->towardWorld.data());
+    glUniform1i(glGetUniformLocation(program_,"celestialValid"),light&&light->valid);
+    if(light)glUniform3fv(glGetUniformLocation(program_,"celestialWorld"),1,light->towardWorld.data());
     if(glGetError()!=GL_NO_ERROR){error="Deferred state setup failed";return false;}
     GLuint query=0;
     if(coverage&&!*coverage){

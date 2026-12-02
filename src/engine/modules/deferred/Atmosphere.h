@@ -6,7 +6,7 @@ uniform vec2 targetSize;
 uniform mat4 projection,inverseProjection;
 uniform vec3 towardLight,towardWorld;
 uniform mat4 inverseModelView;
-uniform int directional,fogEnabled,cloudsEnabled;
+uniform int directional,fogEnabled,cloudsEnabled,celestialValid;
 uniform float nativeTime;
 layout(location=0) out vec4 effect;
 vec3 restoreView(vec2 uv,float depth){
@@ -67,7 +67,10 @@ vec2 cloudVolume(vec3 ray){
         vec3 p=ray*(begin+(float(i)+0.5)*stepLength);
         float d=density(p);
         float a=1.0-exp(-d*stepLength*0.22);
-        float lit=0.38+0.62*exp(-density(p+towardWorld*5.0)*2.8);
+        float ambient=0.72;
+        float directionalLit=0.38+0.62*exp(-density(p+towardWorld*5.0)*2.8);
+        float confidence=celestialValid!=0?smoothstep(0.02,0.15,towardWorld.y):0.0;
+        float lit=mix(ambient,directionalLit,confidence);
         luminance+=trans*a*lit;trans*=1.0-a;
         if(trans<0.03)break;
     }
@@ -78,7 +81,7 @@ void main(){
     float d=texture(sceneDepth,uv).r;
     bool occupied=d<1.0;
     float shadow=directional!=0&&occupied?traceLight(uv,d):0.0;
-    float fog=0.0;vec2 cloud=vec2(0.0);
+    float fog=0.0,scattering=0.0;vec2 cloud=vec2(0.0);
     if(fogEnabled!=0||cloudsEnabled!=0){
         vec3 viewRay=normalize(restoreView(uv,0.98));
         vec3 ray=normalize(mat3(inverseModelView)*viewRay);
@@ -91,10 +94,23 @@ void main(){
                 optical+=rho*stepLength;
             }
             fog=min(0.72,1.0-exp(-optical));
+            // Forward scattering: a bounded Henyey-Greenstein phase
+            // function, integrated with the same optical depth. Ambient
+            // fog survives missing celestial observations. No assumed
+            // point light or hidden-caster shadow map.
+            if(celestialValid!=0){
+                float mu=clamp(dot(viewRay,towardLight),-1.0,1.0);
+                const float g=0.55;
+                float phase=(1.0-g*g)/pow(max(1.0+g*g-2.0*g*mu,0.001),1.5);
+                float confidence=smoothstep(0.02,0.15,towardWorld.y);
+                scattering=fog*clamp(phase/7.7,0.0,1.0)*confidence;
+            }
         }
         if(cloudsEnabled!=0&&!occupied)cloud=cloudVolume(ray);
     }
-    effect=vec4(shadow,fog,cloud);
+    // B is mutually exclusive: occupied-depth fog scattering or sky
+    // cloud luminance. Depth-aware upsampling never mixes these regions.
+    effect=vec4(shadow,fog,occupied?scattering:cloud.x,cloud.y);
 }
 )GLSL";
 }
