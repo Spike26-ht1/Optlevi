@@ -11,16 +11,20 @@ struct Settings {
     bool enabled=false;
     Mode profile=Mode::Combined;
     unsigned shadow=1,water=1,speed=1;
+    unsigned quality=0; // half by default; 1=quarter, 2=full
+    bool fog=false,clouds=false;
     Mode mode() const {return enabled?profile:Mode::Off;}
-    bool valid()const{return unsigned(profile)>=1&&unsigned(profile)<=4&&shadow<=2&&water<=2&&speed<=2;}
+    bool valid()const{return unsigned(profile)>=1&&unsigned(profile)<=4&&shadow<=2&&water<=2&&speed<=2&&quality<=2;}
+    bool atmosphere()const{return enabled&&profile!=Mode::Proof&&(fog||clouds);}
+    bool postprocess()const{return shadowEnabled(mode())||atmosphere();}
     float shadowStrength()const{return shadow==0?0.10f:shadow==1?0.16f:0.23f;}
     float waterStrength()const{return water==0?0.55f:water==1?1.f:1.35f;}
     float waterSpeed()const{return speed==0?0.5f:speed==1?1.f:1.6f;}
     uint32_t encode()const{
-        return unsigned(enabled)|(unsigned(profile)<<1)|(shadow<<4)|(water<<6)|(speed<<8);
+        return unsigned(enabled)|(unsigned(profile)<<1)|(shadow<<4)|(water<<6)|(speed<<8)|(quality<<10)|(unsigned(fog)<<12)|(unsigned(clouds)<<13);
     }
     static Settings decode(uint32_t v){
-        Settings s{bool(v&1),Mode((v>>1)&7),(v>>4)&3,(v>>6)&3,(v>>8)&3};
+        Settings s{bool(v&1),Mode((v>>1)&7),(v>>4)&3,(v>>6)&3,(v>>8)&3,(v>>10)&3,bool(v&4096),bool(v&8192)};
         return s.valid()&&s.encode()==v?s:Settings{};
     }
 };

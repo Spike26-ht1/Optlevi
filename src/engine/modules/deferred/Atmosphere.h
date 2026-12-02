@@ -4,7 +4,10 @@ inline constexpr auto effectsFragment=R"GLSL(#version 330 core
 uniform highp sampler2D sceneDepth;
 uniform vec2 targetSize;
 uniform mat4 projection,inverseProjection;
-uniform vec3 towardLight;
+uniform vec3 towardLight,towardWorld;
+uniform mat4 inverseModelView;
+uniform int directional,fogEnabled,cloudsEnabled;
+uniform float nativeTime;
 layout(location=0) out vec4 effect;
 vec3 restoreView(vec2 uv,float depth){
     vec4 q=inverseProjection*vec4(uv*2.0-1.0,depth*2.0-1.0,1.0);
@@ -34,10 +37,64 @@ float traceLight(vec2 uv,float depth){
     return 0.0;
 }
 
+float hash3(vec3 p){
+    p=fract(p*0.1031);p+=dot(p,p.yzx+33.33);
+    return fract((p.x+p.y)*p.z);
+}
+float noise3(vec3 p){
+    vec3 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
+    float a=mix(hash3(i),hash3(i+vec3(1,0,0)),f.x);
+    float b=mix(hash3(i+vec3(0,1,0)),hash3(i+vec3(1,1,0)),f.x);
+    float c=mix(hash3(i+vec3(0,0,1)),hash3(i+vec3(1,0,1)),f.x);
+    float d=mix(hash3(i+vec3(0,1,1)),hash3(i+vec3(1,1,1)),f.x);
+    return mix(mix(a,b,f.y),mix(c,d,f.y),f.z);
+}
+// Camera-relative, world-oriented cloud slab. Absolute world height
+// and camera origin are not currently available from native resources.
+float density(vec3 p){
+    float h=clamp((p.y-26.0)/24.0,0.0,1.0);
+    float envelope=smoothstep(0.0,0.24,h)*(1.0-smoothstep(0.55,1.0,h));
+    vec3 q=p*vec3(0.048,0.080,0.048)+vec3(mod(nativeTime,4096.0)*0.018,0,0);
+    float n=0.74*noise3(q)+0.26*noise3(q*2.07);
+    return max(0.0,(n-0.40)*2.8)*envelope;
+}
+vec2 cloudVolume(vec3 ray){
+    if(ray.y<0.06)return vec2(0);
+    float begin=26.0/ray.y,end=min(50.0/ray.y,240.0);
+    if(end<=begin)return vec2(0);
+    float stepLength=(end-begin)/10.0,trans=1.0,luminance=0.0;
+    for(int i=0;i<10;++i){
+        vec3 p=ray*(begin+(float(i)+0.5)*stepLength);
+        float d=density(p);
+        float a=1.0-exp(-d*stepLength*0.22);
+        float lit=0.38+0.62*exp(-density(p+towardWorld*5.0)*2.8);
+        luminance+=trans*a*lit;trans*=1.0-a;
+        if(trans<0.03)break;
+    }
+    return vec2(luminance,1.0-trans)*smoothstep(0.06,0.18,ray.y);
+}
 void main(){
     vec2 uv=gl_FragCoord.xy/targetSize;
     float d=texture(sceneDepth,uv).r;
-    effect=vec4(d<1.0?traceLight(uv,d):0.0,0.0,0.0,0.0);
+    bool occupied=d<1.0;
+    float shadow=directional!=0&&occupied?traceLight(uv,d):0.0;
+    float fog=0.0;vec2 cloud=vec2(0.0);
+    if(fogEnabled!=0||cloudsEnabled!=0){
+        vec3 viewRay=normalize(restoreView(uv,0.98));
+        vec3 ray=normalize(mat3(inverseModelView)*viewRay);
+        if(fogEnabled!=0&&occupied){
+            float distance=min(length(restoreView(uv,d)),120.0);
+            float stepLength=distance/8.0,optical=0.0;
+            for(int i=0;i<8;++i){
+                vec3 p=ray*(float(i)+0.5)*stepLength;
+                float rho=0.014*exp(-max(p.y,0.0)*0.055);
+                optical+=rho*stepLength;
+            }
+            fog=min(0.72,1.0-exp(-optical));
+        }
+        if(cloudsEnabled!=0&&!occupied)cloud=cloudVolume(ray);
+    }
+    effect=vec4(shadow,fog,cloud);
 }
 )GLSL";
 }

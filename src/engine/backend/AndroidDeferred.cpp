@@ -75,7 +75,7 @@ bool readUniform(GLuint p,const char* name,GLenum expected,float* out,unsigned n
 void observeCelestial(GLenum primitive,GLsizei count,GLsizei instances){
     // SunMoon material, non-instanced variant from supplied native ESSL.
     // A model center above the horizon is only a celestial candidate.
-    if(!frame.gate.cleared||frame.gate.attempted||!deferred::shadowEnabled(mode())||
+    if(!frame.gate.cleared||frame.gate.attempted||!settings().postprocess()||
        mode()==Mode::Proof||instances!=1||count<3||count>36||primitive!=GL_TRIANGLES||!current()||!fullTarget())return;
     GLint p=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);
     if(p<=0||glGetUniformLocation(p,"SunMoonColor")<0||
@@ -106,12 +106,20 @@ void observeDraw(GLenum mode,GLsizei count,GLsizei instances){
     for(auto n:{"a_position","a_color0","a_texcoord0","a_texcoord1"})
         if(glGetAttribLocation(GLuint(p),n)<0)return;
     frame.gate.terrainDraw();
-    if(deferred::shadowEnabled(optlevi::engine::android::mode())&&optlevi::engine::android::mode()!=Mode::Proof){
+    if(settings().postprocess()&&optlevi::engine::android::mode()!=Mode::Proof){
         deferred::Mat4 view{},proj{};std::array<float,4> jitter{};
         if(readUniform(p,"u_view",GL_FLOAT_MAT4,view.data(),16)&&
            readUniform(p,"u_proj",GL_FLOAT_MAT4,proj.data(),16)&&
            readUniform(p,"SubPixelOffset",GL_FLOAT_VEC4,jitter.data(),4))
             frame.light.setCamera(view,proj,jitter[0],jitter[1]);
+        std::array<float,4> input{};
+        if(readUniform(p,"FogColor",GL_FLOAT_VEC4,input.data(),4)){
+            frame.light.fogColor={input[0],input[1],input[2]};
+            frame.light.fogValid=std::all_of(input.begin(),input.begin()+3,[](float v){return v>=0&&v<=1;});
+        }
+        if(readUniform(p,"ViewPositionAndTime",GL_FLOAT_VEC4,input.data(),4)){
+            frame.light.nativeTime=input[3];frame.light.timeValid=true;
+        }
     }
 }
 void observeClear(GLbitfield mask){
@@ -126,7 +134,7 @@ void observeClear(GLbitfield mask){
     // was visible in this camera direction. Do not reopen on later HUD clears.
     if(frame.gate.cleared&&(frame.gate.terrain||frame.waterAttempts))frame.gate.closeWater();
     auto config=settings();
-    if(!frame.gate.takeDepthClear()||!deferred::shadowEnabled(config.mode()))return;
+    if(!frame.gate.takeDepthClear()||!config.postprocess())return;
     std::string error;
     auto light=frame.light.light();
     if(config.mode()!=Mode::Proof){
@@ -137,8 +145,11 @@ void observeClear(GLbitfield mask){
             "Unavailable; contact only (camera="+std::to_string(frame.light.camera)+
             " celestial="+std::to_string(frame.light.celestial)+" ambiguous="+std::to_string(frame.light.ambiguous)+")",true);
     }
-    if(frame.renderer.apply(frame.width,frame.height,config.mode(),error,&frame.coverage,config.shadowStrength(),&light))
-        report(light.valid&&config.mode()!=Mode::Proof?"Directional screen-space shadow draw submitted":"Contact/proof draw submitted; awaiting coverage");
+    if(frame.renderer.apply(frame.width,frame.height,config.mode(),error,&frame.coverage,config.shadowStrength(),&light,config.quality,config.fog,config.clouds))
+        report("Deferred effects submitted: directional="+std::to_string(light.valid&&deferred::shadowEnabled(config.mode())&&config.mode()!=Mode::Proof)+
+            " scale="+std::to_string(config.quality==1?4:config.quality==2?1:2)+
+            " fog="+std::to_string(config.atmosphere()&&config.fog&&light.valid&&light.cameraValid&&light.fogValid)+
+            " clouds="+std::to_string(config.atmosphere()&&config.clouds&&light.valid&&light.cameraValid&&light.timeValid));
     else report("Candidate pre-clear rejected: "+error);
 }
 void observeWater(GLenum primitive,GLsizei count,GLenum type,const void* offset,GLsizei instances){
@@ -285,13 +296,13 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
         frame.waterPhase+=std::min(elapsed,0.1f)*settings().waterSpeed();
     }
     frame.lastWaterTime=now;
-    if(!deferred::shadowEnabled(mode())){
+    if(!settings().postprocess()){
         frame.renderer.release();
         if(frame.coverage){glDeleteQueries(1,&frame.coverage);frame.coverage=0;}
     }
     if(mode()!=Mode::Off){
         install();
-        if(deferred::shadowEnabled(mode())&&!frame.gate.attempted)report(frame.gate.terrain?"Terrain observed; no eligible pre-clear boundary":
+        if(settings().postprocess()&&!frame.gate.attempted)report(frame.gate.terrain?"Terrain observed; no eligible pre-clear boundary":
             frame.gate.cleared?"Waiting for compatible terrain draw":"Waiting for full native color clear");
         else if(mode()==Mode::Water){
             std::lock_guard lock(statusMu);

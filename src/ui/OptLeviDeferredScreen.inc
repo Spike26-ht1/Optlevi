@@ -6,7 +6,7 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
     namespace deferred=optlevi::engine::deferred;
     using DeferredSettings=deferred::Settings;
     using Mode=deferred::Mode;
-    enum class Page { Packs, Settings, Profile, Water, Shadows, Advanced };
+    enum class Page { Packs, Settings, Profile, Water, Shadows, Atmosphere, Advanced };
     static DeferredSettings pending{};
     static Page page=Page::Packs;
     static long long opened=-1;
@@ -28,7 +28,7 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
         default:return "Off";
     }};
     const char* heading=page==Page::Packs?"Shader Packs":page==Page::Settings?"Shader Pack Settings":
-        page==Page::Profile?"Profile":page==Page::Water?"Water":page==Page::Shadows?"Shadows":"Advanced";
+        page==Page::Profile?"Profile":page==Page::Water?"Water":page==Page::Shadows?"Shadows":page==Page::Atmosphere?"Atmosphere":"Advanced";
     centered(heading,12*u);
     const float gap=6*u,w=right-left,top=42*u,bodyBottom=footer-10*u;
     const Page currentPage=page;
@@ -69,16 +69,24 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
             if(ImGui::Button(p.c_str(),{-1,34*u}))page=Page::Profile;
             if(ImGui::Button("Shadows...",{-1,34*u}))page=Page::Shadows;
             if(ImGui::Button("Water...",{-1,34*u}))page=Page::Water;
+            if(ImGui::Button("Atmosphere...",{-1,34*u}))page=Page::Atmosphere;
             if(ImGui::Button("Advanced...",{-1,34*u}))page=Page::Advanced;
         }else if(currentPage==Page::Profile){
             for(auto m:{Mode::Proof,Mode::Contact,Mode::Water,Mode::Combined})
                 if(ImGui::Selectable(name(m),pending.profile==m,0,{0,32*u}))pending.profile=m;
         }else if(currentPage==Page::Shadows){
             choice("Shadow strength",pending.shadow);
+            const char* quality[]={"Balanced (half)","Performance (quarter)","High (full)"};
+            std::string q=std::string("Effects resolution: ")+quality[pending.quality];
+            if(ImGui::Button(q.c_str(),{-1,34*u}))pending.quality=(pending.quality+1)%3;
             ImGui::TextWrapped("Directional screen-space shadows follow a detected celestial light. Contact fallback if unavailable. Off-screen casters and point lights are not supported.");
         }else if(currentPage==Page::Water){
             choice("Water intensity",pending.water);choice("Wave speed",pending.speed);
             ImGui::TextWrapped("Animated surface highlights on candidate water geometry.");
+        }else if(currentPage==Page::Atmosphere){
+            ImGui::Checkbox("Volumetric fog (experimental)",&pending.fog);
+            ImGui::Checkbox("Cumulus volume (experimental)",&pending.clouds);
+            ImGui::TextWrapped("Requires observed camera and celestial direction; fog uses native fog color. Clouds and height fog are camera-relative until absolute world position is available. Both off by default.");
         }else if(currentPage==Page::Advanced){
             if(ImGui::Button("Reset to defaults",{-1,34*u})){
                 auto enabled=pending.enabled;pending=DeferredSettings{};pending.enabled=enabled;feedback="Defaults staged.";

@@ -23,7 +23,7 @@ public:
     // Explicit native default framebuffer boundary, single-sample D24.
     // Color and depth are copied into owned textures; only occupied depth
     // pixels are written back, and native depth is never modified.
-    bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr,float strength=0.16f,DirectionalLight const* light=nullptr,unsigned quality=0);
+    bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr,float strength=0.16f,DirectionalLight const* light=nullptr,unsigned quality=0,bool fog=false,bool clouds=false);
 };
 struct FrameGate {
     bool cleared=false,terrain=false,attempted=false,waterClosed=false;

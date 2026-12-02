@@ -16,7 +16,8 @@ uniform sampler2D sceneColor;
 uniform highp sampler2D sceneDepth;
 uniform int mode;
 uniform float shadowStrength;
-uniform int directional;
+uniform int hasEffects,shadowActive,fogEnabled,cloudsEnabled;
+uniform vec3 nativeFog,celestialWorld;
 uniform highp sampler2D effectsTexture;
 layout(location=0) out vec4 color;
 // Four-tap depth-aware reconstruction rejects other surfaces and sky.
@@ -39,21 +40,23 @@ vec4 readEffects(vec2 uv,float d){
 void main(){
     ivec2 p=ivec2(gl_FragCoord.xy), size=textureSize(sceneDepth,0);
     float d=texelFetch(sceneDepth,p,0).r;
-    if(d>=1.0)discard;
     vec3 base=texelFetch(sceneColor,p,0).rgb;
+    vec4 effects=hasEffects!=0?readEffects((vec2(p)+0.5)/vec2(size),d):vec4(0.0);
+    if(d>=1.0){
+        if(cloudsEnabled==0||effects.a<=0.001)discard;
+        vec3 cloudColor=mix(vec3(0.88,0.59,0.42),vec3(0.93,0.95,1.0),smoothstep(0.04,0.45,celestialWorld.y));
+        color=vec4(base*(1.0-effects.a)+cloudColor*effects.b,1.0);return;
+    }
     float contact=0.0;
-    for(int i=0;i<4;i++){
+    if(shadowActive!=0)for(int i=0;i<4;i++){
         ivec2 o=i==0?ivec2(2,0):i==1?ivec2(-2,0):i==2?ivec2(0,2):ivec2(0,-2);
         float n=texelFetch(sceneDepth,clamp(p+o,ivec2(0),size-1),0).r;
         contact+=smoothstep(0.00025,0.015,d-n);
     }
     float local=clamp(shadowStrength*contact,0.0,0.72);
-    float directionalOcclusion=0.0;
-    if(directional!=0&&mode!=1){
-        vec2 uv=(vec2(p)+0.5)/vec2(size);
-        directionalOcclusion=readEffects(uv,d).r*clamp(shadowStrength*2.5,0.0,0.60);
-    }
+    float directionalOcclusion=effects.r*clamp(shadowStrength*2.5,0.0,0.60);
     vec3 shaded=base*(1.0-max(local,directionalOcclusion));
+    if(fogEnabled!=0)shaded=mix(shaded,nativeFog,effects.g);
     color=vec4(mode==1?mix(shaded,vec3(0.04,0.76,0.90),0.55):shaded,1.0);
 }
 )GLSL";
@@ -147,10 +150,13 @@ bool Renderer::prepareEffects(int w,int h,std::string& error){
     }
     effectsW_=w;effectsH_=h;return true;
 }
-bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength,DirectionalLight const* light,unsigned quality){
+bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength,DirectionalLight const* light,unsigned quality,bool fog,bool clouds){
     error.clear();
-    if(!shadowEnabled(mode))return false;
-    bool directional=light&&light->valid&&mode!=Mode::Proof;
+    bool directional=light&&light->valid&&shadowEnabled(mode)&&mode!=Mode::Proof;
+    fog=fog&&mode!=Mode::Proof&&mode!=Mode::Off&&light&&light->valid&&light->cameraValid&&light->fogValid;
+    clouds=clouds&&mode!=Mode::Proof&&mode!=Mode::Off&&light&&light->valid&&light->cameraValid&&light->timeValid;
+    if(!shadowEnabled(mode)&&!fog&&!clouds){error="No enabled effects with verified inputs";return false;}
+    bool reduced=directional||fog||clouds;
     int scale=quality==1?4:quality==2?1:2;
     if(w<64||h<64||w>4096||h>4096){error="Unsupported Deferred dimensions";return false;}
     GLint fbo=0,samples=0,depthBits=0,stencilBits=0,red=0,route=0;
@@ -168,7 +174,7 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     if(active||conservative||(feedback&&!paused)){error="Native query/feedback active; skipped";return false;}
     State state;
     if(!prepare(w,h,stencilBits,error))return false;
-    if(directional&&!prepareEffects((w+scale-1)/scale,(h+scale-1)/scale,error))return false;
+    if(reduced&&!prepareEffects((w+scale-1)/scale,(h+scale-1)/scale,error))return false;
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glReadBuffer(GL_BACK);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fbo_);
@@ -181,7 +187,7 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     // quantized depth with GL_EQUAL is unnecessary and can reject all pixels.
     glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);
     glBindVertexArray(vao_);
-    if(directional){
+    if(reduced){
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,effectsFbo_);
         glViewport(0,0,effectsW_,effectsH_);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
         glUseProgram(effectsProgram_);
@@ -191,6 +197,12 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
         glUniformMatrix4fv(glGetUniformLocation(effectsProgram_,"projection"),1,GL_FALSE,light->projection.data());
         glUniformMatrix4fv(glGetUniformLocation(effectsProgram_,"inverseProjection"),1,GL_FALSE,light->inverseProjection.data());
         glUniform3fv(glGetUniformLocation(effectsProgram_,"towardLight"),1,light->towardView.data());
+        glUniformMatrix4fv(glGetUniformLocation(effectsProgram_,"inverseModelView"),1,GL_FALSE,light->inverseModelView.data());
+        glUniform3fv(glGetUniformLocation(effectsProgram_,"towardWorld"),1,light->towardWorld.data());
+        glUniform1i(glGetUniformLocation(effectsProgram_,"directional"),directional);
+        glUniform1i(glGetUniformLocation(effectsProgram_,"fogEnabled"),fog);
+        glUniform1i(glGetUniformLocation(effectsProgram_,"cloudsEnabled"),clouds);
+        glUniform1f(glGetUniformLocation(effectsProgram_,"nativeTime"),light->nativeTime);
         if(glGetError()!=GL_NO_ERROR){error="Effect pass setup failed";return false;}
         glDrawArrays(GL_TRIANGLES,0,3);
         if(glGetError()!=GL_NO_ERROR){error="Effect pass rejected";return false;}
@@ -204,9 +216,14 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     glUniform1i(glGetUniformLocation(program_,"sceneDepth"),1);
     glUniform1i(glGetUniformLocation(program_,"mode"),int(mode));
     glUniform1f(glGetUniformLocation(program_,"shadowStrength"),std::clamp(strength,0.f,0.24f));
-    glActiveTexture(GL_TEXTURE2);glBindSampler(2,0);glBindTexture(GL_TEXTURE_2D,directional?effects_:color_);
+    glActiveTexture(GL_TEXTURE2);glBindSampler(2,0);glBindTexture(GL_TEXTURE_2D,reduced?effects_:color_);
     glUniform1i(glGetUniformLocation(program_,"effectsTexture"),2);
-    glUniform1i(glGetUniformLocation(program_,"directional"),directional);
+    glUniform1i(glGetUniformLocation(program_,"hasEffects"),reduced);
+    glUniform1i(glGetUniformLocation(program_,"shadowActive"),shadowEnabled(mode));
+    glUniform1i(glGetUniformLocation(program_,"fogEnabled"),fog);
+    glUniform1i(glGetUniformLocation(program_,"cloudsEnabled"),clouds);
+    if(fog)glUniform3fv(glGetUniformLocation(program_,"nativeFog"),1,light->fogColor.data());
+    if(clouds)glUniform3fv(glGetUniformLocation(program_,"celestialWorld"),1,light->towardWorld.data());
     if(glGetError()!=GL_NO_ERROR){error="Deferred state setup failed";return false;}
     GLuint query=0;
     if(coverage&&!*coverage){
