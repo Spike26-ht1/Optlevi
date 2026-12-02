@@ -343,6 +343,15 @@ int main(){
     assert(read(dir/"latest.log")==good);
     fs::remove_all(dir);
     using namespace modmenu::android::shaderbridge;
+    {
+        auto pair=eyeinputs::decodePair(0x030f);
+        assert(pair&&pair->block==3&&pair->sky==15);
+        assert((pair->java()==std::array<int,2>{48,240}));
+        assert(!eyeinputs::decodePair(0x100f)&&!eyeinputs::decodePair(0x10000));
+        assert(eyeinputs::firstPersonEye(0,{0,65.6,0},{-0.3,64,-0.3},{0.3,65.8,0.3}));
+        assert(!eyeinputs::firstPersonEye(1,{0,65.6,0},{-0.3,64,-0.3},{0.3,65.8,0.3}));
+        assert(!eyeinputs::firstPersonEye(0,{0,65.6,4},{-0.3,64,-0.3},{0.3,65.8,0.3}));
+    }
     camera::Projection projection;
     camera::Matrix nativeP{1,0,0,0,0,1,0,0,0.01f,-0.02f,-1.5f,-1,0,0,-2.5f,0};
     assert(camera::directProjection(nativeP,projection));

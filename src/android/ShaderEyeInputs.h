@@ -13,6 +13,27 @@ struct Light {
     bool valid()const{return block<=15&&sky<=15;}
     std::array<int,2> java()const{return {int(block)*16,int(sky)*16};}
 };
+// ARM64 BrightnessPair returns sky in the low byte, block in the high
+// byte. The alternate ELF's chunk-light decoder expands the two nibbles
+// into this exact layout. Reject out-of-range pairs rather than clamping.
+inline std::optional<Light> decodePair(unsigned raw){
+    if(raw>0xffffu)return {};
+    Light v{(raw>>8)&255u,raw&255u};
+    if(!v.valid())return {};
+    return v;
+}
+// A first-person eye is the measured camera only when the native
+// perspective and local actor bounds agree. Scripted/free cameras and
+// unknown/third-person modes are deliberately not treated as player eyes.
+inline bool firstPersonEye(int perspective,Vec const& camera,Vec const& low,Vec const& high){
+    if(perspective!=0||!nativecamera::validEye(camera)||
+       !nativecamera::validEye(low)||!nativecamera::validEye(high))return false;
+    for(unsigned i=0;i<3;++i){
+        const double span=high[i]-low[i];
+        if(span<=0||span>4||camera[i]<low[i]-0.15||camera[i]>high[i]+0.15)return false;
+    }
+    return true;
+}
 struct Sample {
     std::uint64_t world=0;
     Vec camera{};
