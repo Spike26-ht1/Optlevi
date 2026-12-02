@@ -62,9 +62,9 @@ static bool drawBslFixture(unsigned frame,std::array<unsigned char,4>& rgba,std:
     if(!publishWorldUniforms(values,error))return false;
     std::string assumed;
     if(!publishControlledOutdoorInputs(assumed,error))return false;
-    auto native=named(depthFrame.uniforms,"nightVision");
+    auto measuredNightVision=named(depthFrame.uniforms,"nightVision");
     auto eyes=named(depthFrame.uniforms,"eyeBrightnessSmooth");
-    if(!native||native->floats[0]!=0.125f||!eyes||eyes->ints[0]!=0||eyes->ints[1]!=240||
+    if(!measuredNightVision||measuredNightVision->floats[0]!=0.125f||!eyes||eyes->ints[0]!=0||eyes->ints[1]!=240||
        assumed.find("nightVision")!=std::string::npos){
         error="Controlled outdoor helper overwrote native input or failed to supply test inputs";return false;
     }

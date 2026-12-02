@@ -93,8 +93,20 @@ permissions:
 jobs:
   real-bsl-preflight:
     runs-on: ubuntu-24.04
+    outputs:
+      host_only: ${{ steps.mode.outputs.host_only }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Determine validation-only mode from tested commit
+        id: mode
+        run: |
+          if git log -1 --format=%B | grep -Fq '[host-only]'; then
+            echo 'host_only=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'host_only=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Download original BSL v10.1.8 from publisher CDN and verify exact user archive SHA1
         run: |
           python3 - <<'PY'
@@ -127,9 +139,10 @@ jobs:
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-java-composite
 
   optlevi-arm64:
-    # Host-only integration commits validate the full GLES provider without
-    # producing an Android package.
-    if: "github.event_name != 'push' || !contains(github.event.head_commit.message, '[host-only]')"
+    # No Android package until the integrated provider tests succeed.
+    # Manual dispatch can explicitly build a previously host-only commit.
+    needs: real-bsl-preflight
+    if: "github.event_name == 'workflow_dispatch' || needs.real-bsl-preflight.outputs.host_only != 'true'"
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout OptLevi and launcher SDK
