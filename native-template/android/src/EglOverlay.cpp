@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -44,6 +45,7 @@ ImGuiContext* gImGui   = nullptr;
 bool          gKeyboardShown = false;
 bool          gFailed        = false;
 std::chrono::steady_clock::time_point gLastFrame;
+std::mutex presenterMutex;
 ImGuiWindow* scrollTarget=nullptr;
 bool scrolling=false;
 ImVec2 scrollStart;
@@ -215,9 +217,10 @@ bool isGameFrame(EGLDisplay display, EGLSurface surface) {
     EGLint w = 0, h = 0;
     eglQuerySurface(display, surface, EGL_WIDTH, &w);
     eglQuerySurface(display, surface, EGL_HEIGHT, &h);
-    static thread_local long long bestArea = 0;
+    // beforeSwap serializes presenter selection and ImGui ownership.
+    static long long bestArea = 0;
     long long        area     = (long long)w * h;
-    if (area < bestArea * 9 / 10) return false; // a smaller, secondary surface
+    if (area <= 0 || area < bestArea * 9 / 10) return false;
     if (area > bestArea) bestArea = area;
     return true;
 }
@@ -251,8 +254,10 @@ struct SwapGuard {
 };
 
 void beforeSwap(char const* api, EGLDisplay display, EGLSurface surface) {
+    std::unique_lock lock(presenterMutex,std::try_to_lock);
+    if(!lock.owns_lock())return;
     auto& st = state();
-    bool  game = st.active.load(std::memory_order_relaxed) && !gFailed && isGameFrame(display, surface);
+    bool  game = st.active.load(std::memory_order_relaxed) && isGameFrame(display, surface);
     logPresenter(api, display, surface, game);
     if (game) {
         if (st.menuOpen.load(std::memory_order_relaxed) || ui::wantsFrame()) {
