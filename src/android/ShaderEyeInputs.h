@@ -66,6 +66,25 @@ inline std::optional<int> immersion(unsigned rendererMedium,std::string_view liq
     }else if(air(liquid)&&air(block))return 0;
     return {};
 }
+// Bedrock can keep liquid in a secondary layer (waterlogged blocks).
+// A measured renderer medium flag is required; conflicting observations
+// or an unknown layer are never silently converted to air.
+inline std::optional<int> immersionFromLayers(unsigned rendererMedium,
+        std::string_view primary,std::string_view extra){
+    if(primary.empty()||extra.empty()||rendererMedium>1)return {};
+    auto kind=[](std::string_view n){
+        if(n=="minecraft:water"||n=="minecraft:flowing_water")return 1;
+        if(n=="minecraft:lava"||n=="minecraft:flowing_lava")return 2;
+        return 0;
+    };
+    const int a=kind(primary),b=kind(extra);
+    if(a&&b&&a!=b)return {};
+    if(rendererMedium){
+        if(a||b)return a?a:b;
+        return immersion(rendererMedium,extra,primary);
+    }
+    return immersion(rendererMedium,extra,primary);
+}
 struct Smoother {
     std::uint64_t world=0;
     Clock::time_point time{};

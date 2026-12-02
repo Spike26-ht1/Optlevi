@@ -2,6 +2,7 @@
 #include "OptLeviWorldProvider.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <mutex>
@@ -127,6 +128,7 @@ struct Command {
 };
 struct Frame {
     std::uint64_t ticket=0,world=0;
+    std::chrono::steady_clock::time_point created{};
     std::array<unsigned,5> expected{},recorded{};
     std::array<std::vector<bool>,5> sequenceUsed;
     std::unordered_map<std::uint64_t,Command> commands;
@@ -149,12 +151,22 @@ class Mailbox {
     std::unordered_map<std::uint64_t,Frame> frames;
     std::uint64_t next=1;
 public:
-    bool begin(std::uint64_t world,std::array<unsigned,5> const& counts,std::uint64_t& ticket){
+    using Clock=std::chrono::steady_clock;
+    static constexpr auto maxAge=std::chrono::seconds(5);
+    bool begin(std::uint64_t world,std::array<unsigned,5> const& counts,std::uint64_t& ticket,Clock::time_point now=Clock::now()){
         std::lock_guard lock(mu);
+        if(!world)return false;
+        // A manifest is a frame, not a persistent job. A missed producer
+        // cancel must not leave all slots occupied after a world switch or
+        // abandoned frame. Never evict a recent same-world manifest.
+        for(auto it=frames.begin();it!=frames.end();){
+            if(it->second.world!=world||now-it->second.created>maxAge)it=frames.erase(it);
+            else ++it;
+        }
         std::size_t total=0;
         for(auto c:counts){if(c>maxCommands-total)return false;total+=c;}
         if(!total||!counts[2]||!world||!next||frames.size()>=maxFrames)return false;
-        Frame f;f.ticket=next++;f.world=world;f.expected=counts;
+        Frame f;f.ticket=next++;f.world=world;f.created=now;f.expected=counts;
         for(unsigned i=0;i<5;++i)f.sequenceUsed[i].resize(counts[i],false);
         f.commands.reserve(total);ticket=f.ticket;frames.emplace(ticket,std::move(f));return true;
     }
@@ -192,12 +204,13 @@ public:
         it->second.closed=true;return true;
     }
     bool cancel(std::uint64_t ticket){std::lock_guard lock(mu);return frames.erase(ticket)!=0;}
-    std::optional<Frame> take(std::uint64_t ticket,std::uint64_t world){
+    std::optional<Frame> take(std::uint64_t ticket,std::uint64_t world,Clock::time_point now=Clock::now()){
         std::unique_lock lock(mu,std::try_to_lock);
         if(!lock.owns_lock())return {};
         auto it=frames.find(ticket);
-        if(it==frames.end()||!it->second.closed)return {};
-        if(it->second.world!=world){frames.erase(it);return {};}
+        if(it==frames.end())return {};
+        if(it->second.world!=world||now-it->second.created>maxAge){frames.erase(it);return {};}
+        if(!it->second.closed)return {};
         Frame f=std::move(it->second);frames.erase(it);return f;
     }
     void clear(){std::lock_guard lock(mu);frames.clear();}

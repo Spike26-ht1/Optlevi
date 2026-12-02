@@ -75,6 +75,7 @@ using GetPlainBlockFn=const void*(*)(void*,const nativematerial::Cell&);
 using GetBiomeFn=void*(*)(void*,const nativematerial::Cell&);
 std::atomic<GetBlockFn> getBlockForLookup{nullptr};
 std::atomic<GetPlainBlockFn> plainBlockForLookup{nullptr};
+std::atomic<GetBlockFn> layeredEyeLookup{nullptr};
 std::atomic<GetBiomeFn> getBiomeForLookup{nullptr};
 std::atomic<unsigned> cameraSamples{0},environmentSamples{0};
 std::atomic<std::uint64_t> liveMeshRecognitions{0},liveMeshVertices{0},liveMeshTriangles{0};
@@ -309,11 +310,21 @@ eyeinputs::Sample sampleEye(void* client,void* player,std::uintptr_t renderer,st
     }
     nativematerial::Cell cameraCell{};
     unsigned char medium=255;
-    if(eyeGetters.block&&eyeGetters.liquid&&loaded(camera,cameraCell)&&
-       nativecamera::readSelf(renderer,0x949,&medium,1)){
-        auto block=nativematerial::blockName(eyeGetters.block(source,cameraCell));
-        auto liquid=nativematerial::blockName(eyeGetters.liquid(source,cameraCell));
-        out.medium=eyeinputs::immersion(medium,liquid,block);
+    if(loaded(camera,cameraCell)&&nativecamera::readSelf(renderer,0x949,&medium,1)){
+        if(eyeGetters.block&&eyeGetters.liquid){
+            auto block=nativematerial::blockName(eyeGetters.block(source,cameraCell));
+            auto liquid=nativematerial::blockName(eyeGetters.liquid(source,cameraCell));
+            out.medium=eyeinputs::immersion(medium,liquid,block);
+        }
+        if(!out.medium){
+            // The existing material lookup only proves layer 0. Layer 1
+            // is enabled by a separate match of the full two-way dispatch.
+            if(auto layered=layeredEyeLookup.load(std::memory_order_acquire)){
+                auto primary=nativematerial::blockName(layered(source,&cameraCell,0));
+                auto extra=nativematerial::blockName(layered(source,&cameraCell,1));
+                out.medium=eyeinputs::immersionFromLayers(medium,primary,extra);
+            }
+        }
     }
     return out;
 }
@@ -2124,6 +2135,14 @@ static void installMaterialHooks(bedrockbuild::Evidence const& evidence){
     // Source-backed ABI of BedrockTools GetBlockForTessellation. Do
     // not call a nonunique or unavailable native function.
     auto lookup=uniqueGameSignature("? ? ? 71 ? ? ? 54 ? ? ? 35 ? ? ? F9 ? ? ? F9 40 00 1F D6 ? ? ? F9 ? ? ? F9");
+    // The alternate ELF has a unique complete two-layer dispatcher
+    // at 0x10371348: layer 0 dispatches vtable +0x10, layer 1 +0x28.
+    // Require the whole instruction sequence on the exact supported build
+    // before allowing the secondary lookup. No alternate RVA is called.
+    const auto layered=uniqueGameSignature("5F 04 00 71 A0 00 00 54 E2 00 00 35 08 00 40 F9 02 09 40 F9 40 00 1F D6 08 00 40 F9 02 15 40 F9 40 00 1F D6");
+    if(layered&&layered==lookup)layeredEyeLookup.store(reinterpret_cast<GetBlockFn>(layered),std::memory_order_release);
+    shaderdiagnostics::record("Native immersion",layered&&layered==lookup?
+        "Verified two-layer dispatch candidate available":"Two-layer dispatch unavailable; named liquid getter only");
     std::uintptr_t plain=0;
     if(!lookup)plain=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 56 D0 3B D5 ? ? ? F9 ? ? ? F9 ? ? ? B9 ? ? ? 79 1F 01 09 6B ? ? ? 54 ? ? ? 79 F3 03 00 AA 1F 01 09 6B ? ? ? 54 E0 03 00 91");
     if(lookup||plain){
@@ -2214,6 +2233,7 @@ void uninstallRenderLevelObserver(){
     getBiomeForLookup.store(nullptr,std::memory_order_release);
     getBlockForLookup.store(nullptr,std::memory_order_release);
     plainBlockForLookup.store(nullptr,std::memory_order_release);
+    layeredEyeLookup.store(nullptr,std::memory_order_release);
     nativematerial::registry.enableQueries(false);
     clearPerspective();
     remove(perspectiveTarget,perspectiveObserver,perspectiveOriginal);

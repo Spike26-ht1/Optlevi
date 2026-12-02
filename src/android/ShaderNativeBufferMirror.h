@@ -125,6 +125,10 @@ public:
     bool current(Ticket const& t){
         std::lock_guard lock(mu);return valid(t);
     }
+    bool allCurrent(std::vector<Ticket> const& tickets){
+        std::lock_guard lock(mu);
+        return !tickets.empty()&&std::all_of(tickets.begin(),tickets.end(),[&](auto const& t){return valid(t);});
+    }
     bool complete(Ticket const& t,void const* data,std::size_t size){
         std::lock_guard lock(mu);
         if(!valid(t)||!store(t.id,data,size))return false;
@@ -156,6 +160,26 @@ public:
             "; excluded writable names="+std::to_string(unsafe.size())+
             (overflow_?"; safety limit reached":"");
     }
+};
+// Track only the objects used by a mesh. Unrelated uploads on other
+// renderer threads cannot invalidate the capture. A mutation to ANY used
+// buffer, including between two reads of the same interleaved VBO, does.
+class ReadSet {
+    Mirror& mirror_;
+    std::uintptr_t context_;
+    std::vector<Mirror::Ticket> tickets_;
+public:
+    ReadSet(Mirror& mirror,std::uintptr_t context):mirror_(mirror),context_(context){}
+    bool read(unsigned id,std::size_t offset,std::size_t size,std::vector<unsigned char>& out){
+        auto it=std::find_if(tickets_.begin(),tickets_.end(),[&](auto const& t){return t.id==id;});
+        if(it==tickets_.end()){
+            auto t=mirror_.ticket(context_,id);
+            if(!t.id)return false;
+            tickets_.push_back(t);
+        }else if(!mirror_.current(*it))return false;
+        return mirror_.read(context_,id,offset,size,out);
+    }
+    bool complete(){return mirror_.allCurrent(tickets_);}
 };
 inline Mirror mirror;
 }

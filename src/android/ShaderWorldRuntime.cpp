@@ -321,7 +321,7 @@ std::array<std::uint64_t,kBuffers> opaqueSerial{};
 std::uint64_t snapshotSerial=0;
 bool deferredReady=false,worldSceneRendered=false,worldScenePresented=false;
 struct NativeFrameTransaction {
-    std::uint64_t token=0;
+    std::uint64_t token=0,world=0;
     EGLContext context=EGL_NO_CONTEXT;
     EGLSurface surface=EGL_NO_SURFACE;
     WorldScene scene;
@@ -339,8 +339,11 @@ struct NativeFrameTransaction {
     std::unordered_map<std::uint64_t,std::uint64_t> packedRevisions;
 };
 NativeFrameTransaction nativeFrame;
+bool nativeFrameWorldCurrent(){
+    return nativeFrame.world==shaderbridge::nativematerial::registry.activeGeneration();
+}
 bool phaseOpen(unsigned phase){
-    return phase<5&&(nativeFrame.async?
+    return nativeFrameWorldCurrent()&&phase<5&&(nativeFrame.async?
         nativeFrame.activeCommand&&nativeFrame.activeCommand->phase==phase:
         phase==nativeFrame.nextPhase);
 }
@@ -2525,15 +2528,15 @@ bool recognizeNativeMesh(unsigned nativeProgram,shaderbridge::materialcontract::
         draw.attributes.push_back({std::string(name,size_t(len)),GLuint(buffer),GLuint(type),GLuint(components),
             reinterpret_cast<std::uintptr_t>(offset),std::uint64_t(stride),bool(normalized),bool(integer),unsigned(divisor)});
     }
-    const auto revision=bm::mirror.serial();
     const auto ctx=reinterpret_cast<std::uintptr_t>(eglGetCurrentContext());
+    bm::ReadSet reads(bm::mirror,ctx);
     lm::Mesh mesh;
     auto read=[&](unsigned object,std::size_t offset,std::size_t bytes,std::vector<unsigned char>& data){
-        if(bm::mirror.read(ctx,object,offset,bytes,data))return true;
+        if(reads.read(object,offset,bytes,data))return true;
         scheduleObservedBufferSnapshot(object);return false;
     };
     if(!lm::decode(draw,read,mesh,error))return false;
-    if(bm::mirror.serial()!=revision){error="Native mesh buffers changed during capture";return false;}
+    if(!reads.complete()){error="Native mesh source buffers changed during capture";return false;}
     mesh.family=family;output=std::move(mesh);return true;
 }
 static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t faceCount,
@@ -2603,6 +2606,7 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
     GLuint staging=0;
     if(!uploadOnly)glGenBuffers(1,&staging);
     const auto mirrorContext=reinterpret_cast<std::uintptr_t>(eglGetCurrentContext());
+    bm::ReadSet reads(bm::mirror,mirrorContext);
     struct Restore {
         GLint read,write;GLuint staging;
         ~Restore(){glBindBuffer(GL_COPY_READ_BUFFER,GLuint(read));glBindBuffer(GL_COPY_WRITE_BUFFER,GLuint(write));
@@ -2613,7 +2617,7 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
     auto read=[&](GLuint object,std::uint64_t offset,std::uint64_t length,std::vector<unsigned char>& data){
         if(!length||length>budget-used||offset>std::uint64_t(std::numeric_limits<GLintptr>::max()))return false;
         if(uploadOnly){
-            if(bm::mirror.read(mirrorContext,object,std::size_t(offset),std::size_t(length),data)){
+            if(reads.read(object,std::size_t(offset),std::size_t(length),data)){
                 used+=length;return true;
             }
             scheduleObservedBufferSnapshot(object);
@@ -2634,8 +2638,7 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
         bool ok=glUnmapBuffer(GL_COPY_WRITE_BUFFER)==GL_TRUE&&glGetError()==GL_NO_ERROR;
         if(ok)used+=length;return ok;
     };
-    // Reject mixed revisions if a shared-context writer intervenes.
-    const auto mirrorRevision=uploadOnly?bm::mirror.serial():0;
+    // Reject mixed revisions of the actual EBO/VBO objects, not unrelated uploads.
     std::vector<unsigned char> raw;
     auto count=faceCount*6;
     if(!read(GLuint(ebo),source.indexOffset,count*indexBytes,raw)){
@@ -2722,7 +2725,7 @@ static bool readPackedTerrainFaces(PackedTerrainSource const& source,std::size_t
         for(unsigned k=0;k<4;++k)face[k]=vertices[order[k]];
         faces.push_back(face);
     }
-    if(uploadOnly&&bm::mirror.serial()!=mirrorRevision){
+    if(uploadOnly&&!reads.complete()){
         error="Native buffer changed during capture";return false;
     }
     output=std::move(faces);error.clear();return true;
@@ -2951,6 +2954,7 @@ bool drawTerrainQuads(GeometryDraw const& draw,std::vector<TerrainQuad> const& f
 // Java scene resources; only a semantic phase provider can do that.
 namespace {
 struct TerrainReplayState {
+    std::uint64_t world=0;
     EGLContext ctx=EGL_NO_CONTEXT;
     EGLSurface surface=EGL_NO_SURFACE;
     GLuint fbo=0,depth=0;
@@ -3062,6 +3066,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     // The following native draws must not keep doing work for a graph
     // whose prerequisite already failed.
     if(terrainReplay.ctx==context&&terrainReplay.surface==pipelineSurface&&
+       terrainReplay.world==shaderbridge::nativematerial::registry.activeGeneration()&&
        (terrainReplay.rejected||terrainReplay.executed||terrainReplay.prerequisiteRejected))return false;
     const bool direct=directTerrainRequested();
     auto const& programs=selectedSource.front().geometryPrograms;
@@ -3070,8 +3075,9 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     if(std::none_of(programs.begin(),programs.end(),[](auto const& g){
         return g.name=="gbuffers_terrain"&&!g.shadow;
     }))return false;
-    if(terrainReplay.ctx!=context||terrainReplay.surface!=pipelineSurface){
-        releaseTerrainReplay();terrainReplay.ctx=context;terrainReplay.surface=pipelineSurface;
+    const auto world=shaderbridge::nativematerial::registry.activeGeneration();
+    if(terrainReplay.ctx!=context||terrainReplay.surface!=pipelineSurface||terrainReplay.world!=world){
+        releaseTerrainReplay();terrainReplay.ctx=context;terrainReplay.surface=pipelineSurface;terrainReplay.world=world;
     }
     auto& r=terrainReplay;
     r.graph=graph;
@@ -3852,6 +3858,7 @@ bool beginNativeWorldFrame(int width,int height,std::array<float,4> const& fog,
     if(!beginJavaFrame(width,height,error))return false;
     {std::lock_guard lock(mu);if(pendingAction){error="Java shader selection changing";return false;}}
     nativeFrame.token=nextNativeFrameToken++;
+    nativeFrame.world=shaderbridge::nativematerial::registry.activeGeneration();
     nativeFrame.context=eglGetCurrentContext();nativeFrame.surface=eglGetCurrentSurface(EGL_DRAW);
     nativeFrame.scene.width=width;nativeFrame.scene.height=height;nativeFrame.scene.fogClear=fog;
     token=nativeFrame.token;error.clear();return true;
@@ -3927,8 +3934,8 @@ bool finishNativeWorldFrame(std::uint64_t token,unsigned verifiedPreHudFramebuff
     if(!nativeFrameMatches(token)||nativeFrame.failed||nativeFrame.finished){
         error="Expired or aborted native world frame";return false;
     }
-    if(nativeFrame.async||nativeFrame.nextPhase!=5||nativeFrame.scene.opaque.empty()){
-        invalidateNativeFrame();error="Incomplete native world phases";return false;
+    if(!nativeFrameWorldCurrent()||nativeFrame.async||nativeFrame.nextPhase!=5||nativeFrame.scene.opaque.empty()){
+        invalidateNativeFrame();error="Incomplete or stale native world phases";return false;
     }
     auto& scene=nativeFrame.scene;
     if(!renderJavaWorldScene(scene,error)||
@@ -3980,6 +3987,7 @@ bool executeObservedTerrainGraph(unsigned& framebuffer,std::string& error){
     framebuffer=0;
     auto& r=terrainReplay;
     if(!r.graph||r.executed||r.scene.opaque.empty()||nativeFrame.token||
+       r.world!=shaderbridge::nativematerial::registry.activeGeneration()||
        r.ctx!=eglGetCurrentContext()||r.surface!=eglGetCurrentSurface(EGL_DRAW)){
         error="No complete captured opaque terrain batch";return false;
     }
@@ -4025,7 +4033,8 @@ bool presentObservedTerrainDepthMatched(unsigned framebuffer,int width,int heigh
     OwnedGpuScope owned;
     auto& r=terrainReplay;
     if(selectedSource.empty()||!selectedSource.front().observedWorldTest||
-       !r.graph||r.livePresented||r.nativeFbo!=framebuffer||r.scene.width!=width||
+       !r.graph||r.livePresented||r.world!=shaderbridge::nativematerial::registry.activeGeneration()||
+       r.nativeFbo!=framebuffer||r.scene.width!=width||
        r.scene.height!=height||r.ctx!=eglGetCurrentContext()||
        r.surface!=eglGetCurrentSurface(EGL_DRAW)||nativeFrame.token){
         error="No current terrain graph for native depth boundary";return false;
@@ -4130,7 +4139,8 @@ bool presentObservedWorldTest(int width,int height,std::string& error){
     OwnedGpuScope owned;
     auto const& r=terrainReplay;
     if(selectedSource.empty()||!selectedSource.front().observedWorldTest||
-       !r.graphOk||!r.executed||!passFbo||!glIsFramebuffer(passFbo)||
+       !r.graphOk||!r.executed||r.world!=shaderbridge::nativematerial::registry.activeGeneration()||
+       !passFbo||!glIsFramebuffer(passFbo)||
        r.ctx!=eglGetCurrentContext()||r.surface!=eglGetCurrentSurface(EGL_DRAW)||
        width!=r.scene.width||height!=r.scene.height||width<16||height<16){
         error="No current private Java test frame";return false;

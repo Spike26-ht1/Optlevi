@@ -39,6 +39,12 @@ int main(){
         assert(eye::immersion(0,"minecraft:air","minecraft:air")==0);
         assert(!eye::immersion(0,"minecraft:water","minecraft:water"));
         assert(!eye::immersion(1,"minecraft:air","minecraft:stone"));
+        assert(eye::immersionFromLayers(1,"minecraft:water","minecraft:air")==1);
+        assert(eye::immersionFromLayers(1,"minecraft:oak_stairs","minecraft:water")==1);
+        assert(eye::immersionFromLayers(1,"minecraft:lava","minecraft:air")==2);
+        assert(eye::immersionFromLayers(0,"minecraft:air","minecraft:air")==0);
+        assert(!eye::immersionFromLayers(1,"minecraft:water","minecraft:lava"));
+        assert(!eye::immersionFromLayers(0,"minecraft:air",""));
         namespace player=modmenu::android::shaderbridge::nativeplayer;
         player::Effects e;e.observed=true;
         assert(player::blindnessStrength(e)==0.0f);
@@ -58,6 +64,17 @@ int main(){
     {
         namespace ac=modmenu::android::shaderworld::asynccommands;
         ac::Mailbox mailbox;
+        {
+            ac::Mailbox abandoned;
+            auto now=ac::Mailbox::Clock::now();
+            std::uint64_t old=0,other=0,fresh=0;
+            for(unsigned i=0;i<3;++i)assert(abandoned.begin(7,{0,0,1,0,0},old,now));
+            assert(!abandoned.begin(7,{0,0,1,0,0},other,now));
+            assert(abandoned.begin(8,{0,0,1,0,0},fresh,now));
+            assert(!abandoned.cancel(old));
+            assert(abandoned.begin(8,{0,0,1,0,0},other,now+std::chrono::seconds(6)));
+            assert(!abandoned.cancel(fresh));
+        }
         std::uint64_t ticket=0;
         assert(mailbox.begin(7,{0,0,2,1,0},ticket));
         assert(!mailbox.close(ticket)&&!mailbox.take(ticket,7));
@@ -235,6 +252,17 @@ int main(){
     {
         namespace bm=modmenu::android::shaderbridge::buffermirror;
         bm::Mirror mirror;mirror.configure(true);mirror.beginFrame(1,true);
+        {
+            bm::Mirror source;source.configure(true);source.beginFrame(1,true);
+            const unsigned char bytes[]={1,2,3,4};
+            source.allocation(1,1,4,bytes);source.allocation(1,2,4,bytes);
+            bm::ReadSet capture(source,1);std::vector<unsigned char> part;
+            assert(capture.read(1,0,2,part));
+            source.update(1,2,0,1,bytes); // unrelated buffer
+            assert(capture.read(1,2,2,part)&&capture.complete());
+            source.update(1,1,0,1,bytes); // used buffer
+            assert(!capture.complete()&&!capture.read(1,0,1,part));
+        }
         unsigned char first[]={1,2,3,4},next[]={9,8};
         std::vector<unsigned char> out;
         mirror.allocation(1,7,4,first);
