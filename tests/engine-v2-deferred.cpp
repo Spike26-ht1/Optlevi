@@ -32,5 +32,9 @@ int main(){
     scene();if(!r.apply(64,64,Mode::Contact,error)){std::cerr<<error<<"\n";return 1;}
     auto lit=pixel(24,24),occluded=pixel(28,24);assert(occluded[0]<lit[0]&&pixel(2,2)==sky);
     std::cout<<"Deferred v2 real GLES: proof "<<int(base[0])<<","<<int(base[1])<<","<<int(base[2])<<" -> "<<int(proof[0])<<","<<int(proof[1])<<","<<int(proof[2])<<"; contact red "<<int(lit[0])<<" -> "<<int(occluded[0])<<"; sky unchanged; state restored\n";
+    scene();assert(r.apply(64,64,Mode::Contact,error,nullptr,0.10f));auto low=pixel(28,24);
+    scene();assert(r.apply(64,64,Mode::Contact,error,nullptr,0.23f));auto high=pixel(28,24);
+    assert(high[0]<low[0]);
+    std::cout<<"Contact strength setting: red "<<int(low[0])<<" -> "<<int(high[0])<<"\n";
     r.release();eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
 }

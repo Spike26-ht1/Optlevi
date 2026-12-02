@@ -3,9 +3,11 @@
 static bool gOptDeferredVisible=false;
 static void drawOptLeviDeferredScreen(ImVec2 display){
     namespace backend=optlevi::engine::android;
-    using namespace optlevi::engine::deferred;
+    namespace deferred=optlevi::engine::deferred;
+    using DeferredSettings=deferred::Settings;
+    using Mode=deferred::Mode;
     enum class Page { Packs, Settings, Profile, Water, Shadows, Advanced };
-    static Settings pending{};
+    static DeferredSettings pending{};
     static Page page=Page::Packs;
     static long long opened=-1;
     static bool initialized=false;
@@ -29,6 +31,7 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
         page==Page::Profile?"Profile":page==Page::Water?"Water":page==Page::Shadows?"Shadows":"Advanced";
     centered(heading,12*u);
     const float gap=6*u,w=right-left,top=42*u,bodyBottom=footer-10*u;
+    const Page currentPage=page;
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,0.f);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,0.f);
     ImGui::PushStyleColor(ImGuiCol_ChildBg,ImVec4(0.035f,0.035f,0.045f,0.85f));
@@ -43,12 +46,15 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
         std::string text=std::string(label)+": "+levels[v];
         if(ImGui::Button(text.c_str(),{-1,34*u}))v=(v+1)%3;
     };
-    if(page==Page::Packs){
+    if(currentPage==Page::Packs){
         if(btn(pending.enabled?"Shaders: Enabled":"Shaders: Disabled",left,top,w))pending.enabled=!pending.enabled;
         ImGui::SetCursorScreenPos({left,top+36*u});
         ImGui::BeginChild("##pack_list",{w,std::max(40.f,bodyBottom-top-76*u)},true);
         if(ImGui::Selectable("Deferred",pending.enabled,0,{0,36*u}))pending.enabled=true;
         ImGui::TextDisabled("Built-in shader");
+        ImGui::Text("Active: %s",name(applied.mode()));
+        ImGui::Text("Selected profile: %s",name(pending.profile));
+        if(pending.encode()!=applied.encode())ImGui::TextDisabled("Unapplied changes");
         ImGui::TextWrapped("External shaderpacks are not enabled in this engine milestone.");
         ImGui::EndChild();
         if(btn("Shader Pack Settings...",left,bodyBottom-32*u,w))page=Page::Settings;
@@ -58,31 +64,31 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
         ImGui::BeginChild("##pack_options",{w,std::max(40.f,bodyBottom-top-36*u)},true);
         ImGui::TextUnformatted("Deferred");
         ImGui::Separator();
-        if(page==Page::Settings){
+        if(currentPage==Page::Settings){
             std::string p=std::string("Profile: ")+name(pending.profile)+"...";
             if(ImGui::Button(p.c_str(),{-1,34*u}))page=Page::Profile;
             if(ImGui::Button("Shadows...",{-1,34*u}))page=Page::Shadows;
             if(ImGui::Button("Water...",{-1,34*u}))page=Page::Water;
             if(ImGui::Button("Advanced...",{-1,34*u}))page=Page::Advanced;
-        }else if(page==Page::Profile){
+        }else if(currentPage==Page::Profile){
             for(auto m:{Mode::Proof,Mode::Contact,Mode::Water,Mode::Combined})
                 if(ImGui::Selectable(name(m),pending.profile==m,0,{0,32*u}))pending.profile=m;
-        }else if(page==Page::Shadows){
+        }else if(currentPage==Page::Shadows){
             choice("Contact strength",pending.shadow);
             ImGui::TextWrapped("Screen-space contact shadows only. Object-cast shadow maps are not implemented.");
-        }else if(page==Page::Water){
+        }else if(currentPage==Page::Water){
             choice("Water intensity",pending.water);choice("Wave speed",pending.speed);
             ImGui::TextWrapped("Animated surface highlights on candidate water geometry.");
-        }else if(page==Page::Advanced){
+        }else if(currentPage==Page::Advanced){
             if(ImGui::Button("Reset to defaults",{-1,34*u})){
-                auto enabled=pending.enabled;pending=Settings{};pending.enabled=enabled;feedback="Defaults staged.";
+                auto enabled=pending.enabled;pending=DeferredSettings{};pending.enabled=enabled;feedback="Defaults staged.";
             }
             if(ImGui::Button("Export settings (clipboard)",{-1,34*u})){
-                ImGui::SetClipboardText(serialize(pending).c_str());feedback="Settings copied.";
+                ImGui::SetClipboardText(deferred::serialize(pending).c_str());feedback="Settings copied.";
             }
             if(ImGui::Button("Import settings (clipboard)",{-1,34*u})){
                 const char* text=ImGui::GetClipboardText();
-                feedback=text&&parse(text,pending)?"Settings staged.":"Invalid Deferred settings.";
+                feedback=text&&deferred::parse(text,pending)?"Settings staged.":"Invalid Deferred settings.";
             }
             if(ImGui::Button("Copy renderer log",{-1,34*u}))
                 ImGui::SetClipboardText(modmenu::android::shaderdiagnostics::snapshot().c_str());

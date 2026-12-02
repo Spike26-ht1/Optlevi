@@ -1,4 +1,5 @@
 #include "../src/engine/modules/deferred/Water.h"
+#include "../src/engine/modules/deferred/Deferred.h"
 #include "../src/engine/compiler/Program.h"
 #include <EGL/egl.h>
 #include <array>
@@ -6,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <cstdlib>
 using namespace optlevi::engine;
 int main(){
     EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);assert(eglInitialize(d,nullptr,nullptr));
@@ -96,6 +98,47 @@ void main(){color=texture(s_MatTexture,uv)*texture(s_LightMapTexture,lightUV)*ti
     }
     std::cout<<"Deferred water candidate: changed="<<effect<<" animated="<<animation<<" non-water changes="<<controls<<"; real GPU samples="<<covered<<std::endl;
     assert(effect>100&&animation>100&&controls==0&&glGetError()==GL_NO_ERROR);
+    // Split the same GPU geometry into 24 disjoint scissor batches.
+    // The exact FrameGate used by Android must not depend on seeing an
+    // opaque draw first or on the ordinal of a translucent draw.
+    auto batched=[&](bool reverse){
+        scene();
+        deferred::FrameGate gate;gate.colorClear();
+        assert(gate.waterOpen()&&!gate.terrain);
+        std::array<GLuint,24> queries{};
+        glEnable(GL_SCISSOR_TEST);
+        for(int j=0;j<24;++j){
+            int i=reverse?23-j:j;
+            glScissor(0,8+2*i,64,2);
+            assert(gate.waterOpen());
+            if(!water.draw(native,12,GL_UNSIGNED_SHORT,nullptr,0.25f,error,&queries[i])){
+                std::cerr<<"Batch "<<i<<": "<<error<<"\n";std::abort();
+            }
+        }
+        gate.closeWater();assert(!gate.waterOpen());gate.colorClear();assert(!gate.waterOpen());
+        glDisable(GL_SCISSOR_TEST);
+        glFinish();
+        unsigned hits=0;
+        for(auto q:queries){assert(q);GLuint hit=0;glGetQueryObjectuiv(q,GL_QUERY_RESULT,&hit);hits+=bool(hit);glDeleteQueries(1,&q);}
+        assert(hits==24);
+        return read();
+    };
+    auto forward=batched(false),reverse=batched(true);
+    assert(forward==reverse);
+    unsigned changedRows=0;
+    for(unsigned y=8;y<56;++y){
+        bool changed=false;
+        for(unsigned x=4;x<28;++x){
+            auto p=(y*64+x)*4;
+            for(unsigned k=0;k<3;++k)changed|=forward[p+k]!=original[p+k];
+        }
+        changedRows+=changed;
+    }
+    assert(changedRows==48);
+    scene();assert(water.draw(native,12,GL_UNSIGNED_SHORT,nullptr,0.25f,error,nullptr,0.55f));auto low=read();
+    scene();assert(water.draw(native,12,GL_UNSIGNED_SHORT,nullptr,0.25f,error,nullptr,1.35f));auto high=read();
+    assert(low!=high&&glGetError()==GL_NO_ERROR);
+    std::cout<<"Water batch regression: 24/24 forward and reverse coverage; identical output; 48/48 rows modified; intensity effective\n";
     water.release();glDeleteProgram(native);glDeleteTextures(2,tex);glDeleteBuffers(1,&vbo);glDeleteBuffers(1,&ebo);glDeleteVertexArrays(1,&vao);
     eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
 }

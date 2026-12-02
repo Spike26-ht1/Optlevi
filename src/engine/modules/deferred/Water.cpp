@@ -72,7 +72,9 @@ bool uniform(GLuint p,const char* name,GLenum expected,float* data,unsigned n){
 bool Water::draw(GLuint native,GLsizei count,GLenum type,const void* offset,float seconds,std::string& error,GLuint* coverage,float strength){
     error.clear();
     if(!native||count<3||count%3||
-       (type!=GL_UNSIGNED_SHORT&&type!=GL_UNSIGNED_INT)||!std::isfinite(seconds))return false;
+       (type!=GL_UNSIGNED_BYTE&&type!=GL_UNSIGNED_SHORT&&type!=GL_UNSIGNED_INT)||!std::isfinite(seconds)){
+        error="unsupported index arguments";return false;
+    }
     GLint current=0,vao=0,ebo=0,fbo=0,route=0,depthQuery=0,conservative=0;
     GLboolean write=GL_TRUE,feedback=GL_FALSE,paused=GL_FALSE,mask[4]{};
     glGetIntegerv(GL_CURRENT_PROGRAM,&current);glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);
@@ -81,22 +83,28 @@ bool Water::draw(GLuint native,GLsizei count,GLenum type,const void* offset,floa
     glGetBooleanv(GL_COLOR_WRITEMASK,mask);
     if(GLuint(current)!=native||!vao||!ebo||fbo||route!=GL_BACK||write||
        !glIsEnabled(GL_DEPTH_TEST)||!glIsEnabled(GL_BLEND)||
-       glIsEnabled(GL_RASTERIZER_DISCARD)||!mask[0]||!mask[1]||!mask[2])return false;
+       glIsEnabled(GL_RASTERIZER_DISCARD)||!mask[0]||!mask[1]||!mask[2]){
+        error="incompatible translucent draw state";return false;
+    }
     glGetQueryiv(GL_ANY_SAMPLES_PASSED,GL_CURRENT_QUERY,&depthQuery);
     glGetQueryiv(GL_ANY_SAMPLES_PASSED_CONSERVATIVE,GL_CURRENT_QUERY,&conservative);
     glGetBooleanv(GL_TRANSFORM_FEEDBACK_ACTIVE,&feedback);glGetBooleanv(GL_TRANSFORM_FEEDBACK_PAUSED,&paused);
-    if(depthQuery||conservative||(feedback&&!paused))return false;
+    if(depthQuery||conservative||(feedback&&!paused)){error="native query or transform feedback active";return false;}
     for(auto name:{"s_MatTexture","s_LightMapTexture","MeshContext","ViewPositionAndTime"})
-        if(glGetUniformLocation(native,name)<0)return false;
-    for(auto name:{"a_texcoord0","a_texcoord1"})if(glGetAttribLocation(native,name)<0)return false;
+        if(glGetUniformLocation(native,name)<0){error=std::string("material missing ")+name;return false;}
+    for(auto name:{"a_texcoord0","a_texcoord1"})if(glGetAttribLocation(native,name)<0){
+        error=std::string("vertex stream missing ")+name;return false;
+    }
     const GLint pos=glGetAttribLocation(native,"a_position"),col=glGetAttribLocation(native,"a_color0");
-    if(!attribute(pos,false)||!attribute(col,true))return false;
+    if(!attribute(pos,false)||!attribute(col,true)){error="incompatible packed vertex attributes";return false;}
     std::array<float,16> model{},view{},projection{};
     std::array<float,4> jitter{};
     if(!uniform(native,"u_model[0]",GL_FLOAT_MAT4,model.data(),16)||
        !uniform(native,"u_view",GL_FLOAT_MAT4,view.data(),16)||
        !uniform(native,"u_proj",GL_FLOAT_MAT4,projection.data(),16)||
-       !uniform(native,"SubPixelOffset",GL_FLOAT_VEC4,jitter.data(),4))return false;
+       !uniform(native,"SubPixelOffset",GL_FLOAT_VEC4,jitter.data(),4)){
+        error="native transform layout unavailable";return false;
+    }
     if(glGetError()!=GL_NO_ERROR){error="Pre-existing GLES error at water candidate";return false;}
     if(!program_||pos!=position_||col!=color_){
         release();program_=compiler::link(vertex,fragment,error,{{GLuint(pos),"position"},{GLuint(col),"tint"}});
@@ -109,7 +117,9 @@ bool Water::draw(GLuint native,GLsizei count,GLenum type,const void* offset,floa
     glGetIntegerv(GL_BLEND_EQUATION_RGB,&blend[4]);glGetIntegerv(GL_BLEND_EQUATION_ALPHA,&blend[5]);
     // Preserve native culling, stencil, scissor, depth function and VAO;
     // avoid modifying stencil through a second draw.
-    if(glIsEnabled(GL_STENCIL_TEST)||glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE))return false;
+    if(glIsEnabled(GL_STENCIL_TEST)||glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE)){
+        error="native stencil or alpha-to-coverage active";return false;
+    }
     glUseProgram(program_);
     glUniformMatrix4fv(glGetUniformLocation(program_,"model"),1,GL_FALSE,model.data());
     glUniformMatrix4fv(glGetUniformLocation(program_,"view"),1,GL_FALSE,view.data());

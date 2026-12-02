@@ -35,6 +35,7 @@ struct Frame {
     std::array<GLuint,64> waterQueries{};
     unsigned waterQueryCount=0,waterQueryReady=0,waterQueryHits=0,waterQueryUnmeasured=0;
     bool sampleWater=false;
+    std::string lastSample="not sampled",lastWaterReject;
     unsigned frameNumber=0,waterAttempts=0,waterDraws=0,waterRejected=0,waterInstanced=0;
     std::chrono::steady_clock::time_point lastWaterTime{};
     float waterPhase=0.f;
@@ -119,7 +120,7 @@ void observeWater(GLenum primitive,GLsizei count,GLenum type,const void* offset,
         else if(frame.sampleWater)++frame.waterQueryUnmeasured;
     }else{
         ++frame.waterRejected;
-        if(!error.empty())journal::record("Deferred water error",error,true);
+        if(!error.empty())frame.lastWaterReject=error;
     }
 }
 using DrawFn=void(*)(GLenum,GLsizei,GLenum,const void*);
@@ -217,13 +218,14 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
         glDeleteQueries(1,&q);q=0;++frame.waterQueryReady;frame.waterQueryHits+=bool(hit);
     }
     if(frame.waterQueryCount&&frame.waterQueryReady==frame.waterQueryCount){
-        journal::record("Deferred water sample","Covered draws="+std::to_string(frame.waterQueryHits)+"/"+std::to_string(frame.waterQueryCount)+
-            " unmeasured="+std::to_string(frame.waterQueryUnmeasured),true);
+        frame.lastSample="Covered draws="+std::to_string(frame.waterQueryHits)+"/"+std::to_string(frame.waterQueryCount)+
+            " unmeasured="+std::to_string(frame.waterQueryUnmeasured);
         frame.waterQueryCount=frame.waterQueryReady=frame.waterQueryHits=frame.waterQueryUnmeasured=0;
     }
     if(deferred::waterEnabled(mode())){
         journal::record("Deferred water frame","Candidates="+std::to_string(frame.waterAttempts)+" submitted="+std::to_string(frame.waterDraws)+
-            " rejected="+std::to_string(frame.waterRejected)+" unsupported instances="+std::to_string(frame.waterInstanced),true);
+            " rejected="+std::to_string(frame.waterRejected)+" unsupported instances="+std::to_string(frame.waterInstanced)+
+            "; "+frame.lastSample+(frame.lastWaterReject.empty()?"":"; last rejection="+frame.lastWaterReject),true);
     }else{
         frame.water.release();
         for(auto& q:frame.waterQueries){if(q)glDeleteQueries(1,&q);q=0;}
@@ -236,16 +238,23 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
         frame.waterPhase+=std::min(elapsed,0.1f)*settings().waterSpeed();
     }
     frame.lastWaterTime=now;
-    if(mode()==Mode::Off){
+    if(!deferred::shadowEnabled(mode())){
         frame.renderer.release();
         if(frame.coverage){glDeleteQueries(1,&frame.coverage);frame.coverage=0;}
-    }else{
+    }
+    if(mode()!=Mode::Off){
         install();
-        if(!frame.gate.attempted)report(frame.gate.terrain?"Terrain observed; no eligible pre-clear boundary":
+        if(deferred::shadowEnabled(mode())&&!frame.gate.attempted)report(frame.gate.terrain?"Terrain observed; no eligible pre-clear boundary":
             frame.gate.cleared?"Waiting for compatible terrain draw":"Waiting for full native color clear");
+        else if(mode()==Mode::Water){
+            std::lock_guard lock(statusMu);
+            message="Water candidates submitted="+std::to_string(frame.waterDraws)+"; "+frame.lastSample;
+        }
+    }else{
+        std::lock_guard lock(statusMu);message="Deferred disabled";
     }
     frame.gate.reset();frame.programCount=0;frame.attempts=0;
-    frame.waterAttempts=frame.waterDraws=frame.waterRejected=frame.waterInstanced=0;
+    frame.waterAttempts=frame.waterDraws=frame.waterRejected=frame.waterInstanced=0;frame.lastWaterReject.clear();
 }
 void stop(){
     setMode(Mode::Off);
