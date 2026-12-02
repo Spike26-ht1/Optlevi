@@ -3,12 +3,14 @@
 #include <string>
 #include "Settings.h"
 #include "DirectionalLight.h"
+#include "../../shaderpack/FinalPass.h"
 namespace optlevi::engine::deferred {
 
 // Owns GPU resources in one current GLES context. Caller must abandon
 // names on context loss and release only with their original context.
 class Renderer {
     GLuint program_=0, vao_=0, fbo_=0, color_=0, depth_=0;
+    shaderpack::FinalPass javaFinal_;
     GLuint effectsProgram_=0,effectsFbo_=0,effects_=0;
     int effectsW_=0,effectsH_=0;
     int width_=0,height_=0,stencil_=0;

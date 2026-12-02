@@ -4,7 +4,7 @@
 #include <string_view>
 #include <charconv>
 namespace optlevi::engine::deferred {
-enum class Mode { Off=0, Proof=1, Contact=2, Water=3, Combined=4 };
+enum class Mode { Off=0, Proof=1, Contact=2, Water=3, Combined=4, JavaProbe=5 };
 inline bool shadowEnabled(Mode m){return m==Mode::Proof||m==Mode::Contact||m==Mode::Combined;}
 inline bool waterEnabled(Mode m){return m==Mode::Water||m==Mode::Combined;}
 struct Settings {
@@ -14,9 +14,9 @@ struct Settings {
     unsigned quality=0; // half by default; 1=quarter, 2=full
     bool fog=false,clouds=false;
     Mode mode() const {return enabled?profile:Mode::Off;}
-    bool valid()const{return unsigned(profile)>=1&&unsigned(profile)<=4&&shadow<=2&&water<=2&&speed<=2&&quality<=2;}
-    bool atmosphere()const{return enabled&&profile!=Mode::Proof&&(fog||clouds);}
-    bool postprocess()const{return shadowEnabled(mode())||atmosphere();}
+    bool valid()const{return unsigned(profile)>=1&&unsigned(profile)<=5&&shadow<=2&&water<=2&&speed<=2&&quality<=2;}
+    bool atmosphere()const{return enabled&&profile!=Mode::Proof&&profile!=Mode::JavaProbe&&(fog||clouds);}
+    bool postprocess()const{return shadowEnabled(mode())||atmosphere()||mode()==Mode::JavaProbe;}
     float shadowStrength()const{return shadow==0?0.10f:shadow==1?0.16f:0.23f;}
     float waterStrength()const{return water==0?0.55f:water==1?1.f:1.35f;}
     float waterSpeed()const{return speed==0?0.5f:speed==1?1.f:1.6f;}

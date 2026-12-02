@@ -116,8 +116,9 @@ struct State {
     }
 };
 }
-void Renderer::abandon(){program_=vao_=fbo_=color_=depth_=effectsProgram_=effectsFbo_=effects_=0;width_=height_=stencil_=effectsW_=effectsH_=0;}
+void Renderer::abandon(){javaFinal_.abandon();program_=vao_=fbo_=color_=depth_=effectsProgram_=effectsFbo_=effects_=0;width_=height_=stencil_=effectsW_=effectsH_=0;}
 void Renderer::release(){
+    javaFinal_.release();
     if(program_)glDeleteProgram(program_);
     if(effectsProgram_)glDeleteProgram(effectsProgram_);
     if(effectsFbo_)glDeleteFramebuffers(1,&effectsFbo_);
@@ -179,10 +180,12 @@ bool Renderer::prepareEffects(int w,int h,std::string& error){
 }
 bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength,DirectionalLight const* light,unsigned quality,bool fog,bool clouds){
     error.clear();
+    const bool javaProbe=mode==Mode::JavaProbe;
+    if(javaProbe){fog=false;clouds=false;}
     bool directional=light&&light->valid&&shadowEnabled(mode)&&mode!=Mode::Proof;
     fog=fog&&mode!=Mode::Proof&&mode!=Mode::Off&&light&&light->cameraValid&&light->fogValid;
     clouds=clouds&&mode!=Mode::Proof&&mode!=Mode::Off&&light&&light->cameraValid&&light->timeValid;
-    if(!shadowEnabled(mode)&&!fog&&!clouds){error="No enabled effects with verified inputs";return false;}
+    if(!shadowEnabled(mode)&&!fog&&!clouds&&!javaProbe){error="No enabled effects with verified inputs";return false;}
     bool reduced=directional||fog||clouds;
     int scale=quality==1?4:quality==2?1:2;
     if(w<64||h<64||w>4096||h>4096){error="Unsupported Deferred dimensions";return false;}
@@ -201,6 +204,7 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     if(active||conservative||(feedback&&!paused)){error="Native query/feedback active; skipped";return false;}
     State state;
     if(!prepare(w,h,stencilBits,error))return false;
+    if(javaProbe&&!javaFinal_.ready()&&!javaFinal_.prepare(shaderpack::probeVertex,shaderpack::probeFragment,error))return false;
     if(reduced&&!prepareEffects((w+scale-1)/scale,(h+scale-1)/scale,error))return false;
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glReadBuffer(GL_BACK);
@@ -241,9 +245,12 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     }
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glViewport(0,0,w,h);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE);
-    glUseProgram(program_);
     glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,color_);
     glActiveTexture(GL_TEXTURE1);glBindSampler(1,0);glBindTexture(GL_TEXTURE_2D,depth_);
+    if(javaProbe){
+        if(!javaFinal_.bind(w,h,light,error))return false;
+    }else{
+    glUseProgram(program_);
     glUniform1i(glGetUniformLocation(program_,"sceneColor"),0);
     glUniform1i(glGetUniformLocation(program_,"sceneDepth"),1);
     glUniform1i(glGetUniformLocation(program_,"mode"),int(mode));
@@ -261,6 +268,7 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
         glUniform1f(glGetUniformLocation(program_,"lightWeight"),light->lightWeight);
         glUniform3fv(glGetUniformLocation(program_,"towardLight"),1,light->towardView.data());
         glUniformMatrix4fv(glGetUniformLocation(program_,"inverseProjection"),1,GL_FALSE,light->inverseProjection.data());
+    }
     }
     if(glGetError()!=GL_NO_ERROR){error="Deferred state setup failed";return false;}
     GLuint query=0;

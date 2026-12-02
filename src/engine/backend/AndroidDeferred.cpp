@@ -189,7 +189,7 @@ void observeClear(GLbitfield mask){
     // A known non-Overworld dimension is not an atmospheric sky.
     if(world&&world->dimension!=0){config.fog=false;config.clouds=false;}
     frame.lightContinuity.resolve(light,world&&world->dimension==0?world->world:0,frame.light.ambiguous);
-    if(config.mode()!=Mode::Proof){
+    if(config.mode()!=Mode::Proof&&config.mode()!=Mode::JavaProbe){
         if(light.valid){
             auto const& v=light.towardWorld;
             journal::record("Deferred celestial direction","Candidate x="+std::to_string(v[0])+" y="+std::to_string(v[1])+" z="+std::to_string(v[2])+" held="+std::to_string(light.lightHeld),true);
@@ -198,7 +198,8 @@ void observeClear(GLbitfield mask){
             " celestial="+std::to_string(frame.light.celestial)+" ambiguous="+std::to_string(frame.light.ambiguous)+")",true);
     }
     if(frame.renderer.apply(frame.width,frame.height,config.mode(),error,&frame.coverage,config.shadowStrength(),&light,config.quality,config.fog,config.clouds))
-        report("Deferred effects submitted: directional="+std::to_string(light.valid&&deferred::shadowEnabled(config.mode())&&config.mode()!=Mode::Proof)+
+        report("Deferred effects submitted: javaFinalProbe="+std::to_string(config.mode()==Mode::JavaProbe)+
+            " directional="+std::to_string(light.valid&&deferred::shadowEnabled(config.mode())&&config.mode()!=Mode::Proof)+
             " scale="+std::to_string(config.quality==1?4:config.quality==2?1:2)+
             " fog="+std::to_string(config.atmosphere()&&config.fog&&light.cameraValid&&light.fogValid)+
             " clouds="+std::to_string(config.atmosphere()&&config.clouds&&light.cameraValid&&light.timeValid));

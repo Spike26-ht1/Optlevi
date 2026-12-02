@@ -4,7 +4,7 @@
 using namespace optlevi::engine::deferred;
 int main(){
     unsigned total=0;
-    for(unsigned e=0;e<2;++e)for(unsigned p=1;p<=4;++p)
+    for(unsigned e=0;e<2;++e)for(unsigned p=1;p<=5;++p)
     for(unsigned s=0;s<3;++s)for(unsigned w=0;w<3;++w)for(unsigned t=0;t<3;++t){
         for(unsigned q=0;q<3;++q)for(unsigned f=0;f<2;++f)for(unsigned c=0;c<2;++c){
         Settings a{bool(e),Mode(p),s,w,t,q,bool(f),bool(c)},b;

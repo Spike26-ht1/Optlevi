@@ -152,5 +152,28 @@ int main(){
     cloudScene();atmosphere.cameraValid=false;
     assert(!r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,true)&&image()==original);
     skyModel[12]=-100;assert(lightFrame.observeCelestial(skyModel,projection));assert(!lightFrame.light().valid);
+    // The new final-stage ABI consumes the exact same captured color and
+    // depth used by Deferred, not a synthetic texture or CPU replacement.
+    castScene();auto nativeFinal=image();
+    assert(r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&direct));
+    auto renderedFinal=image();
+    assert(renderedFinal!=nativeFinal&&pixel(2,2)==sky);
+    castScene();auto absent=direct;absent.cameraValid=false;
+    assert(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&absent)&&image()==nativeFinal);
+    optlevi::engine::shaderpack::FinalPass incompatible;
+    using optlevi::engine::shaderpack::probeVertex;
+    assert(!incompatible.prepare(probeVertex,R"GLSL(#version 330 core
+uniform sampler2D shadowtex0;
+layout(location=0) out vec4 color;
+void main(){color=texture(shadowtex0,vec2(.5));}
+)GLSL",error));
+    assert(incompatible.prepare(probeVertex,R"GLSL(#version 330 core
+uniform vec3 cameraPosition;
+layout(location=0) out vec4 color;
+void main(){color=vec4(fract(cameraPosition),1);}
+)GLSL",error));
+    assert(!incompatible.bind(64,64,&direct,error));
+    incompatible.release();
+    std::cout<<"Portable Java final ABI: native color/depth modified; sky unchanged; unavailable camera and shadowtex0 rejected\n";
     r.release();eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
 }
