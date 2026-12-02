@@ -52,8 +52,8 @@ bool fullClear(){
     return s[0]<=0&&s[1]<=0&&s[2]>=frame.width&&s[3]>=frame.height;
 }
 void observeDraw(GLenum mode,GLsizei count,GLsizei instances){
-    if(!current()||!frame.gate.cleared||frame.gate.terrain||frame.gate.attempted||
-       mode!=GL_TRIANGLES||count<6||instances<1||frame.attempts>=512)return;
+    if(!frame.gate.cleared||frame.gate.terrain||frame.gate.attempted||
+       mode!=GL_TRIANGLES||count<6||instances<1||frame.attempts>=512||!current())return;
     ++frame.attempts;
     GLint p=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);
     if(p<=0||frame.programCount>=frame.programs.size())return;
@@ -77,9 +77,9 @@ void observeClear(GLbitfield mask){
     if(mask&GL_COLOR_BUFFER_BIT){
         frame.gate.colorClear();frame.programCount=0;frame.attempts=0;return;
     }
-    if(!(mask&GL_DEPTH_BUFFER_BIT)||!deferred::shadowEnabled(selected.load()))return;
+    if(!(mask&GL_DEPTH_BUFFER_BIT))return;
     GLboolean write=GL_FALSE;glGetBooleanv(GL_DEPTH_WRITEMASK,&write);
-    if(!write||!frame.gate.takeDepthClear())return;
+    if(!write||!frame.gate.takeDepthClear()||!deferred::shadowEnabled(selected.load()))return;
     std::string error;
     if(frame.renderer.apply(frame.width,frame.height,selected.load(),error,&frame.coverage))
         report("Candidate pre-clear Deferred draw submitted; awaiting sample coverage (not verified semantic phase)");

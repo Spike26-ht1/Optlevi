@@ -20,6 +20,10 @@ jobs:
           sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev
           g++ -std=c++17 -Wall -Wextra -O2 tests/engine-v2-deferred.cpp src/engine/modules/deferred/Deferred.cpp -lEGL -lGLESv2 -o /tmp/engine-v2-deferred
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/engine-v2-deferred
+      - name: Verify native GPU water candidate motion and unchanged control material
+        run: |
+          g++ -std=c++17 -Wall -Wextra -O2 tests/engine-v2-water.cpp src/engine/modules/deferred/Water.cpp -lEGL -lGLESv2 -o /tmp/engine-v2-water
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/engine-v2-water
       - name: Stage new runtime and verify legacy loader is absent
         run: |
           python3 scripts/prepare-optlevi.py
@@ -34,7 +38,7 @@ jobs:
           python3 scripts/build-resource-pack.py
   arm64-device-test:
     needs: host-deferred
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[device-test]')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
