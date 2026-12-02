@@ -16,7 +16,7 @@ def main():
         "    src/EglOverlay.cpp\n    src/engine/backend/AndroidDeferred.cpp\n    src/engine/modules/deferred/Deferred.cpp\n    src/engine/modules/deferred/Water.cpp\n    src/ShaderLogExport.cpp\n    src/ShaderImportBridge.cpp\n")
     once(N/"CMakeLists.txt","    log android EGL GLESv3\n","    log android EGL GLESv3 z\n")
     once(N/"src/EglOverlay.cpp",'#include "State.h"\n',
-        '#include "State.h"\n#include "engine/backend/AndroidDeferred.h"\n#include "ShaderLogExport.h"\n#include "ShaderImportBridge.h"\n')
+        '#include "State.h"\n#include "engine/backend/AndroidDeferred.h"\n#include "ShaderDiagnostics.h"\n#include "ShaderLogExport.h"\n#include "ShaderImportBridge.h"\n')
     once(N/"src/EglOverlay.cpp","    if (game) {\n",
         "    if (game) {\n        if(shaderimport::pickerOpen())return;\n        if(shaderimport::takeReturnRequest()){\n            scrollTarget=nullptr;scrolling=false;gFailed=false;\n            input::onMenuClosed();\n            if(gImGui){ImGui::SetCurrentContext(gImGui);ImGui::GetIO().AddMouseButtonEvent(0,false);ImGui::ClearActiveID();}\n            shaderdiagnostics::record(\"Picker\",\"Returned to shader menu; selection retained\");\n            st.shaderOpenRequested.store(true);\n            if(!st.menuOpen.load())openMenu();\n        }\n        if(gFailed)return;\n        optlevi::engine::android::gameSwap(display,surface);\n        shaderdiagnostics::persistMediaLog();\n")
     once(N/"src/ModMenuMod.cpp",'#include "State.h"\n',
