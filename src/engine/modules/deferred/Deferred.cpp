@@ -12,7 +12,7 @@ void main(){
 )GLSL";
 constexpr auto fragment=R"GLSL(#version 330 core
 uniform sampler2D sceneColor;
-uniform sampler2D sceneDepth;
+uniform highp sampler2D sceneDepth;
 uniform int mode;
 layout(location=0) out vec4 color;
 void main(){
@@ -28,7 +28,6 @@ void main(){
     }
     vec3 shaded=base*(1.0-0.16*contact);
     color=vec4(mode==1?mix(shaded,vec3(0.04,0.76,0.90),0.55):shaded,1.0);
-    gl_FragDepth=d;
 }
 )GLSL";
 GLuint compile(GLenum type,const char* source,std::string& error){
@@ -110,7 +109,7 @@ bool Renderer::prepare(int w,int h,int stencil,std::string& error){
 }
 bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage){
     error.clear();
-    if(mode==Mode::Off)return false;
+    if(!shadowEnabled(mode))return false;
     if(w<64||h<64||w>4096||h>4096){error="Unsupported Deferred dimensions";return false;}
     GLint fbo=0,samples=0,depthBits=0,stencilBits=0,red=0,route=0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);glGetIntegerv(GL_SAMPLES,&samples);
@@ -135,7 +134,10 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage){
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
     glViewport(0,0,w,h);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glDisable(GL_STENCIL_TEST);
     glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
-    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_EQUAL);glDepthRangef(0,1);glDepthMask(GL_FALSE);
+    // Snapshot and output use the very same target with no intervening
+    // native draw. The fragment discards unoccupied depth; rewriting a
+    // quantized depth with GL_EQUAL is unnecessary and can reject all pixels.
+    glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE);
     glUseProgram(program_);glBindVertexArray(vao_);
     glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,color_);

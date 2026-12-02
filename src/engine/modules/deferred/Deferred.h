@@ -2,7 +2,9 @@
 #include <GLES3/gl3.h>
 #include <string>
 namespace optlevi::engine::deferred {
-enum class Mode { Off=0, Proof=1, Contact=2 };
+enum class Mode { Off=0, Proof=1, Contact=2, Water=3, Combined=4 };
+inline bool shadowEnabled(Mode m){return m==Mode::Proof||m==Mode::Contact||m==Mode::Combined;}
+inline bool waterEnabled(Mode m){return m==Mode::Water||m==Mode::Combined;}
 // Owns GPU resources in one current GLES context. Caller must abandon
 // names on context loss and release only with their original context.
 class Renderer {

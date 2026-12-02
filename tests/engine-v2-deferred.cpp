@@ -25,7 +25,9 @@ int main(){
     auto base=pixel(24,24),sky=pixel(2,2);
     glEnable(GL_BLEND);glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);
     if(!r.apply(64,64,Mode::Proof,error)){std::cerr<<error<<"\n";return 1;}
-    auto proof=pixel(24,24);assert(proof!=base&&pixel(2,2)==sky);
+    auto proof=pixel(24,24),afterSky=pixel(2,2);
+    std::cout<<"Proof sample before "<<int(base[0])<<","<<int(base[1])<<","<<int(base[2])<<" after "<<int(proof[0])<<","<<int(proof[1])<<","<<int(proof[2])<<"; sky "<<int(sky[0])<<" -> "<<int(afterSky[0])<<std::endl;
+    assert(proof!=base&&afterSky==sky);
     GLboolean mask=0;glGetBooleanv(GL_DEPTH_WRITEMASK,&mask);assert(mask&&glIsEnabled(GL_BLEND));GLint func=0;glGetIntegerv(GL_DEPTH_FUNC,&func);assert(func==GL_LESS);
     scene();if(!r.apply(64,64,Mode::Contact,error)){std::cerr<<error<<"\n";return 1;}
     auto lit=pixel(24,24),occluded=pixel(28,24);assert(occluded[0]<lit[0]&&pixel(2,2)==sky);
