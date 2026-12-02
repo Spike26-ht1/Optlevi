@@ -18,7 +18,7 @@ fabric=(R/"src/ui/OptLeviFabricScreen.inc").read_text()
 catalog=(R/"src/ui/OptLeviShaderCatalog.inc").read_text()
 manifest=json.loads((R/"resources/levi_api/manifest.json").read_text())
 
-assert manifest["header"]["version"]==[0,12,0]
+assert manifest["header"]["version"]==[0,13,0]
 assert '#include "OptLeviShaderScreen.inc"' in fabric
 assert "drawOptLeviShadersScreen(display);" in fabric
 assert "OptLeviShaderGlesTest.inc" in ui and "OptLeviShaderGlesTest.inc" in prep
@@ -52,11 +52,25 @@ assert "glBindFramebuffer(GL_FRAMEBUFFER,GLuint(savedFbo))" in gl
 assert "glUseProgram(GLuint(savedProgram))" in gl
 assert "glViewport(savedViewport[0]" in gl
 assert 'optReadZipShader' in gl
-assert 'optTranslateFinal' in gl
+compiler=(R/"src/ui/OptLeviShaderCompiler.inc").read_text()
+assert '#include "OptLeviShaderCompiler.inc"' in gl and "OptLeviShaderCompiler.inc" in prep
+assert "optTranslateFinal" in compiler and "optShaderTokens" in compiler
 assert "Full Java shader loader" not in ui
-assert "shaderworld::requestEnable(" in ui
+assert "shaderworld::requestPipeline(" in ui
+assert "Activate NativeFX (Mobile)" in ui
+assert "OptLevi-NativeFX-1.1.zip" in ui
 assert "shaderworld::requestDisable()" in ui
 assert 'optEnds(name,".zip")' in catalog and "optInspectZip" in catalog
 assert "reloadMaterial(" not in ui and "glDrawArrays" not in ui
-print("OptLevi 0.9: Android system picker, safe import, Iris UI and real GLES shader preview connected.")
+print("OptLevi 0.13: Android system picker, safe import, Iris UI and real GLES shader preview connected.")
 print("Important: this proves code wiring only; world shader integration remains separate.")
+
+# Regression: Apply must not discard the explicitly confirmed mode.
+assert 'gOptSavedWorldMode=controlledTest?OptWorldMode::Outdoor:OptWorldMode::Native' in ui
+assert 'auto mode=sameChoice?gOptSavedWorldMode:OptWorldMode::Unchosen' in ui
+assert 'passes.front().controlledWorldTest=controlled' in ui
+
+# Default BSL LOW Apply and explicit strict mode must be distinct.
+assert 'const bool bslLow=gOptShadersSelection.starts_with("BSL")&&gOptProfile=="LOW"' in ui
+assert '(bslLow||mode==OptWorldMode::Outdoor)' in ui
+assert 'if(controlledTest)gOptProfile="LOW"' in ui

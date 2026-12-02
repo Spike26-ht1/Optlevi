@@ -18,6 +18,7 @@ on:
       - feature/java-final-world-test-v10
       - feature/bsl-final-preprocessor-v11
       - fix/shader-import-lifecycle-v12
+      - feature/java-composite-pipeline-v13
     paths:
       - "scripts/prepare-optlevi.py"
       - "scripts/prepare-levi-api.py"
@@ -33,6 +34,9 @@ on:
       - "scripts/prepare-iris-import.py"
       - "scripts/prepare-java-world-test.py"
       - "scripts/test-java-world-test.py"
+      - "tests/java-composite-gles.cpp"
+      - "tests/java-real-pack-gles.cpp"
+      - "tests/test-gles-hook-inventory.py"
       - "src/android/ShaderWorldRuntime.*"
       - "src/android/ShaderImportBridge.*"
       - "src/ui/OptLeviShaderGlesTest.inc"
@@ -50,8 +54,17 @@ on:
       - "scripts/test-optlevi-touch.py"
       - "scripts/test-optlevi-pause-ui.py"
       - "docs/ui-research-log.md"
+      - "shaderpacks/**"
+      - "scripts/build-nativefx.py"
+      - "scripts/test-nativefx.py"
+      - "tests/nativefx-gles.cpp"
+      - "src/shaders/**"
+      - "scripts/build-nativeworld-dev.py"
+      - "scripts/test-nativeworld-dev.py"
+      - "tests/nativeworld-gles.cpp"
       - ".github/workflows/optlevi-android.yml"
-      - "patches/modmenube/**"
+      - "native-template/**"
+      - ".gitmodules"
   pull_request:
     paths:
       - "scripts/prepare-optlevi.py"
@@ -65,21 +78,98 @@ on:
       - "resources/levi_api/**"
       - "assets/**"
       - "scripts/package-optlevi.py"
+      - "shaderpacks/**"
+      - "scripts/build-nativefx.py"
+      - "scripts/test-nativefx.py"
+      - "tests/nativefx-gles.cpp"
       - ".github/workflows/optlevi-android.yml"
-      - "patches/modmenube/**"
+      - "native-template/**"
+      - ".gitmodules"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  real-bsl-preflight:
+    runs-on: ubuntu-24.04
+    outputs:
+      host_only: ${{ steps.mode.outputs.host_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Determine validation-only mode from tested commit
+        id: mode
+        run: |
+          if git log -1 --format=%B | grep -Fq '[host-only]'; then
+            echo 'host_only=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'host_only=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download original BSL v10.1.8 from publisher CDN and verify exact user archive SHA1
+        run: |
+          python3 - <<'PY'
+          import urllib.request, json, hashlib, pathlib
+          sha="e89818c8827d0131c102fb480c3c3446624db0df"
+          def get(url):
+              return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent":"OptLevi/0.13 (shader compatibility CI)"}),timeout=30).read()
+          info=json.loads(get("https://api.modrinth.com/v2/version_file/"+sha+"?algorithm=sha1"))
+          file=next(f for f in info["files"] if f["hashes"]["sha1"]==sha)
+          assert file["url"].startswith("https://cdn.modrinth.com/"), "Not publisher CDN"
+          raw=get(file["url"])
+          assert hashlib.sha1(raw).hexdigest()==sha
+          pathlib.Path("/tmp/BSL_v10.1.8.zip").write_bytes(raw)
+          print("Exact BSL archive verified; no pack contents stored in repo or artifacts")
+          PY
+      - name: Execute continuous original BSL shader fixture with OptLevi and Mesa GLES3
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y libegl1-mesa-dev libgles2-mesa-dev zlib1g-dev
+          mkdir -p /tmp/optlevi-headers/stb
+          curl -fsSL --retry 3 -o /tmp/optlevi-headers/stb/stb_image.h https://raw.githubusercontent.com/nothings/stb/5736b15f7ea0ffb08dd38af21067c314d6a3aae9/stb_image.h
+          g++ -std=c++17 -O2 -pthread -I /tmp/optlevi-headers -I src/android tests/java-real-pack-gles.cpp -lEGL -lGLESv2 -lz -o /tmp/optlevi-real-pack
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-real-pack /tmp/BSL_v10.1.8.zip LOW --draw-bsl
+      - name: Execute imported Deferred Probe through observed native terrain path
+        run: |
+          python3 - <<'PY'
+          import pathlib, zipfile
+          root=pathlib.Path("shaderpacks/OptLevi-Deferred-Probe")
+          with zipfile.ZipFile("/tmp/OptLevi-Deferred-Probe.zip","w",zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(root.rglob("*")):
+                  if p.is_file(): z.write(p,p.relative_to(root))
+          PY
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-real-pack /tmp/OptLevi-Deferred-Probe.zip "" --draw-deferred
+      - name: Validate integrated CPU and GLES provider invariants
+        run: |
+          c++ -std=c++17 -pthread -Isrc/android tests/shader-diagnostics.cpp -o /tmp/optlevi-diagnostics
+          /tmp/optlevi-diagnostics
+          printf '#include "OptLeviWorldProvider.h"\nint main(void){return 0;}\n' | cc -std=c11 -Wall -Werror -I src/android -x c -fsyntax-only -
+          g++ -std=c++17 -O2 -pthread -I src/android tests/java-composite-gles.cpp src/android/ShaderWorldRuntime.cpp -lEGL -lGLESv2 -o /tmp/optlevi-java-composite
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-java-composite
+
   optlevi-arm64:
+    # No Android package until the integrated provider tests succeed.
+    # Manual dispatch can explicitly build a previously host-only commit.
+    needs: real-bsl-preflight
+    if: "github.event_name == 'workflow_dispatch' || needs.real-bsl-preflight.outputs.host_only != 'true'"
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout OptLevi and upstream submodules
+      - name: Checkout OptLevi and launcher SDK
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Validate safe material and geometry resource audit
+        run: python3 tests/test-gold-mine-research.py
+
+      - name: Validate startup GLES hook inventory
+        run: python3 tests/test-gles-hook-inventory.py
+
+      - name: Test bounded renderer diagnostic journal
+        run: |
+          c++ -std=c++17 -pthread -Isrc/android tests/shader-diagnostics.cpp -o /tmp/optlevi-diagnostics
+          /tmp/optlevi-diagnostics
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -89,12 +179,7 @@ jobs:
       - name: Install NDK
         run: sdkmanager --install "ndk;28.2.13676358"
 
-      - name: Apply verified LeviLauncher compatibility patch
-        run: |
-          git -C ModMenuBE apply --check "$GITHUB_WORKSPACE/patches/modmenube/0001-align-current-levilauncher.patch"
-          git -C ModMenuBE apply "$GITHUB_WORKSPACE/patches/modmenube/0001-align-current-levilauncher.patch"
-
-      - name: Apply OptLevi native mod branding
+      - name: Stage OptLevi native template
         run: python3 scripts/prepare-optlevi.py
 
       - name: Replace floating launcher button with Levi API resource UI
@@ -112,8 +197,8 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import json
-          screen = Path("ModMenuBE/src/ui/ModMenuScreen.cpp").read_text()
-          widgets = Path("ModMenuBE/src/ui/OreTheme.cpp").read_text()
+          screen = Path("build/native-template/src/ui/ModMenuScreen.cpp").read_text()
+          widgets = Path("build/native-template/src/ui/OreTheme.cpp").read_text()
           pause = Path("resources/levi_api/ui/pause_screen.json").read_text()
           assert 'titleText = "Mods";' in screen
           assert 'col::rgb(0x262A31, 245)' in screen
@@ -140,7 +225,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, zipfile, pathlib
-          p = pathlib.Path("build/OptLevi-LeviAPI-0.12.0.mcpack")
+          p = pathlib.Path("build/OptLevi-LeviAPI-0.13.0.mcpack")
           assert p.is_file()
           with zipfile.ZipFile(p) as z:
               assert "ui/start_screen.json" in z.namelist()
@@ -152,7 +237,7 @@ jobs:
               assert button[key]["$pressed_button_name"] == "button.optlevi_open_menu"
               assert button["start_screen_content"]["modifications"][0]["control_name"] == "skin_panel"
               assert "pack_icon.png" in z.namelist()
-          entry = pathlib.Path("ModMenuBE/android/src/Entry.cpp").read_text()
+          entry = pathlib.Path("build/native-template/android/src/Entry.cpp").read_text()
           assert "ButtonBuilder" not in entry, "Old native floating button still present"
           assert "registerModule" in entry
           print("Static JSON UI contract and floating-button removal verified")
@@ -163,9 +248,9 @@ jobs:
           python3 scripts/prepare-optlevi-touch.py
           python3 - <<'PY'
           from pathlib import Path
-          entry = Path("ModMenuBE/android/src/Entry.cpp").read_text()
-          bridge = Path("ModMenuBE/android/src/GameUiTouchBridge.cpp").read_text()
-          cmake = Path("ModMenuBE/android/CMakeLists.txt").read_text()
+          entry = Path("build/native-template/android/src/Entry.cpp").read_text()
+          bridge = Path("build/native-template/android/src/GameUiTouchBridge.cpp").read_text()
+          cmake = Path("build/native-template/android/CMakeLists.txt").read_text()
           assert "gameui::install();" in entry
           assert "gameui::uninstall();" in entry
           assert "src/GameUiTouchBridge.cpp" in cmake
@@ -180,15 +265,15 @@ jobs:
           python3 scripts/prepare-iris-import.py
           python3 - <<'PY'
           from pathlib import Path
-          entry=Path("ModMenuBE/android/src/Entry.cpp").read_text()
-          cmake=Path("ModMenuBE/android/CMakeLists.txt").read_text()
-          screen=Path("ModMenuBE/src/ui/OptLeviShaderScreen.inc").read_text()
+          entry=Path("build/native-template/android/src/Entry.cpp").read_text()
+          cmake=Path("build/native-template/android/CMakeLists.txt").read_text()
+          screen=Path("build/native-template/src/ui/OptLeviShaderScreen.inc").read_text()
           assert "shaderimport::install();" in entry
           assert "shaderimport::uninstall();" in entry
           assert "src/ShaderImportBridge.cpp" in cmake
           assert "GLESv3 z" in cmake
-          assert "nativeOnDocumentResult" in Path("ModMenuBE/android/src/ShaderImportBridge.cpp").read_text()
-          staged = Path("ModMenuBE/android/src/ShaderImportBridge.cpp").read_text()
+          assert "nativeOnDocumentResult" in Path("build/native-template/android/src/ShaderImportBridge.cpp").read_text()
+          staged = Path("build/native-template/android/src/ShaderImportBridge.cpp").read_text()
           assert 'fs::rename(input,staging,ec)' in staged
           assert 'std::thread([staging,name]' in staged
           assert 'if(importWorker.joinable())importWorker.join()' in staged
@@ -202,15 +287,37 @@ jobs:
       - name: Test Java shaderpack ZIP includes and safety on host C++
         run: python3 scripts/test-java-bsl.py
 
+      - name: Execute real three-pass GLES3 composite and pixel readback on Linux
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev
+          printf '#include "OptLeviWorldProvider.h"\nint main(void){return 0;}\n' | cc -std=c11 -Wall -Werror -I src/android -x c -fsyntax-only -
+          g++ -std=c++17 -O2 -pthread -I src/android tests/java-composite-gles.cpp src/android/ShaderWorldRuntime.cpp -lEGL -lGLESv2 -o /tmp/optlevi-java-composite
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-java-composite
+
+      - name: Execute NativeFX shader with profile and pixel readback tests
+        run: python3 scripts/test-nativefx.py
+
+      - name: Upload OptLevi NativeFX shader
+        uses: actions/upload-artifact@v4
+        with:
+          name: OptLevi-NativeFX-1.1
+          path: build/nativefx/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Execute NativeWorld shadow / water / leaf geometry fixture
+        run: python3 scripts/test-nativeworld-dev.py
+
       - name: Install opt-in Java final-pass world GPU test
         run: |
           python3 scripts/prepare-java-world-test.py
           python3 scripts/test-java-world-test.py
           python3 - <<'PY'
           from pathlib import Path
-          native = Path("ModMenuBE/android/src")
+          native = Path("build/native-template/android/src")
           assert 'shaderworld::beforeSwap(worldW,worldH)' in (native/"EglOverlay.cpp").read_text()
-          assert 'ShaderWorldRuntime.cpp' in Path("ModMenuBE/android/CMakeLists.txt").read_text()
+          assert 'ShaderWorldRuntime.cpp' in Path("build/native-template/android/CMakeLists.txt").read_text()
           assert 'shaderworld::stop();' in (native/"Entry.cpp").read_text()
           print("Experimental world GLSL pass installed in existing game EGL hook")
           PY
@@ -244,7 +351,7 @@ jobs:
 
       - name: Configure ARM64
         run: |
-          cmake -S ModMenuBE/android -B build/optlevi-arm64-v8a -G Ninja \
+          cmake -S build/native-template/android -B build/optlevi-arm64-v8a -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
             -DANDROID_NDK="$ANDROID_HOME/ndk/28.2.13676358" \
             -DANDROID_ABI=arm64-v8a \
@@ -271,6 +378,8 @@ jobs:
           print("OptLevi archive structure and manifest verified")
           PY
           readelf -h build/optlevi-arm64-v8a/package/OptLevi/libOptLevi.so | grep -q AArch64
+          readelf -Ws build/optlevi-arm64-v8a/package/OptLevi/libOptLevi.so | grep optlevi_get_world_api_v1
+          readelf -Ws build/optlevi-arm64-v8a/package/OptLevi/libOptLevi.so | grep optlevi_set_native_draw_callback_v1
 
       - name: Assemble complete LeviPack with original project icon
         run: python3 scripts/package-optlevi.py
@@ -283,7 +392,7 @@ jobs:
           from hashlib import sha256
           import json, struct
 
-          package = Path("build/OptLevi-0.12.0-arm64-v8a.levipack")
+          package = Path("build/OptLevi-0.13.0-arm64-v8a.levipack")
           assert package.is_file(), package
           prefix = "OptLevi/resources/minecraft_resource_packs/LeviAPI/"
           original = Path("assets/optlevi-original-200.png").read_bytes()
@@ -293,6 +402,13 @@ jobs:
               assert manifest["entry"] == "libOptLevi.so"
               assert manifest["overwrite_folders"] == ["resources/minecraft_resource_packs"]
               assert manifest["icon"] == "icon.png"
+              assert manifest["overwrite_files"][:2] == ["icon.png", "shaderpacks/OptLevi-NativeFX-1.1.zip"]
+              assert "shaderpacks/OptLevi-JavaTerrain-0.1.zip" in manifest["overwrite_files"]
+              from io import BytesIO
+              with ZipFile(BytesIO(z.read("OptLevi/shaderpacks/OptLevi-JavaTerrain-0.1.zip"))) as terrain:
+                  assert terrain.testzip() is None
+                  assert b"optlevi.directTerrainColor=true" in terrain.read("shaders/shaders.properties")
+                  assert "shaders/gbuffers_terrain.vsh" in terrain.namelist()
               for path in ["manifest.json", "ui/start_screen.json", "ui/pause_screen.json", "ui/_ui_defs.json", "pack_icon.png"]:
                   assert prefix + path in z.namelist(), path
               assert z.read("OptLevi/icon.png") == original
@@ -312,16 +428,16 @@ jobs:
       - name: Upload complete OptLevi resource-integrated LeviPack
         uses: actions/upload-artifact@v4
         with:
-          name: OptLevi-0.12.0-arm64-v8a-complete
-          path: build/OptLevi-0.12.0-arm64-v8a.levipack
+          name: OptLevi-0.13.0-arm64-v8a-complete
+          path: build/OptLevi-0.13.0-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 14
 
       - name: Upload Levi API resource pack
         uses: actions/upload-artifact@v4
         with:
-          name: OptLevi-LeviAPI-0.12.0
-          path: build/OptLevi-LeviAPI-0.12.0.mcpack
+          name: OptLevi-LeviAPI-0.13.0
+          path: build/OptLevi-LeviAPI-0.13.0.mcpack
           if-no-files-found: error
           retention-days: 14
 

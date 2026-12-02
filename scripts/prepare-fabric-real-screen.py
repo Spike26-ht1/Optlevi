@@ -2,16 +2,16 @@
 """Replace the native OptLevi Mods list screen, not merely its theme.
 
 Run after prepare-fabric21-fidelity.py. The list screen is drawn through an
-independently maintained Fabric-like UI; AFAlimru's mod registry, config,
+independently maintained Fabric-like UI; the native mod registry, config,
 icon cache, update checker, and modal views remain as backend dependencies.
 """
 from pathlib import Path
 import shutil
 
 ROOT=Path(__file__).resolve().parents[1]
-MENU=ROOT/"ModMenuBE/src/ui/ModMenuScreen.cpp"
+MENU=ROOT/"build/native-template/src/ui/ModMenuScreen.cpp"
 INCLUDE=ROOT/"src/ui/OptLeviFabricScreen.inc"
-DEST=ROOT/"ModMenuBE/src/ui/OptLeviFabricScreen.inc"
+DEST=ROOT/"build/native-template/src/ui/OptLeviFabricScreen.inc"
 
 
 def once(body, old, new):
@@ -27,7 +27,7 @@ def main():
     shutil.copy2(INCLUDE,DEST)
     # Both native GPU sprite helpers must be co-located with the included
     # renderer, because the application loads these PNG bytes at runtime.
-    for name in ("OptLeviBedrockAtlas.inc", "OptLeviBedrockTexture.inc", "OptLeviShaderScreen.inc", "OptLeviShaderCatalog.inc", "OptLeviShaderGlesTest.inc", "OptLeviJavaPack.inc"):
+    for name in ("OptLeviBedrockAtlas.inc", "OptLeviBedrockTexture.inc", "OptLeviShaderScreen.inc", "OptLeviShaderCatalog.inc", "OptLeviShaderGlesTest.inc", "OptLeviJavaPack.inc", "OptLeviShaderCompiler.inc"):
         original=ROOT/"src"/"ui"/name
         if not original.is_file():
             raise RuntimeError(f"Bedrock atlas dependency missing: {original}")
@@ -41,6 +41,9 @@ def main():
         "#include <zlib.h>\n"
         "#include \"ShaderImportBridge.h\"\n"
         "#include \"ShaderWorldRuntime.h\"\n"
+        "#include \"ShaderRenderBridge.h\"\n"
+        "#include \"ShaderDiagnostics.h\"\n"
+        "#include \"ShaderLogExport.h\"\n"
         "#include <stb_image.h>\n"
         "#include <cstdint>\n"
         "#include <cstring>\n"
