@@ -1,6 +1,5 @@
 // Native implementation of the Iris shader-pack list and settings navigation.
 // Deferred and imported portable final-only ZIPs share the native renderer.
-#include "ShaderImportBridge.h"
 static bool gOptDeferredVisible=false;
 static void drawOptLeviDeferredScreen(ImVec2 display){
     namespace backend=optlevi::engine::android;

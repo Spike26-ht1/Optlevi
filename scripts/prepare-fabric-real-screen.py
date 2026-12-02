@@ -40,6 +40,7 @@ def main():
         "#include <GLES3/gl3.h>\n"
         "#include \"engine/backend/AndroidDeferred.h\"\n"
         "#include \"ShaderDiagnostics.h\"\n"
+        "#include \"ShaderImportBridge.h\"\n"
         "#include \"ShaderLogExport.h\"\n"
         "#include <stb_image.h>\n"
         "#include <cstdint>\n"
