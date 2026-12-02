@@ -8,6 +8,8 @@ uniform vec3 towardLight,towardWorld;
 uniform mat4 inverseModelView;
 uniform int directional,fogEnabled,cloudsEnabled,celestialValid;
 uniform float nativeTime;
+uniform int absoluteCameraValid;
+uniform vec3 cameraPosition;
 layout(location=0) out vec4 effect;
 vec3 restoreView(vec2 uv,float depth){
     vec4 q=inverseProjection*vec4(uv*2.0-1.0,depth*2.0-1.0,1.0);
@@ -52,19 +54,28 @@ float noise3(vec3 p){
 // Camera-relative, world-oriented cloud slab. Absolute world height
 // and camera origin are not currently available from native resources.
 float density(vec3 p){
-    float h=clamp((p.y-26.0)/24.0,0.0,1.0);
+    float base=absoluteCameraValid!=0?128.0:26.0;
+    float h=clamp((p.y-base)/24.0,0.0,1.0);
     float envelope=smoothstep(0.0,0.24,h)*(1.0-smoothstep(0.55,1.0,h));
     vec3 q=p*vec3(0.048,0.080,0.048)+vec3(mod(nativeTime,4096.0)*0.018,0,0);
     float n=0.74*noise3(q)+0.26*noise3(q*2.07);
     return max(0.0,(n-0.40)*2.8)*envelope;
 }
 vec2 cloudVolume(vec3 ray){
-    if(ray.y<0.06)return vec2(0);
-    float begin=26.0/ray.y,end=min(50.0/ray.y,240.0);
-    if(end<=begin)return vec2(0);
+    vec3 origin=absoluteCameraValid!=0?cameraPosition:vec3(0.0);
+    float bottom=absoluteCameraValid!=0?128.0:26.0;
+    float top=bottom+24.0;
+    float begin=0.0,end=240.0;
+    if(abs(ray.y)<0.0001){
+        if(origin.y<bottom||origin.y>top)return vec2(0.0);
+    }else{
+        float a=(bottom-origin.y)/ray.y,b=(top-origin.y)/ray.y;
+        begin=max(0.0,min(a,b));end=min(240.0,max(a,b));
+    }
+    if(end<=begin)return vec2(0.0);
     float stepLength=(end-begin)/10.0,trans=1.0,luminance=0.0;
     for(int i=0;i<10;++i){
-        vec3 p=ray*(begin+(float(i)+0.5)*stepLength);
+        vec3 p=origin+ray*(begin+(float(i)+0.5)*stepLength);
         float d=density(p);
         float a=1.0-exp(-d*stepLength*0.22);
         float ambient=0.72;
@@ -74,7 +85,7 @@ vec2 cloudVolume(vec3 ray){
         luminance+=trans*a*lit;trans*=1.0-a;
         if(trans<0.03)break;
     }
-    return vec2(luminance,1.0-trans)*smoothstep(0.06,0.18,ray.y);
+    return vec2(luminance,1.0-trans)*(absoluteCameraValid!=0?1.0:smoothstep(0.06,0.18,ray.y));
 }
 void main(){
     vec2 uv=gl_FragCoord.xy/targetSize;

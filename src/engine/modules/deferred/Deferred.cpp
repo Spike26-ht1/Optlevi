@@ -215,6 +215,9 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
         glUniform1i(glGetUniformLocation(effectsProgram_,"fogEnabled"),fog);
         glUniform1i(glGetUniformLocation(effectsProgram_,"cloudsEnabled"),clouds);
         glUniform1f(glGetUniformLocation(effectsProgram_,"nativeTime"),light->nativeTime);
+        glUniform1i(glGetUniformLocation(effectsProgram_,"absoluteCameraValid"),light->absoluteCameraValid);
+        glUniform3f(glGetUniformLocation(effectsProgram_,"cameraPosition"),
+            float(light->cameraPosition[0]),float(light->cameraPosition[1]),float(light->cameraPosition[2]));
         if(glGetError()!=GL_NO_ERROR){error="Effect pass setup failed";return false;}
         glDrawArrays(GL_TRIANGLES,0,3);
         if(glGetError()!=GL_NO_ERROR){error="Effect pass rejected";return false;}

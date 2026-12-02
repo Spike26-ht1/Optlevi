@@ -1,0 +1,159 @@
+#pragma once
+#include "CameraMath.h"
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <mutex>
+#include <optional>
+#include <limits>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include <string>
+#include <string_view>
+#if defined(__ANDROID__)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace modmenu::android::shaderbridge::nativecamera {
+using Clock=std::chrono::steady_clock;
+struct Sample { camera::Vec eye{};Clock::time_point time{};std::uint64_t generation=0; };
+inline bool validEye(camera::Vec const& eye){
+    return std::isfinite(eye[0])&&std::isfinite(eye[1])&&std::isfinite(eye[2])&&
+        std::abs(eye[0])<31000000&&std::abs(eye[1])<100000&&std::abs(eye[2])<31000000;
+}
+class Mailbox {
+    std::mutex mu;
+    Sample value{};
+public:
+    void publish(camera::Vec const& eye,Clock::time_point now=Clock::now()){
+        std::lock_guard lock(mu);
+        if(!validEye(eye)){value.time={};return;}
+        value.eye=eye;value.time=now;++value.generation;
+    }
+    void clear(){std::lock_guard lock(mu);value.time={};}
+    std::optional<Sample> latest(Clock::time_point now=Clock::now()){
+        std::lock_guard lock(mu);
+        if(!value.generation||value.time==Clock::time_point{}||now<value.time||
+           now-value.time>std::chrono::milliseconds(150))return {};
+        return value;
+    }
+};
+// Only exact-build RenderLevel callbacks may call this. The field offsets
+// come from the supplied Immersive Storms 1.26.66.1 Native.hpp/Mod.cpp.
+// Read only two small fields, never retain native object pointers. A
+// failed/blocked self-read leaves the shader camera unavailable.
+#if defined(__ANDROID__)
+inline bool readableLocalRange(std::uintptr_t start,std::size_t n){
+    struct Range{std::uintptr_t begin,end;};
+    struct MappingCache{std::vector<Range> ranges;Clock::time_point loaded{};};
+    thread_local MappingCache cache;
+    auto now=Clock::now();
+    auto contains=[&](){
+        for(auto const& r:cache.ranges)if(start>=r.begin&&start<r.end&&n<=r.end-start)return true;
+        return false;
+    };
+    if(now-cache.loaded<std::chrono::milliseconds(100))return contains();
+    cache.ranges.clear();cache.loaded=now;
+    auto* file=std::fopen("/proc/self/maps","r");if(!file)return false;
+    char line[1024];
+    while(std::fgets(line,sizeof(line),file)){
+        unsigned long long begin=0,end=0;char perms[5]{};
+        if(std::sscanf(line,"%llx-%llx %4s",&begin,&end,perms)==3&&perms[0]=='r'&&end>begin)
+            cache.ranges.push_back({std::uintptr_t(begin),std::uintptr_t(end)});
+    }
+    std::fclose(file);return contains();
+}
+#endif
+inline bool readSelf(std::uintptr_t base,std::size_t offset,void* dst,std::size_t n){
+#if defined(__ANDROID__)
+    if(!base||!dst||!n)return false;
+    // Prefer a bounded self-read; when unavailable use only ordinary
+    // reads of source-backed callback objects in readable mappings.
+    // Never change page permissions or read any other process.
+    struct SelfMemory {
+        int fd=open("/proc/self/mem",O_RDONLY|O_CLOEXEC);
+        ~SelfMemory(){if(fd>=0)close(fd);}
+    };
+    static SelfMemory mem;
+    // Android ARM64 heap pointers may carry a top-byte tag. Kernel file
+    // offsets and /proc/self/maps contain untagged virtual addresses.
+    // Preserve the original tag for an ordinary in-process memory read.
+    constexpr auto maxAddress=std::numeric_limits<std::uintptr_t>::max();
+#if defined(__aarch64__)
+    constexpr std::uintptr_t addressMask=0x00ffffffffffffffULL;
+#else
+    constexpr std::uintptr_t addressMask=maxAddress;
+#endif
+    const auto untagged=base&addressMask;
+    if(!untagged||offset>addressMask-untagged||
+       n-1>addressMask-(untagged+offset)||offset>maxAddress-base)return false;
+    const auto address=untagged+offset;
+    const auto taggedAddress=base+offset;
+    const auto maxOffset=std::uint64_t(std::numeric_limits<off_t>::max());
+    if(mem.fd>=0&&address<=maxOffset&&n-1<=maxOffset-address&&
+       pread(mem.fd,dst,n,static_cast<off_t>(address))==static_cast<ssize_t>(n))return true;
+    if(!readableLocalRange(address,n))return false;
+    // These exact-build fields are already readable in this process.
+    // The native callback owns the object lifetime; no permissions changed.
+    // Keep the pointer tag for hardware memory-tagging checks.
+    std::memcpy(dst,reinterpret_cast<void const*>(taggedAddress),n);return true;
+#else
+    (void)base;(void)offset;(void)dst;(void)n;return false;
+#endif
+}
+inline bool readRendererEye(void* level,camera::Vec& output){
+#if defined(__ANDROID__)
+    std::uintptr_t renderer=0;
+    std::array<float,3> position{};
+    if(!readSelf(reinterpret_cast<std::uintptr_t>(level),0x430,&renderer,sizeof(renderer))||
+       !readSelf(renderer,0x614,position.data(),sizeof(position)))return false;
+    camera::Vec eye{position[0],position[1],position[2]};
+    if(!validEye(eye))return false;
+    output=eye;return true;
+#else
+    (void)level;(void)output;return false;
+#endif
+}
+inline bool chunkOrigin(camera::Vec const& eye,camera::Matrix const& model,camera::Vec& origin){
+    if(!validEye(eye))return false;
+    for(unsigned i=0;i<16;++i)if(!std::isfinite(model[i]))return false;
+    for(unsigned i=0;i<12;++i)if(std::abs(model[i]-(i%5==0?1.0f:0.0f))>1e-5f)return false;
+    if(std::abs(model[15]-1)>1e-5f)return false;
+    // Bedrock subchunks have a 16-block grid. The absolute eye and GPU
+    // camera-relative translation must reconstruct that grid. This is a
+    // cross-check, not a method to guess an absolute eye from a matrix.
+    for(unsigned i=0;i<3;++i){
+        double v=eye[i]+double(model[12+i]);
+        double grid=std::round(v/16.0)*16.0;
+        if(std::abs(v-grid)>0.125)return false;
+        origin[i]=grid;
+    }
+    return true;
+}
+class FrameMatch {
+    std::optional<Sample> first;
+    camera::Vec origin{};
+    camera::Matrix view{},projection{};
+public:
+    void reset(){first.reset();}
+    bool observe(Sample const& sample,camera::Matrix const& model,
+                 camera::Matrix const& v,camera::Matrix const& p,camera::FrameCamera& out){
+        camera::Vec next{};
+        camera::FrameCamera checked;
+        if(!chunkOrigin(sample.eye,model,next)||!camera::frameCamera(sample.eye,v,p,checked)){
+            reset();return false;
+        }
+        // The view must represent the camera-relative basis (not an
+        // absolute-eye translation) for the recovered grid to be coherent.
+        for(unsigned i=12;i<15;++i)if(std::abs(v[i])>0.001f){reset();return false;}
+        if(!first||first->eye!=sample.eye||view!=v||projection!=p){
+            first=sample;origin=next;view=v;projection=p;return false;
+        }
+        if(next==origin)return false;
+        out=checked;return true;
+    }
+};
+}

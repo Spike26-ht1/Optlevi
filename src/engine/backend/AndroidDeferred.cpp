@@ -1,4 +1,5 @@
 #include "AndroidDeferred.h"
+#include "NativeWorld.h"
 #include "ShaderDiagnostics.h"
 #include "../modules/deferred/Water.h"
 #include <chrono>
@@ -30,6 +31,13 @@ struct Frame {
     EGLint width=0,height=0;
     deferred::FrameGate gate;
     deferred::LightFrame light;
+    nativeworld::source::FrameMatch absoluteMatch;
+    nativeworld::camera::FrameCamera absoluteCamera{};
+    std::uint64_t matchedWorld=0;
+    int matchedDimension=-1;
+    GLuint terrainProgram=0;
+    unsigned cameraAttempts=0;
+    bool absoluteValid=false;
     deferred::Renderer renderer;
     deferred::Water water;
     GLuint coverage=0;
@@ -105,7 +113,7 @@ void observeDraw(GLenum mode,GLsizei count,GLsizei instances){
     if(glGetUniformLocation(GLuint(p),"u_model[0]")<0&&glGetUniformLocation(GLuint(p),"u_model")<0)return;
     for(auto n:{"a_position","a_color0","a_texcoord0","a_texcoord1"})
         if(glGetAttribLocation(GLuint(p),n)<0)return;
-    frame.gate.terrainDraw();
+    frame.gate.terrainDraw();frame.terrainProgram=GLuint(p);
     if(settings().postprocess()&&optlevi::engine::android::mode()!=Mode::Proof){
         deferred::Mat4 view{},proj{};std::array<float,4> jitter{};
         if(readUniform(p,"u_view",GL_FLOAT_MAT4,view.data(),16)&&
@@ -122,10 +130,35 @@ void observeDraw(GLenum mode,GLsizei count,GLsizei instances){
         }
     }
 }
+void resetAbsolute(){
+    frame.absoluteMatch.reset();frame.absoluteValid=false;frame.matchedWorld=0;
+    frame.matchedDimension=-1;frame.terrainProgram=0;frame.cameraAttempts=0;
+}
+void observeAbsoluteCamera(GLenum primitive,GLsizei count,GLsizei instances){
+    if(frame.absoluteValid||!frame.terrainProgram||!frame.light.camera||frame.gate.attempted||
+       frame.cameraAttempts>=64||primitive!=GL_TRIANGLES||count<6||instances!=1||!current())return;
+    auto sample=nativeworld::latest();if(!sample)return;
+    if(frame.matchedWorld!=sample->world){frame.absoluteMatch.reset();frame.matchedWorld=sample->world;}
+    ++frame.cameraAttempts;
+    GLint p=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);
+    if(GLuint(p)!=frame.terrainProgram||glIsEnabled(GL_BLEND)||!fullTarget())return;
+    deferred::Mat4 model{},view{},proj{};
+    if(!readUniform(p,"u_model[0]",GL_FLOAT_MAT4,model.data(),16)||
+       !readUniform(p,"u_view",GL_FLOAT_MAT4,view.data(),16)||
+       !readUniform(p,"u_proj",GL_FLOAT_MAT4,proj.data(),16))return;
+    if(view!=frame.light.view)return;
+    std::array<float,4> jitter{};
+    if(!readUniform(p,"SubPixelOffset",GL_FLOAT_VEC4,jitter.data(),4))return;
+    auto actual=proj;actual[8]+=jitter[0];actual[9]-=jitter[1];
+    if(actual!=frame.light.projection)return;
+    if(frame.absoluteMatch.observe(sample->sample,model,view,proj,frame.absoluteCamera)){
+        frame.absoluteValid=true;frame.matchedDimension=sample->dimension;
+    }
+}
 void observeClear(GLbitfield mask){
     if(!current()||!fullClear())return;
     if(mask&GL_COLOR_BUFFER_BIT){
-        frame.gate.colorClear();frame.light.reset();frame.programCount=0;frame.attempts=0;return;
+        frame.gate.colorClear();frame.light.reset();resetAbsolute();frame.programCount=0;frame.attempts=0;return;
     }
     if(!(mask&GL_DEPTH_BUFFER_BIT))return;
     GLboolean write=GL_FALSE;glGetBooleanv(GL_DEPTH_WRITEMASK,&write);
@@ -137,6 +170,15 @@ void observeClear(GLbitfield mask){
     if(!frame.gate.takeDepthClear()||!config.postprocess())return;
     std::string error;
     auto light=frame.light.light();
+    auto world=nativeworld::latest();
+    if(frame.absoluteValid&&world&&world->world==frame.matchedWorld&&
+       world->dimension==frame.matchedDimension&&world->sample.eye==frame.absoluteCamera.eye){
+        light.cameraPosition=frame.absoluteCamera.eye;light.absoluteCameraValid=true;
+        light.worldGeneration=world->world;light.dimension=world->dimension;
+        journal::record("World resources","Absolute camera correlated with two distinct native subchunks; dimension="+std::to_string(light.dimension),true);
+    }else journal::record("World resources","Absolute camera unavailable; relative-only fallback",true);
+    // A known non-Overworld dimension is not an atmospheric sky.
+    if(world&&world->dimension!=0){config.fog=false;config.clouds=false;}
     if(config.mode()!=Mode::Proof){
         if(light.valid){
             auto const& v=frame.light.towardWorld;
@@ -182,10 +224,10 @@ using ClearFn=void(*)(GLbitfield);
 using ArraysFn=void(*)(GLenum,GLint,GLsizei);
 DrawFn drawOrig[2]{};InstFn instOrig[2]{};ClearFn clearOrig[2]{};ArraysFn arraysOrig[2]{};
 template<unsigned I> void draw(GLenum m,GLsizei c,GLenum t,const void* p){
-    Scope scope;drawOrig[I](m,c,t,p);if(scope.outer){observeCelestial(m,c,1);observeDraw(m,c,1);observeWater(m,c,t,p,1);}
+    Scope scope;drawOrig[I](m,c,t,p);if(scope.outer){observeCelestial(m,c,1);observeDraw(m,c,1);observeAbsoluteCamera(m,c,1);observeWater(m,c,t,p,1);}
 }
 template<unsigned I> void inst(GLenum m,GLsizei c,GLenum t,const void* p,GLsizei n){
-    Scope scope;instOrig[I](m,c,t,p,n);if(scope.outer){observeCelestial(m,c,n);observeDraw(m,c,n);observeWater(m,c,t,p,n);}
+    Scope scope;instOrig[I](m,c,t,p,n);if(scope.outer){observeCelestial(m,c,n);observeDraw(m,c,n);observeAbsoluteCamera(m,c,n);observeWater(m,c,t,p,n);}
 }
 template<unsigned I> void arrays(GLenum m,GLint first,GLsizei n){
     Scope scope;arraysOrig[I](m,first,n);if(scope.outer)observeCelestial(m,n,1);
@@ -300,7 +342,9 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
         frame.renderer.release();
         if(frame.coverage){glDeleteQueries(1,&frame.coverage);frame.coverage=0;}
     }
+    nativeworld::enabled.store(mode()!=Mode::Off);
     if(mode()!=Mode::Off){
+        nativeworld::install();
         install();
         if(settings().postprocess()&&!frame.gate.attempted)report(frame.gate.terrain?"Terrain observed; no eligible pre-clear boundary":
             frame.gate.cleared?"Waiting for compatible terrain draw":"Waiting for full native color clear");
@@ -311,11 +355,12 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
     }else{
         std::lock_guard lock(statusMu);message="Deferred disabled";
     }
-    frame.gate.reset();frame.light.reset();frame.programCount=0;frame.attempts=0;
+    frame.gate.reset();frame.light.reset();resetAbsolute();frame.programCount=0;frame.attempts=0;
     frame.waterAttempts=frame.waterDraws=frame.waterRejected=frame.waterInstanced=0;frame.lastWaterReject.clear();
 }
 void stop(){
     setMode(Mode::Off);
+    nativeworld::stop();
     std::lock_guard lock(hookMu);
     // The preloader owns the lifecycle: remove hooks before module unload.
     // Never delete GPU names from a non-owning EGL context.

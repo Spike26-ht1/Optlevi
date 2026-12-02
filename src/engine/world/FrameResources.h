@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <cstdint>
 namespace optlevi::engine::world {
 using Mat4=std::array<float,16>;
 using Vec3=std::array<float,3>;
@@ -13,5 +14,9 @@ struct FrameResources {
     Vec3 towardWorld{},fogColor{};
     float nativeTime=0;
     bool cameraValid=false,fogValid=false,timeValid=false;
+    std::array<double,3> cameraPosition{};
+    std::uint64_t worldGeneration=0;
+    int dimension=-1;
+    bool absoluteCameraValid=false;
 };
 }
