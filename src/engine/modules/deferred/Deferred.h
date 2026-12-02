@@ -2,6 +2,7 @@
 #include <GLES3/gl3.h>
 #include <string>
 #include "Settings.h"
+#include "DirectionalLight.h"
 namespace optlevi::engine::deferred {
 
 // Owns GPU resources in one current GLES context. Caller must abandon
@@ -19,7 +20,7 @@ public:
     // Explicit native default framebuffer boundary, single-sample D24.
     // Color and depth are copied into owned textures; only occupied depth
     // pixels are written back, and native depth is never modified.
-    bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr,float strength=0.16f);
+    bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr,float strength=0.16f,DirectionalLight const* light=nullptr);
 };
 struct FrameGate {
     bool cleared=false,terrain=false,attempted=false,waterClosed=false;

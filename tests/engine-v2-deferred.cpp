@@ -36,5 +36,29 @@ int main(){
     scene();assert(r.apply(64,64,Mode::Contact,error,nullptr,0.23f));auto high=pixel(28,24);
     assert(high[0]<low[0]);
     std::cout<<"Contact strength setting: red "<<int(low[0])<<" -> "<<int(high[0])<<"\n";
+    // A receiver plane plus a depth-visible occluder. Reverse the light,
+    // not the geometry; the cast occlusion must change accordingly.
+    Mat4 projection{1,0,0,0,0,1,0,0,0,0,-101.f/99,-1,0,0,-200.f/99,0};
+    Mat4 identity{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    LightFrame lightFrame;
+    assert(lightFrame.setCamera(identity,projection,0,0));
+    assert(!lightFrame.light().valid);
+    Mat4 skyModel=identity;skyModel[12]=100;skyModel[13]=20;skyModel[14]=100;
+    assert(lightFrame.observeCelestial(skyModel,projection));
+    assert(lightFrame.light().valid);
+    auto direct=lightFrame.light();
+    auto opposite=direct;opposite.towardView[0]=-opposite.towardView[0];
+    auto depthAt=[&](float z){return (projection[10]*z+projection[14])/(-z)*0.5f+0.5f;};
+    auto castScene=[&](){
+        glViewport(0,0,64,64);glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);glColorMask(1,1,1,1);
+        glClearColor(.5f,.25f,.125f,1);glClearDepthf(1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);glScissor(4,4,56,56);glClearDepthf(depthAt(-8));glClear(GL_DEPTH_BUFFER_BIT);
+        glScissor(22,14,7,38);glClearDepthf(depthAt(-6));glClear(GL_DEPTH_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
+    };
+    castScene();assert(r.apply(64,64,Mode::Contact,error,nullptr,.16f,&direct));auto east=pixel(16,32);
+    castScene();assert(r.apply(64,64,Mode::Contact,error,nullptr,.16f,&opposite));auto west=pixel(16,32);
+    std::cout<<"Directional depth fixture: receiver toward caster "<<int(east[0])<<" away "<<int(west[0])<<std::endl;
+    assert(east[0]+15<west[0]&&pixel(2,2)==sky);
+    skyModel[12]=-100;assert(lightFrame.observeCelestial(skyModel,projection));assert(!lightFrame.light().valid);
     r.release();eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
 }

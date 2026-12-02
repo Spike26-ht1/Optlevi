@@ -15,7 +15,37 @@ uniform sampler2D sceneColor;
 uniform highp sampler2D sceneDepth;
 uniform int mode;
 uniform float shadowStrength;
+uniform int directional;
+uniform mat4 projection,inverseProjection;
+uniform vec3 towardLight;
 layout(location=0) out vec4 color;
+vec3 restoreView(vec2 uv,float depth){
+    vec4 q=inverseProjection*vec4(uv*2.0-1.0,depth*2.0-1.0,1.0);
+    return q.xyz/q.w;
+}
+float traceLight(vec2 uv,float depth){
+    vec3 receiver=restoreView(uv,depth);
+    if(receiver.z>=-0.05||receiver.z < -72.0)return 0.0;
+    // Trace toward the observed celestial light in view space. A hit is
+    // accepted only near the visible depth surface, not arbitrarily behind it.
+    // This is screen-space directional occlusion, not a light-space map.
+    for(int i=1;i<=20;++i){
+        float f=float(i)/20.0;
+        float distance=0.18+12.0*f*f;
+        vec3 ray=receiver+towardLight*distance;
+        if(ray.z>=-0.05)break;
+        vec4 clip=projection*vec4(ray,1.0);
+        vec2 q=clip.xy/clip.w*0.5+0.5;
+        if(any(lessThanEqual(q,vec2(0.0)))||any(greaterThanEqual(q,vec2(1.0))))break;
+        float d=texture(sceneDepth,q).r;
+        if(d>=1.0)continue;
+        vec3 scene=restoreView(q,d);
+        float gap=scene.z-ray.z;
+        float thickness=0.12+0.85*f+0.006*abs(ray.z);
+        if(gap>0.035&&gap<thickness&&length(scene-receiver)>0.28)return 1.0;
+    }
+    return 0.0;
+}
 void main(){
     ivec2 p=ivec2(gl_FragCoord.xy), size=textureSize(sceneDepth,0);
     float d=texelFetch(sceneDepth,p,0).r;
@@ -27,7 +57,13 @@ void main(){
         float n=texelFetch(sceneDepth,clamp(p+o,ivec2(0),size-1),0).r;
         contact+=smoothstep(0.00025,0.015,d-n);
     }
-    vec3 shaded=base*(1.0-shadowStrength*contact);
+    float local=clamp(shadowStrength*contact,0.0,0.92);
+    float cast=0.0;
+    if(directional!=0&&mode!=1){
+        vec2 uv=(vec2(p)+0.5)/vec2(size);
+        cast=traceLight(uv,d)*clamp(shadowStrength*3.0,0.0,0.72);
+    }
+    vec3 shaded=base*(1.0-max(local,cast));
     color=vec4(mode==1?mix(shaded,vec3(0.04,0.76,0.90),0.55):shaded,1.0);
 }
 )GLSL";
@@ -95,7 +131,7 @@ bool Renderer::prepare(int w,int h,int stencil,std::string& error){
     }
     width_=w;height_=h;stencil_=stencil;return true;
 }
-bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength){
+bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength,DirectionalLight const* light){
     error.clear();
     if(!shadowEnabled(mode))return false;
     if(w<64||h<64||w>4096||h>4096){error="Unsupported Deferred dimensions";return false;}
@@ -134,6 +170,13 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     glUniform1i(glGetUniformLocation(program_,"sceneDepth"),1);
     glUniform1i(glGetUniformLocation(program_,"mode"),int(mode));
     glUniform1f(glGetUniformLocation(program_,"shadowStrength"),std::clamp(strength,0.f,0.24f));
+    bool directional=light&&light->valid&&mode!=Mode::Proof;
+    glUniform1i(glGetUniformLocation(program_,"directional"),directional?1:0);
+    if(directional){
+        glUniformMatrix4fv(glGetUniformLocation(program_,"projection"),1,GL_FALSE,light->projection.data());
+        glUniformMatrix4fv(glGetUniformLocation(program_,"inverseProjection"),1,GL_FALSE,light->inverseProjection.data());
+        glUniform3fv(glGetUniformLocation(program_,"towardLight"),1,light->towardView.data());
+    }
     if(glGetError()!=GL_NO_ERROR){error="Deferred state setup failed";return false;}
     GLuint query=0;
     if(coverage&&!*coverage){

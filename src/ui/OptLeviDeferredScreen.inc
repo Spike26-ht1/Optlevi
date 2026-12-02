@@ -23,7 +23,7 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
         ImGui::SetCursorScreenPos({(display.x-ImGui::CalcTextSize(t).x)*0.5f,y});ImGui::TextUnformatted(t);
     };
     auto name=[](Mode m){switch(m){
-        case Mode::Proof:return "World proof";case Mode::Contact:return "Contact shadows";
+        case Mode::Proof:return "World proof";case Mode::Contact:return "Directional shadows";
         case Mode::Water:return "Water motion";case Mode::Combined:return "Shadows + water";
         default:return "Off";
     }};
@@ -74,8 +74,8 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
             for(auto m:{Mode::Proof,Mode::Contact,Mode::Water,Mode::Combined})
                 if(ImGui::Selectable(name(m),pending.profile==m,0,{0,32*u}))pending.profile=m;
         }else if(currentPage==Page::Shadows){
-            choice("Contact strength",pending.shadow);
-            ImGui::TextWrapped("Screen-space contact shadows only. Object-cast shadow maps are not implemented.");
+            choice("Shadow strength",pending.shadow);
+            ImGui::TextWrapped("Directional screen-space shadows follow a detected celestial light. Contact fallback if unavailable. Off-screen casters and point lights are not supported.");
         }else if(currentPage==Page::Water){
             choice("Water intensity",pending.water);choice("Wave speed",pending.speed);
             ImGui::TextWrapped("Animated surface highlights on candidate water geometry.");

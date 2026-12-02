@@ -29,6 +29,7 @@ struct Frame {
     EGLSurface surface=EGL_NO_SURFACE;
     EGLint width=0,height=0;
     deferred::FrameGate gate;
+    deferred::LightFrame light;
     deferred::Renderer renderer;
     deferred::Water water;
     GLuint coverage=0;
@@ -60,6 +61,31 @@ bool fullClear(){
     GLint s[4]{};glGetIntegerv(GL_SCISSOR_BOX,s);
     return s[0]<=0&&s[1]<=0&&s[2]>=frame.width&&s[3]>=frame.height;
 }
+bool readUniform(GLuint p,const char* name,GLenum expected,float* out,unsigned n){
+    const GLchar* names[]={name};GLuint index=GL_INVALID_INDEX;
+    glGetUniformIndices(p,1,names,&index);
+    if(index==GL_INVALID_INDEX)return false;
+    GLint type=0;glGetActiveUniformsiv(p,1,&index,GL_UNIFORM_TYPE,&type);
+    if(GLenum(type)!=expected)return false;
+    GLint loc=glGetUniformLocation(p,name);if(loc<0)return false;
+    glGetUniformfv(p,loc,out);
+    for(unsigned i=0;i<n;++i)if(!std::isfinite(out[i]))return false;
+    return true;
+}
+void observeCelestial(GLenum primitive,GLsizei count,GLsizei instances){
+    // SunMoon material, non-instanced variant from supplied native ESSL.
+    // A model center above the horizon is only a celestial candidate.
+    if(!frame.gate.cleared||frame.gate.attempted||!deferred::shadowEnabled(mode())||
+       mode()==Mode::Proof||instances!=1||count<3||count>36||primitive!=GL_TRIANGLES||!current()||!fullTarget())return;
+    GLint p=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);
+    if(p<=0||glGetUniformLocation(p,"SunMoonColor")<0||
+       glGetUniformLocation(p,"s_SunMoonTexture")<0||
+       glGetAttribLocation(p,"a_position")<0||glGetAttribLocation(p,"a_texcoord0")<0)return;
+    deferred::Mat4 model{},vp{};
+    if(readUniform(p,"u_model[0]",GL_FLOAT_MAT4,model.data(),16)&&
+       readUniform(p,"u_viewProj",GL_FLOAT_MAT4,vp.data(),16))
+        frame.light.observeCelestial(model,vp);
+}
 void observeDraw(GLenum mode,GLsizei count,GLsizei instances){
     if(!frame.gate.cleared||frame.gate.terrain||frame.gate.attempted||
        mode!=GL_TRIANGLES||count<6||instances<1||frame.attempts>=512||!current())return;
@@ -80,11 +106,18 @@ void observeDraw(GLenum mode,GLsizei count,GLsizei instances){
     for(auto n:{"a_position","a_color0","a_texcoord0","a_texcoord1"})
         if(glGetAttribLocation(GLuint(p),n)<0)return;
     frame.gate.terrainDraw();
+    if(deferred::shadowEnabled(optlevi::engine::android::mode())&&optlevi::engine::android::mode()!=Mode::Proof){
+        deferred::Mat4 view{},proj{};std::array<float,4> jitter{};
+        if(readUniform(p,"u_view",GL_FLOAT_MAT4,view.data(),16)&&
+           readUniform(p,"u_proj",GL_FLOAT_MAT4,proj.data(),16)&&
+           readUniform(p,"SubPixelOffset",GL_FLOAT_VEC4,jitter.data(),4))
+            frame.light.setCamera(view,proj,jitter[0],jitter[1]);
+    }
 }
 void observeClear(GLbitfield mask){
     if(!current()||!fullClear())return;
     if(mask&GL_COLOR_BUFFER_BIT){
-        frame.gate.colorClear();frame.programCount=0;frame.attempts=0;return;
+        frame.gate.colorClear();frame.light.reset();frame.programCount=0;frame.attempts=0;return;
     }
     if(!(mask&GL_DEPTH_BUFFER_BIT))return;
     GLboolean write=GL_FALSE;glGetBooleanv(GL_DEPTH_WRITEMASK,&write);
@@ -95,8 +128,17 @@ void observeClear(GLbitfield mask){
     auto config=settings();
     if(!frame.gate.takeDepthClear()||!deferred::shadowEnabled(config.mode()))return;
     std::string error;
-    if(frame.renderer.apply(frame.width,frame.height,config.mode(),error,&frame.coverage,config.shadowStrength()))
-        report("Candidate pre-clear Deferred draw submitted; awaiting sample coverage (not verified semantic phase)");
+    auto light=frame.light.light();
+    if(config.mode()!=Mode::Proof){
+        if(light.valid){
+            auto const& v=frame.light.towardWorld;
+            journal::record("Deferred celestial direction","Candidate x="+std::to_string(v[0])+" y="+std::to_string(v[1])+" z="+std::to_string(v[2]),true);
+        }else journal::record("Deferred celestial direction",
+            "Unavailable; contact only (camera="+std::to_string(frame.light.camera)+
+            " celestial="+std::to_string(frame.light.celestial)+" ambiguous="+std::to_string(frame.light.ambiguous)+")",true);
+    }
+    if(frame.renderer.apply(frame.width,frame.height,config.mode(),error,&frame.coverage,config.shadowStrength(),&light))
+        report(light.valid&&config.mode()!=Mode::Proof?"Directional screen-space shadow draw submitted":"Contact/proof draw submitted; awaiting coverage");
     else report("Candidate pre-clear rejected: "+error);
 }
 void observeWater(GLenum primitive,GLsizei count,GLenum type,const void* offset,GLsizei instances){
@@ -126,12 +168,16 @@ void observeWater(GLenum primitive,GLsizei count,GLenum type,const void* offset,
 using DrawFn=void(*)(GLenum,GLsizei,GLenum,const void*);
 using InstFn=void(*)(GLenum,GLsizei,GLenum,const void*,GLsizei);
 using ClearFn=void(*)(GLbitfield);
-DrawFn drawOrig[2]{};InstFn instOrig[2]{};ClearFn clearOrig[2]{};
+using ArraysFn=void(*)(GLenum,GLint,GLsizei);
+DrawFn drawOrig[2]{};InstFn instOrig[2]{};ClearFn clearOrig[2]{};ArraysFn arraysOrig[2]{};
 template<unsigned I> void draw(GLenum m,GLsizei c,GLenum t,const void* p){
-    Scope scope;drawOrig[I](m,c,t,p);if(scope.outer){observeDraw(m,c,1);observeWater(m,c,t,p,1);}
+    Scope scope;drawOrig[I](m,c,t,p);if(scope.outer){observeCelestial(m,c,1);observeDraw(m,c,1);observeWater(m,c,t,p,1);}
 }
 template<unsigned I> void inst(GLenum m,GLsizei c,GLenum t,const void* p,GLsizei n){
-    Scope scope;instOrig[I](m,c,t,p,n);if(scope.outer){observeDraw(m,c,n);observeWater(m,c,t,p,n);}
+    Scope scope;instOrig[I](m,c,t,p,n);if(scope.outer){observeCelestial(m,c,n);observeDraw(m,c,n);observeWater(m,c,t,p,n);}
+}
+template<unsigned I> void arrays(GLenum m,GLint first,GLsizei n){
+    Scope scope;arraysOrig[I](m,first,n);if(scope.outer)observeCelestial(m,n,1);
 }
 template<unsigned I> void clear(GLbitfield m){
     Scope scope;if(scope.outer)observeClear(m);clearOrig[I](m);
@@ -161,7 +207,8 @@ void install(){
     auto a=pair("glDrawElements",drawOrig,draw<0>,draw<1>);
     auto b=pair("glDrawElementsInstanced",instOrig,inst<0>,inst<1>);
     auto c=pair("glClear",clearOrig,clear<0>,clear<1>);
-    journal::record("Deferred hooks","draw="+std::to_string(a)+" instanced="+std::to_string(b)+" clear="+std::to_string(c));
+    auto d=pair("glDrawArrays",arraysOrig,arrays<0>,arrays<1>);
+    journal::record("Deferred hooks","draw="+std::to_string(a)+" instanced="+std::to_string(b)+" clear="+std::to_string(c)+" arrays="+std::to_string(d));
     if((!a&&!b)||!c)report("Required public GLES entry points unavailable");
 }
 }
@@ -253,7 +300,7 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
     }else{
         std::lock_guard lock(statusMu);message="Deferred disabled";
     }
-    frame.gate.reset();frame.programCount=0;frame.attempts=0;
+    frame.gate.reset();frame.light.reset();frame.programCount=0;frame.attempts=0;
     frame.waterAttempts=frame.waterDraws=frame.waterRejected=frame.waterInstanced=0;frame.lastWaterReject.clear();
 }
 void stop(){
