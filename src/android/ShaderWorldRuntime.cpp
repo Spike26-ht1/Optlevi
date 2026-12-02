@@ -2962,6 +2962,7 @@ struct TerrainReplayState {
     unsigned skipped=0,skippedFaces=0;
     shaderbridge::replaybudget::FrameBudget budget;
     bool prerequisiteRejected=false;
+    bool controlledInputsReady=false;
     std::string lastError;
     GLuint nativeFbo=0;
     WorldScene scene;
@@ -3048,6 +3049,7 @@ bool observedTerrainBuffers(ObservedTerrainBuffers& out){
        r.surface!=eglGetCurrentSurface(EGL_DRAW))return false;
     out=r.info;return true;
 }
+static bool publishControlledOutdoorInputs(std::string& used,std::string& error);
 bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     unsigned mode,unsigned indexType,std::uintptr_t indexOffset,int baseVertex,
     std::string& error){
@@ -3086,10 +3088,16 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     if(graph&&!depthFrame.javaCamera){
         r.lastError="Waiting for correlated absolute camera";return false;
     }
-    if(bounded&&selectedSource.front().controlledWorldTest&&(!named(depthFrame.uniforms,"sunAngle")||
-       !named(depthFrame.uniforms,"rainStrength")||depthFrame.nativeBiomeSymbol.empty())){
-        r.prerequisiteRejected=true;
-        return fail("Waiting for verified native time/weather/biome before geometry capture");
+    if(bounded&&selectedSource.front().controlledWorldTest&&!r.controlledInputsReady){
+        // Supply the explicitly authorized compatibility inputs before
+        // capturing any batches. Geometry and shadow programs see the
+        // same uniforms as the later deferred/final stages.
+        std::string assumed;
+        if(!publishControlledOutdoorInputs(assumed,error)){
+            r.prerequisiteRejected=true;return fail(error);
+        }
+        r.controlledInputsReady=true;
+        if(!assumed.empty())shaderdiagnostics::record("Controlled outdoor test assumptions",assumed,true);
     }
     unsigned captureFaces=unsigned(count/6);
     if(bounded){
@@ -3165,14 +3173,15 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     }
     // Strict native mode must not read/upload batches for a pack whose
     // active player-specific uniforms have not been sourced yet.
-    if(bounded&&!selectedSource.front().controlledWorldTest&&!r.info.batches){
+    if(bounded&&!r.info.batches){
         for(auto name:{"relativeEyePosition","nightVision","blindness","darknessFactor",
                        "darknessLightFactor","isEyeInWater","eyeBrightnessSmooth",
                        "heldBlockLightValue","heldBlockLightValue2"}){
             if((glGetUniformLocation(g.program,name)>=0||
                 glGetUniformLocation(shadow.program,name)>=0)&&!findWorldUniform(name)){
                 r.prerequisiteRejected=true;
-                return fail("Strict native mode waiting for "+std::string(name));
+                return fail(std::string(selectedSource.front().controlledWorldTest?
+                    "Controlled compatibility mode missing ":"Strict native mode waiting for ")+name);
             }
         }
     }

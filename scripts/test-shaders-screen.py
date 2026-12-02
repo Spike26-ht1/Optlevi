@@ -64,3 +64,8 @@ assert 'optEnds(name,".zip")' in catalog and "optInspectZip" in catalog
 assert "reloadMaterial(" not in ui and "glDrawArrays" not in ui
 print("OptLevi 0.13: Android system picker, safe import, Iris UI and real GLES shader preview connected.")
 print("Important: this proves code wiring only; world shader integration remains separate.")
+
+# Regression: Apply must not discard the explicitly confirmed mode.
+assert 'gOptSavedWorldMode=controlledTest?OptWorldMode::Outdoor:OptWorldMode::Native' in ui
+assert 'auto mode=sameChoice?gOptSavedWorldMode:OptWorldMode::Unchosen' in ui
+assert 'passes.front().controlledWorldTest=controlled' in ui

@@ -646,6 +646,7 @@ struct Frame {
     EGLContext context=EGL_NO_CONTEXT;
     EGLSurface surface=EGL_NO_SURFACE;
     bool inPresent=false;
+    bool diagnosticCapture=true; // Detailed mesh diagnostics only on report frames.
     bool terrainCandidate=false;
     nativecamera::FrameMatch cameraMatch,clientCameraMatch;
     bool cameraPublished=false;
@@ -1038,7 +1039,7 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
     if(program<=0||frame.seenCount>=frame.seen.size())return;
     auto end=frame.seen.begin()+frame.seenCount;
     if(std::find(frame.seen.begin(),end,GLuint(program))!=end){
-        if(frame.transformSamples<3&&
+        if(frame.diagnosticCapture&&frame.transformSamples<3&&
            std::find(frame.terrainPrograms.begin(),frame.terrainPrograms.end(),GLuint(program))!=frame.terrainPrograms.end())
             sampleTerrainTransforms(GLuint(program));
         return;
@@ -1130,8 +1131,8 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
     };
     if(family==materialcontract::Family::Sky)publishColor(nativeSkyColor,"skyColor");
     if(terrainCandidate)publishColor(nativeFogColor,"fogColor");
-    describeDraw(GLuint(program),call,terrainCandidate);
-    if(splitTerrain){
+    if(frame.diagnosticCapture)describeDraw(GLuint(program),call,terrainCandidate);
+    if(splitTerrain&&frame.diagnosticCapture){
         sampleTerrainTransforms(GLuint(program));
         sampleNativeTerrain(GLuint(program),call);
         // Resolve sampler units from the linked program, never assume
@@ -1152,7 +1153,7 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
         sampler("atlas",atlas);sampler("lightmap",lightmap);
         glActiveTexture(GLenum(active));
     }
-    if(frame.programSignatures.size()<1500){
+    if(frame.diagnosticCapture&&frame.programSignatures.size()<1500){
         frame.programSignatures+="\nProgram "+std::to_string(program)+": "+signature;
     }
     // Record the real VAO layout of the first recognized terrain draw.
@@ -1160,7 +1161,7 @@ void captureBeforeDraw(ObservedDraw const& call,GLint program){
     // hardcoding offsets for a different Minecraft build. It makes no draw.
     if(terrainCandidate&&frame.terrainPrograms.size()<128)
         frame.terrainPrograms.push_back(GLuint(program));
-    if(terrainCandidate&&frame.firstTerrainLayout.empty()){
+    if(frame.diagnosticCapture&&terrainCandidate&&frame.firstTerrainLayout.empty()){
         GLint count=0,vao=0,elementBuffer=0;
         glGetProgramiv(GLuint(program),GL_ACTIVE_ATTRIBUTES,&count);
         glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);
@@ -1362,11 +1363,11 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             coverage.accepted[slot].fetch_add(1,std::memory_order_relaxed);
             GLint p=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);
             if(p>0)acceptedProgram=GLuint(p);
-            if(!frame.trace.full()){
+            if(frame.diagnosticCapture&&!frame.trace.full()){
                 GLint fbo=0;
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
                 frame.trace.add({TraceKind::Draw,unsigned(p),unsigned(fbo),evidence.mode,evidence.variant});
-            }else frame.trace.omit();
+            }else if(frame.diagnosticCapture)frame.trace.omit();
             captureBeforeDraw(evidence,p);
             // The native executor supplies a verified manifest identity;
             // the actual hooked GLES call supplies the bound draw arguments.
@@ -1380,7 +1381,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             // Read GL state only on an explicitly bounded subset of draws.
             // This census provides evidence for provider development, NEVER
             // block identities or a guessed opaque/HUD boundary.
-            if(frame.geometrySurvey.shouldSample(
+            if(frame.diagnosticCapture&&frame.geometrySurvey.shouldSample(
                 evidence.mode,evidence.count,evidence.instances,
                 evidence.indexed,renderLevelDepth>0)){
                 worldThreadCorrelation.onAcceptedDrawSample();
@@ -1434,7 +1435,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             // Capture real native triangles for each known material family.
             // Strictly bounded: no waiting on a GPU fence, no read of client
             // pointers, no claim that a mesh family establishes a render phase.
-            if(exactBedrockBuild&&frame.meshRecognitionAttempts<6&&frame.meshRecognitionWork<std::chrono::milliseconds(2)&&evidence.mode==GL_TRIANGLES&&
+            if(frame.diagnosticCapture&&exactBedrockBuild&&frame.meshRecognitionAttempts<6&&frame.meshRecognitionWork<std::chrono::milliseconds(2)&&evidence.mode==GL_TRIANGLES&&
                evidence.instances>=1&&evidence.instances<=1024&&evidence.count>=3&&evidence.count<=98304&&evidence.count%3==0){
                 auto it=std::find_if(frame.nativeMeshPrograms.begin(),frame.nativeMeshPrograms.end(),
                     [&](auto const& x){return x.first==GLuint(p);});
@@ -2197,7 +2198,7 @@ PresentGuard::PresentGuard(){
     }
     const auto observationNow=std::chrono::steady_clock::now();
     if(captureRequested()&&frame.context==ctx&&frame.surface==surface&&
-       observationNow>=nextFullObservation){
+       frame.diagnosticCapture&&observationNow>=nextFullObservation){
         nextFullObservation=observationNow+std::chrono::seconds(2);
         std::string current="Native GLES hook entrypoints: "+std::to_string(hookCount.load())+
             "\nOuter hooked draws (all contexts, cumulative): "+std::to_string(outerDraws.load())+
@@ -2271,6 +2272,7 @@ PresentGuard::PresentGuard(){
         frame.firstTerrainLayout.clear();frame.firstMeshSample.clear();frame.meshSampleAttempted=false;
     }
     frame.context=ctx;frame.surface=surface;
+    frame.diagnosticCapture=observationNow>=nextFullObservation;
     frame.seenCount=frame.markerCount=frame.captureCount=frame.terrainCount=0;
     frame.details.clear();frame.deferredSamplers.clear();frame.terrainPrograms.clear();frame.materialFamilies={};
     frame.nativeMeshPrograms.clear();frame.meshRecognitionAttempts=0;frame.meshRecognized={};

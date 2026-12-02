@@ -14,6 +14,10 @@ static std::string gOptSavedSelection;    // last accepted TEST choice, not worl
 static std::string gOptImportStatus;
 static std::string gOptProfile,gOptSavedProfile;
 static std::string gOptProfilePack;
+// A confirmed mode is scoped to the selected archive and profile. Apply
+// must never silently revert an explicitly chosen compatibility test.
+enum class OptWorldMode { Unchosen, Native, Outdoor };
+static OptWorldMode gOptSavedWorldMode=OptWorldMode::Unchosen;
 static std::vector<std::string> gOptProfileNames;
 
 static std::filesystem::path ofShaderpacksPath() {
@@ -140,6 +144,7 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
             gOptShadersSelection=file;gOptSavedSelection=file;
             gOptProfile="MOBILE";gOptSavedProfile="MOBILE";
             gOptProfilePack.clear();gOptPreviewEnabled=gOptSavedEnabled=true;
+            gOptSavedWorldMode=OptWorldMode::Unchosen;
             gOptImportStatus="NativeFX Mobile active: restrained colors, single-pass GLES (HUD included)";
         }else{
             gOptImportStatus=error.empty()?
@@ -153,8 +158,8 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
         ImGui::OpenPopup("##java_world_test_mode");
     if(ImGui::BeginPopup("##java_world_test_mode")){
         ImGui::TextWrapped("Native test uses measured inputs only. Outdoor test assumes missing player inputs: first-person, empty hands, no effects, air, full skylight, no block light.");
-        bool nativeTest=ImGui::Selectable("Native inputs only");
-        bool controlledTest=ImGui::Selectable("Confirm outdoor LOW test",false,
+        bool nativeTest=ImGui::Selectable("Native inputs only (strict)",gOptSavedWorldMode==OptWorldMode::Native);
+        bool controlledTest=ImGui::Selectable("Confirm outdoor LOW test",gOptSavedWorldMode==OptWorldMode::Outdoor,
             gOptProfile=="LOW"?ImGuiSelectableFlags_None:ImGuiSelectableFlags_Disabled);
         if(nativeTest||controlledTest){
 
@@ -173,6 +178,7 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
                 gOptShadersSelection+(controlledTest?" [Controlled outdoor test]":" [Native World Test]"));
             gOptSavedSelection=gOptShadersSelection;gOptSavedEnabled=gOptPreviewEnabled;
             gOptSavedProfile=gOptProfile;
+            gOptSavedWorldMode=controlledTest?OptWorldMode::Outdoor:OptWorldMode::Native;
             gOptImportStatus=controlledTest?
                 "Controlled outdoor LOW test: assumed player inputs; actual geometry and BSL. Disable and Apply to stop.":
                 "Native World Test: partial live terrain. Disable and Apply to stop.";
@@ -271,8 +277,11 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
     else if(!gOptImportStatus.empty())status=gOptImportStatus;
     else if(!gOptShadersError.empty())status=gOptShadersError;
     float textSize=font->FontSize*0.78f;
+    // Reserve the performance line; long runtime errors must not overlap it.
+    dl->PushClipRect({left,infoY+22*u},{right,infoY+44*u},true);
     dl->AddText(font,textSize,{left+5*u,infoY+22*u},ofc(world.failed?0xFFD0A0:0xD7D7D7),
                 status.c_str(),nullptr,w-10*u);
+    dl->PopClipRect();
     auto perf=modmenu::android::shaderworld::metrics();
     if(perf.presentedFrames||perf.failedFrames||perf.waitingFrames){
         auto milli=std::to_string(perf.averageCpuMs);
@@ -324,6 +333,7 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
             modmenu::android::shaderworld::requestDisable();
             gOptSavedSelection=gOptShadersSelection;
             gOptSavedEnabled=gOptPreviewEnabled;gOptSavedProfile=gOptProfile;
+            gOptSavedWorldMode=OptWorldMode::Unchosen;
             gOptImportStatus="Experimental world postprocess disabled";
         }else{
             auto selected=std::find_if(gOptShaderFiles.begin(),gOptShaderFiles.end(),
@@ -339,14 +349,29 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
                         [](auto const& g){return g.name=="shadow"&&g.shadow;})&&
                     std::any_of(passes.front().geometryPrograms.begin(),passes.front().geometryPrograms.end(),
                         [](auto const& g){return g.name=="gbuffers_terrain"&&!g.shadow;});
-                if(hasWorldGraph)passes.front().observedWorldTest=true;
-                modmenu::android::shaderworld::requestPipeline(
-                    std::move(passes),selected->path.filename().string()+
-                    (hasWorldGraph?" [World Test]":"")+
-                    (gOptProfile.empty()?std::string{}:" ["+gOptProfile+"]"));
-                gOptSavedSelection=gOptShadersSelection;
-                gOptSavedEnabled=gOptPreviewEnabled;gOptSavedProfile=gOptProfile;
-                gOptImportStatus.clear();
+                const bool sameChoice=gOptSavedSelection==gOptShadersSelection&&gOptSavedProfile==gOptProfile;
+                auto mode=sameChoice?gOptSavedWorldMode:OptWorldMode::Unchosen;
+                // LOW is the only supported controlled world profile.
+                // Ask for the explicit choice rather than silently making
+                // the native-only request that cannot currently run on some devices.
+                if(hasWorldGraph&&gOptProfile=="LOW"&&mode==OptWorldMode::Unchosen){
+                    ImGui::OpenPopup("##java_world_test_mode");
+                    gOptImportStatus="Choose native or outdoor LOW compatibility in World Test";
+                }else{
+                    const bool controlled=hasWorldGraph&&gOptProfile=="LOW"&&mode==OptWorldMode::Outdoor;
+                    if(hasWorldGraph){
+                        passes.front().observedWorldTest=true;
+                        passes.front().controlledWorldTest=controlled;
+                    }
+                    modmenu::android::shaderworld::requestPipeline(
+                        std::move(passes),selected->path.filename().string()+
+                        (hasWorldGraph?(controlled?" [Controlled outdoor test]":" [Native World Test]"):"")+
+                        (gOptProfile.empty()?std::string{}:" ["+gOptProfile+"]"));
+                    gOptSavedSelection=gOptShadersSelection;
+                    gOptSavedEnabled=gOptPreviewEnabled;gOptSavedProfile=gOptProfile;
+                    gOptSavedWorldMode=hasWorldGraph?(controlled?OptWorldMode::Outdoor:OptWorldMode::Native):OptWorldMode::Unchosen;
+                    gOptImportStatus=controlled?"Outdoor LOW compatibility: real BSL, missing player inputs approximated":"";
+                }
             }else {
                 modmenu::android::shaderworld::requestDisable();
                 gOptImportStatus=error.empty()?
