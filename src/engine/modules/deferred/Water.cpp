@@ -2,6 +2,7 @@
 #include "../../compiler/Program.h"
 #include <array>
 #include <cmath>
+#include <algorithm>
 namespace optlevi::engine::deferred {
 namespace {
 constexpr auto vertex=R"GLSL(#version 330 core
@@ -23,18 +24,23 @@ void main(){
 constexpr auto fragment=R"GLSL(#version 330 core
 in vec3 surfacePosition;
 in vec4 vertexTint;
-uniform float seconds;
+uniform float seconds,waterStrength;
 layout(location=0) out vec4 outputColor;
 void main(){
     // Newb RenderChunk source uses translucent blue/alpha vertex tint
     // as a water heuristic. It may match other translucent materials.
     if(vertexTint.b<=0.3||vertexTint.a>=0.95)discard;
     vec3 p=surfacePosition;
-    float a=sin(p.x*4.1+p.z*2.8+seconds*3.2);
-    float b=cos(p.z*5.3-p.x*2.0-seconds*2.4);
-    float highlight=pow(clamp(0.5+0.25*a+0.25*b,0.0,1.0),3.0);
-    vec3 water=mix(vec3(0.015,0.24,0.36),vec3(0.48,0.83,0.96),highlight);
-    outputColor=vec4(water,0.20+highlight*0.40);
+    // Chunk-local coordinates with 16-block periodic components, avoiding
+    // camera-relative phase and discontinuities at ordinary chunk edges.
+    const float k=0.3926990817;
+    vec2 q=p.xz*k;
+    float a=sin(dot(q,vec2(5.0,3.0))+seconds*1.6);
+    float b=cos(dot(q,vec2(-3.0,7.0))-seconds*1.1);
+    float c=sin(dot(q,vec2(2.0,-1.0))+seconds*0.7);
+    float highlight=pow(clamp(0.5+0.25*a+0.17*b+0.08*c,0.0,1.0),3.0);
+    vec3 water=mix(vec3(0.015,0.24,0.36),vec3(0.34,0.66,0.81),highlight);
+    outputColor=vec4(water,clamp((0.12+highlight*0.32)*waterStrength,0.0,0.75));
 }
 )GLSL";
 bool attribute(GLint loc,bool color){
@@ -63,9 +69,9 @@ bool uniform(GLuint p,const char* name,GLenum expected,float* data,unsigned n){
     return true;
 }
 }
-bool Water::draw(GLuint native,GLsizei count,GLenum type,const void* offset,float seconds,std::string& error,GLuint* coverage){
+bool Water::draw(GLuint native,GLsizei count,GLenum type,const void* offset,float seconds,std::string& error,GLuint* coverage,float strength){
     error.clear();
-    if(!native||count<3||count%3||count>1000000||
+    if(!native||count<3||count%3||
        (type!=GL_UNSIGNED_SHORT&&type!=GL_UNSIGNED_INT)||!std::isfinite(seconds))return false;
     GLint current=0,vao=0,ebo=0,fbo=0,route=0,depthQuery=0,conservative=0;
     GLboolean write=GL_TRUE,feedback=GL_FALSE,paused=GL_FALSE,mask[4]{};
@@ -110,6 +116,7 @@ bool Water::draw(GLuint native,GLsizei count,GLenum type,const void* offset,floa
     glUniformMatrix4fv(glGetUniformLocation(program_,"projection"),1,GL_FALSE,projection.data());
     glUniform2f(glGetUniformLocation(program_,"jitter"),jitter[0],jitter[1]);
     glUniform1f(glGetUniformLocation(program_,"seconds"),seconds);
+    glUniform1f(glGetUniformLocation(program_,"waterStrength"),std::clamp(strength,0.f,1.5f));
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE);
     glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
     glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);

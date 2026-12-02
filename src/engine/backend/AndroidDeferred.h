@@ -3,6 +3,9 @@
 #include "../modules/deferred/Deferred.h"
 namespace optlevi::engine::android {
 void setMode(deferred::Mode mode);
+deferred::Settings settings();
+void applySettings(deferred::Settings value);
+void loadSettings();
 deferred::Mode mode();
 std::string status();
 void gameSwap(EGLDisplay display,EGLSurface surface);

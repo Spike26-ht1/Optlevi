@@ -11,6 +11,6 @@ public:
     Water()=default;Water(Water const&)=delete;Water& operator=(Water const&)=delete;
     void abandon(){program_=0;position_=color_=-1;}
     void release(){if(program_)glDeleteProgram(program_);abandon();}
-    bool draw(GLuint native,GLsizei count,GLenum indexType,const void* offset,float seconds,std::string& error,GLuint* coverage=nullptr);
+    bool draw(GLuint native,GLsizei count,GLenum indexType,const void* offset,float seconds,std::string& error,GLuint* coverage=nullptr,float strength=1.f);
 };
 }

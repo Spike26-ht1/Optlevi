@@ -21,7 +21,7 @@ def main():
     once(N/"src/ModMenuMod.cpp",'#include "State.h"\n',
         '#include "State.h"\n#include "engine/backend/AndroidDeferred.h"\n#include "ShaderDiagnostics.h"\n#include "ShaderLogExport.h"\n')
     once(N/"src/ModMenuMod.cpp","    jni::init(mSelf.getJavaVM());\n",
-        '    jni::init(mSelf.getJavaVM());\n    shaderdiagnostics::record("Lifecycle","OptLevi engine v2; Deferred module; old loader disabled");\n    shaderdiagnostics::persistMediaLog(true);\n')
+        '    jni::init(mSelf.getJavaVM());\n    shaderdiagnostics::record("Lifecycle","OptLevi engine v2; Deferred module; old loader disabled");\n    optlevi::engine::android::loadSettings();\n    shaderdiagnostics::persistMediaLog(true);\n')
     once(N/"src/ModMenuMod.cpp","    entry::uninstall();\n",
         "    optlevi::engine::android::stop();\n    shaderdiagnostics::persistMediaLog(true);\n    entry::uninstall();\n")
     cmake=(N/"CMakeLists.txt").read_text()

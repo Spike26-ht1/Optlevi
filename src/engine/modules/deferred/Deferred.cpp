@@ -14,6 +14,7 @@ constexpr auto fragment=R"GLSL(#version 330 core
 uniform sampler2D sceneColor;
 uniform highp sampler2D sceneDepth;
 uniform int mode;
+uniform float shadowStrength;
 layout(location=0) out vec4 color;
 void main(){
     ivec2 p=ivec2(gl_FragCoord.xy), size=textureSize(sceneDepth,0);
@@ -26,7 +27,7 @@ void main(){
         float n=texelFetch(sceneDepth,clamp(p+o,ivec2(0),size-1),0).r;
         contact+=smoothstep(0.00025,0.015,d-n);
     }
-    vec3 shaded=base*(1.0-0.16*contact);
+    vec3 shaded=base*(1.0-shadowStrength*contact);
     color=vec4(mode==1?mix(shaded,vec3(0.04,0.76,0.90),0.55):shaded,1.0);
 }
 )GLSL";
@@ -94,7 +95,7 @@ bool Renderer::prepare(int w,int h,int stencil,std::string& error){
     }
     width_=w;height_=h;stencil_=stencil;return true;
 }
-bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage){
+bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength){
     error.clear();
     if(!shadowEnabled(mode))return false;
     if(w<64||h<64||w>4096||h>4096){error="Unsupported Deferred dimensions";return false;}
@@ -132,6 +133,7 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage){
     glUniform1i(glGetUniformLocation(program_,"sceneColor"),0);
     glUniform1i(glGetUniformLocation(program_,"sceneDepth"),1);
     glUniform1i(glGetUniformLocation(program_,"mode"),int(mode));
+    glUniform1f(glGetUniformLocation(program_,"shadowStrength"),std::clamp(strength,0.f,0.24f));
     if(glGetError()!=GL_NO_ERROR){error="Deferred state setup failed";return false;}
     GLuint query=0;
     if(coverage&&!*coverage){

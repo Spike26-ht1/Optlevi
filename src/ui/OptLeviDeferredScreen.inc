@@ -1,35 +1,99 @@
-// Built-in module selection: changing the selection never changes rendering.
-// Only Apply commits the pending mode. Leaving the page discards unapplied choices.
+// Native implementation of the Iris shader-pack list and settings navigation.
+// Deferred is built in; external packs are intentionally unavailable in v2.
 static bool gOptDeferredVisible=false;
 static void drawOptLeviDeferredScreen(ImVec2 display){
     namespace backend=optlevi::engine::android;
-    using optlevi::engine::deferred::Mode;
-    static Mode pending=Mode::Off,previous=Mode::Off;
+    using namespace optlevi::engine::deferred;
+    enum class Page { Packs, Settings, Profile, Water, Shadows, Advanced };
+    static Settings pending{};
+    static Page page=Page::Packs;
+    static long long opened=-1;
     static bool initialized=false;
-    const Mode applied=backend::mode();
-    if(!initialized||applied!=previous){pending=applied;previous=applied;initialized=true;}
-    const float u=ofu(display);
+    static std::string feedback;
+    const auto applied=backend::settings();
+    auto epoch=modmenu::android::state().openedAtMs.load();
+    if(!initialized||opened!=epoch){pending=applied;page=Page::Packs;opened=epoch;initialized=true;feedback.clear();}
+    const float u=ofu(display),left=24*u,right=display.x-24*u,footer=display.y-48*u;
     auto* dl=ImGui::GetWindowDrawList();
     ofVignette(dl,display);
-    dl->AddRectFilled({8*u,8*u},{display.x-8*u,display.y-8*u},ofc(0x16181D,245));
-    ImGui::SetCursorScreenPos({24*u,18*u});
-    ImGui::TextUnformatted("Shaders");
-    ImGui::SetCursorScreenPos({24*u,52*u});
-    ImGui::TextUnformatted("Deferred");
-    struct Item {Mode value;const char* label;};
-    constexpr Item items[]={{Mode::Off,"Off"},{Mode::Proof,"World proof"},{Mode::Contact,"Contact shadows"},{Mode::Water,"Water motion (experimental)"},{Mode::Combined,"Shadows + water (experimental)"}};
-    const float left=24*u,right=display.x-24*u,top=86*u,bottom=display.y-56*u;
-    ImGui::SetCursorScreenPos({left,top});
-    ImGui::BeginChild("##deferred_modes",{right-left,std::max(24.0f,bottom-top)},true);
-    for(auto const& item:items){
-        if(ImGui::Selectable(item.label,pending==item.value,0,{0,28*u}))pending=item.value;
+    dl->AddRectFilled({0,0},display,ofc(0x101014,190));
+    auto centered=[&](char const* t,float y){
+        ImGui::SetCursorScreenPos({(display.x-ImGui::CalcTextSize(t).x)*0.5f,y});ImGui::TextUnformatted(t);
+    };
+    auto name=[](Mode m){switch(m){
+        case Mode::Proof:return "World proof";case Mode::Contact:return "Contact shadows";
+        case Mode::Water:return "Water motion";case Mode::Combined:return "Shadows + water";
+        default:return "Off";
+    }};
+    const char* heading=page==Page::Packs?"Shader Packs":page==Page::Settings?"Shader Pack Settings":
+        page==Page::Profile?"Profile":page==Page::Water?"Water":page==Page::Shadows?"Shadows":"Advanced";
+    centered(heading,12*u);
+    const float gap=6*u,w=right-left,top=42*u,bodyBottom=footer-10*u;
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,0.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,0.f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,ImVec4(0.035f,0.035f,0.045f,0.85f));
+    ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0.29f,0.29f,0.31f,1));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(0.42f,0.42f,0.44f,1));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,ImVec4(0.22f,0.22f,0.24f,1));
+    auto btn=[&](const char* label,float x,float y,float bw){
+        ImGui::SetCursorScreenPos({x,y});return ImGui::Button(label,{bw,30*u});
+    };
+    auto choice=[&](char const* label,unsigned& v){
+        const char* levels[]={"Low","Medium","High"};
+        std::string text=std::string(label)+": "+levels[v];
+        if(ImGui::Button(text.c_str(),{-1,34*u}))v=(v+1)%3;
+    };
+    if(page==Page::Packs){
+        if(btn(pending.enabled?"Shaders: Enabled":"Shaders: Disabled",left,top,w))pending.enabled=!pending.enabled;
+        ImGui::SetCursorScreenPos({left,top+36*u});
+        ImGui::BeginChild("##pack_list",{w,std::max(40.f,bodyBottom-top-76*u)},true);
+        if(ImGui::Selectable("Deferred",pending.enabled,0,{0,36*u}))pending.enabled=true;
+        ImGui::TextDisabled("Built-in shader");
+        ImGui::TextWrapped("External shaderpacks are not enabled in this engine milestone.");
+        ImGui::EndChild();
+        if(btn("Shader Pack Settings...",left,bodyBottom-32*u,w))page=Page::Settings;
+    }else{
+        if(btn("Back",left,top,100*u))page=page==Page::Settings?Page::Packs:Page::Settings;
+        ImGui::SetCursorScreenPos({left,top+36*u});
+        ImGui::BeginChild("##pack_options",{w,std::max(40.f,bodyBottom-top-36*u)},true);
+        ImGui::TextUnformatted("Deferred");
+        ImGui::Separator();
+        if(page==Page::Settings){
+            std::string p=std::string("Profile: ")+name(pending.profile)+"...";
+            if(ImGui::Button(p.c_str(),{-1,34*u}))page=Page::Profile;
+            if(ImGui::Button("Shadows...",{-1,34*u}))page=Page::Shadows;
+            if(ImGui::Button("Water...",{-1,34*u}))page=Page::Water;
+            if(ImGui::Button("Advanced...",{-1,34*u}))page=Page::Advanced;
+        }else if(page==Page::Profile){
+            for(auto m:{Mode::Proof,Mode::Contact,Mode::Water,Mode::Combined})
+                if(ImGui::Selectable(name(m),pending.profile==m,0,{0,32*u}))pending.profile=m;
+        }else if(page==Page::Shadows){
+            choice("Contact strength",pending.shadow);
+            ImGui::TextWrapped("Screen-space contact shadows only. Object-cast shadow maps are not implemented.");
+        }else if(page==Page::Water){
+            choice("Water intensity",pending.water);choice("Wave speed",pending.speed);
+            ImGui::TextWrapped("Animated surface highlights on candidate water geometry.");
+        }else if(page==Page::Advanced){
+            if(ImGui::Button("Reset to defaults",{-1,34*u})){
+                auto enabled=pending.enabled;pending=Settings{};pending.enabled=enabled;feedback="Defaults staged.";
+            }
+            if(ImGui::Button("Export settings (clipboard)",{-1,34*u})){
+                ImGui::SetClipboardText(serialize(pending).c_str());feedback="Settings copied.";
+            }
+            if(ImGui::Button("Import settings (clipboard)",{-1,34*u})){
+                const char* text=ImGui::GetClipboardText();
+                feedback=text&&parse(text,pending)?"Settings staged.":"Invalid Deferred settings.";
+            }
+            if(ImGui::Button("Copy renderer log",{-1,34*u}))
+                ImGui::SetClipboardText(modmenu::android::shaderdiagnostics::snapshot().c_str());
+            ImGui::TextWrapped("%s",backend::status().c_str());
+            if(!feedback.empty())ImGui::TextWrapped("%s",feedback.c_str());
+        }
+        ImGui::EndChild();
     }
-    ImGui::EndChild();
-    const float bw=std::min(145*u,(right-left-12*u)*0.5f);
-    if(ofButton("##deferred_apply","Apply",{right-2*bw-12*u,bottom+9*u},{bw,34*u},u)){
-        backend::setMode(pending);previous=pending;
-    }
-    if(ofButton("##deferred_done","Done",{right-bw,bottom+9*u},{bw,34*u},u)){
-        pending=backend::mode();initialized=false;gOptDeferredVisible=false;
-    }
+    const float bw=(w-2*gap)/3;
+    if(btn("Cancel",left,footer,bw)){pending=applied;initialized=false;gOptDeferredVisible=false;}
+    if(btn("Apply",left+bw+gap,footer,bw)){backend::applySettings(pending);feedback="Settings applied.";}
+    if(btn("Done",left+2*(bw+gap),footer,bw)){backend::applySettings(pending);initialized=false;gOptDeferredVisible=false;}
+    ImGui::PopStyleColor(4);ImGui::PopStyleVar(2);
 }

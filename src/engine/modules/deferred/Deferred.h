@@ -1,10 +1,9 @@
 #pragma once
 #include <GLES3/gl3.h>
 #include <string>
+#include "Settings.h"
 namespace optlevi::engine::deferred {
-enum class Mode { Off=0, Proof=1, Contact=2, Water=3, Combined=4 };
-inline bool shadowEnabled(Mode m){return m==Mode::Proof||m==Mode::Contact||m==Mode::Combined;}
-inline bool waterEnabled(Mode m){return m==Mode::Water||m==Mode::Combined;}
+
 // Owns GPU resources in one current GLES context. Caller must abandon
 // names on context loss and release only with their original context.
 class Renderer {
@@ -20,12 +19,14 @@ public:
     // Explicit native default framebuffer boundary, single-sample D24.
     // Color and depth are copied into owned textures; only occupied depth
     // pixels are written back, and native depth is never modified.
-    bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr);
+    bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr,float strength=0.16f);
 };
 struct FrameGate {
-    bool cleared=false,terrain=false,attempted=false;
+    bool cleared=false,terrain=false,attempted=false,waterClosed=false;
     void reset(){*this={};}
     void colorClear(){cleared=true;terrain=false;}
+    bool waterOpen()const{return cleared&&!waterClosed&&!attempted;}
+    void closeWater(){waterClosed=true;}
     void terrainDraw(){if(cleared&&!attempted)terrain=true;}
     bool takeDepthClear(){
         if(!cleared||!terrain||attempted)return false;
