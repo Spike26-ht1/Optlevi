@@ -2,6 +2,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include "../../world/FrameResources.h"
 namespace optlevi::engine::deferred {
 using world::Mat4;
@@ -93,4 +94,33 @@ struct LightFrame {
         out.towardView=dir;out.towardWorld=towardWorld;out.valid=true;return out;
     }
 };
+// Short-lived continuity for a measured direction only. No extrapolation,
+// no caching across unknown worlds, ambiguous observations or clock resets.
+class LightContinuity {
+    using Clock=std::chrono::steady_clock;
+    Vec3 direction_{};
+    Clock::time_point last_{};
+    std::uint64_t world_=0;
+    float nativeTime_=0;
+public:
+    void reset(){*this={};}
+    void resolve(DirectionalLight& frame,std::uint64_t world,bool ambiguous,
+                 Clock::time_point now=Clock::now()){
+        if(!world||!frame.cameraValid||ambiguous||!frame.timeValid){reset();return;}
+        if(world_!=world||now<last_||(last_!=Clock::time_point{}&&
+           (frame.nativeTime<nativeTime_||frame.nativeTime-nativeTime_>1.f)))reset();
+        if(frame.valid){
+            direction_=frame.towardWorld;last_=now;world_=world;nativeTime_=frame.nativeTime;
+            return;
+        }
+        if(!world_||last_==Clock::time_point{})return;
+        float age=std::chrono::duration<float>(now-last_).count();
+        if(age>=0.30f){reset();return;}
+        auto v=direction(frame.modelView,direction_);if(!normalize(v)){reset();return;}
+        frame.towardWorld=direction_;frame.towardView=v;
+        frame.valid=true;frame.lightHeld=true;
+        frame.lightWeight=std::clamp((0.30f-age)/0.20f,0.f,1.f);
+    }
+};
+
 }

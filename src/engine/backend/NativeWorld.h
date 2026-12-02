@@ -82,10 +82,14 @@ inline void install(){
     removed=reinterpret_cast<decltype(removed)>(e.actorRemovedAddress);
     dimensionId=reinterpret_cast<decltype(dimensionId)>(e.dimensionIdAddress);
     void* p=reinterpret_cast<void*>(e.clientUpdateAddress),*trampoline=nullptr;
-    if(pl::memory::hook(p,reinterpret_cast<void*>(update),&trampoline)==0&&trampoline){
+    int rc=pl::memory::hook(p,reinterpret_cast<void*>(update),&trampoline);
+    if(rc==0&&trampoline){
         original.store(reinterpret_cast<Update>(trampoline),std::memory_order_release);target=p;
         journal::record("World resources","Exact-build ClientUpdate camera/dimension observer installed");
-    }else journal::record("World resources","Native camera observer unavailable");
+    }else{
+        if(rc==0)pl::memory::unhook(p,reinterpret_cast<void*>(update));
+        journal::record("World resources","Native camera observer unavailable");
+    }
 }
 inline void stop(){
     enabled.store(false);invalidate();

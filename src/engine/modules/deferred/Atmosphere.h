@@ -7,7 +7,7 @@ uniform mat4 projection,inverseProjection;
 uniform vec3 towardLight,towardWorld;
 uniform mat4 inverseModelView;
 uniform int directional,fogEnabled,cloudsEnabled,celestialValid;
-uniform float nativeTime;
+uniform float nativeTime,lightWeight;
 uniform int absoluteCameraValid;
 uniform vec3 cameraPosition;
 layout(location=0) out vec4 effect;
@@ -61,16 +61,16 @@ float density(vec3 p){
     float n=0.74*noise3(q)+0.26*noise3(q*2.07);
     return max(0.0,(n-0.40)*2.8)*envelope;
 }
-vec2 cloudVolume(vec3 ray){
+vec2 cloudVolume(vec3 ray,float rayLimit){
     vec3 origin=absoluteCameraValid!=0?cameraPosition:vec3(0.0);
     float bottom=absoluteCameraValid!=0?128.0:26.0;
     float top=bottom+24.0;
-    float begin=0.0,end=240.0;
+    float begin=0.0,end=min(240.0,rayLimit);
     if(abs(ray.y)<0.0001){
         if(origin.y<bottom||origin.y>top)return vec2(0.0);
     }else{
         float a=(bottom-origin.y)/ray.y,b=(top-origin.y)/ray.y;
-        begin=max(0.0,min(a,b));end=min(240.0,max(a,b));
+        begin=max(0.0,min(a,b));end=min(end,max(a,b));
     }
     if(end<=begin)return vec2(0.0);
     float stepLength=(end-begin)/10.0,trans=1.0,luminance=0.0;
@@ -80,7 +80,7 @@ vec2 cloudVolume(vec3 ray){
         float a=1.0-exp(-d*stepLength*0.22);
         float ambient=0.72;
         float directionalLit=0.38+0.62*exp(-density(p+towardWorld*5.0)*2.8);
-        float confidence=celestialValid!=0?smoothstep(0.02,0.15,towardWorld.y):0.0;
+        float confidence=celestialValid!=0?smoothstep(0.02,0.15,towardWorld.y)*lightWeight:0.0;
         float lit=mix(ambient,directionalLit,confidence);
         luminance+=trans*a*lit;trans*=1.0-a;
         if(trans<0.03)break;
@@ -115,15 +115,18 @@ void main(){
                 float mu=clamp(dot(viewRay,towardLight),-1.0,1.0);
                 const float g=0.55;
                 float phase=(1.0-g*g)/pow(max(1.0+g*g-2.0*g*mu,0.001),1.5);
-                float confidence=smoothstep(0.02,0.15,towardWorld.y);
+                float confidence=smoothstep(0.02,0.15,towardWorld.y)*lightWeight;
                 scattering=fog*clamp(phase/7.7,0.0,1.0)*confidence*smoothstep(0.35,0.95,mu);
             }
         }
-        if(cloudsEnabled!=0&&!occupied)cloud=cloudVolume(ray);
+        if(cloudsEnabled!=0&&(!occupied||absoluteCameraValid!=0)){
+            float rayLimit=occupied?length(restoreView(uv,d)):240.0;
+            cloud=cloudVolume(ray,rayLimit);
+        }
     }
-    // B is mutually exclusive: occupied-depth fog scattering or sky
-    // cloud luminance. Depth-aware upsampling never mixes these regions.
-    effect=vec4(shadow,occupied?fog:scattering,occupied?scattering:cloud.x,cloud.y);
+    // B/A always carry cloud light/opacity, including clouds in front of
+    // terrain. G carries terrain fog opacity or directional sky haze.
+    effect=vec4(shadow,occupied?fog:scattering,cloud);
 }
 )GLSL";
 }

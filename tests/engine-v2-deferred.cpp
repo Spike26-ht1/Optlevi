@@ -114,6 +114,41 @@ int main(){
     cloudScene();assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,false));auto darkSky=pixel(32,52);
     assert(brightSky[0]>darkSky[0]);
     std::cout<<"Sky phase red "<<int(brightSky[0])<<" vs "<<int(darkSky[0])<<std::endl;
+    // A camera inside the absolute volume sees it in front of distant
+    // geometry, and a nearby receiver remains nearly unobscured.
+    atmosphere.absoluteCameraValid=true;atmosphere.cameraPosition={0,140,0};
+    atmosphere.dimension=0;atmosphere.worldGeneration=1;
+    atmosphere.valid=false;
+    auto plane=[&](float z){
+        cloudScene();glDepthMask(GL_TRUE);glClearDepthf(depthAt(z));glClear(GL_DEPTH_BUFFER_BIT);
+    };
+    plane(-2);auto nearOriginal=image();
+    assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,false,true));auto nearCloud=image();
+    plane(-64);auto farOriginal=image();
+    assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,false,true));auto farCloud=image();
+    auto difference=[](auto const& a,auto const& b){
+        unsigned n=0;for(unsigned p=0;p<a.size();p+=4)
+            n+=std::abs(int(a[p])-int(b[p]))+std::abs(int(a[p+1])-int(b[p+1]))+std::abs(int(a[p+2])-int(b[p+2]));
+        return n;
+    };
+    auto nearDiff=difference(nearOriginal,nearCloud),farDiff=difference(farOriginal,farCloud);
+    assert(farDiff>nearDiff+1000);
+    // Above the fixed slab and looking horizontally at its upper half:
+    // no upward ray intersects it; changing height changes coverage.
+    atmosphere.cameraPosition[1]=180;
+    plane(-64);assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,false,true));
+    assert(pixel(32,52)[0]==farOriginal[(52*64+32)*4]);
+    std::cout<<"Absolute cloud receiver: near RGB delta "<<nearDiff<<" far "<<farDiff<<std::endl;
+    // Explicitly verify short light hold and cross-world rejection.
+    LightContinuity continuity;
+    auto t0=std::chrono::steady_clock::now();
+    auto litFrame=direct;litFrame.timeValid=true;litFrame.nativeTime=2;
+    continuity.resolve(litFrame,7,false,t0);
+    auto missing=litFrame;missing.valid=false;
+    continuity.resolve(missing,7,false,t0+std::chrono::milliseconds(150));
+    assert(missing.valid&&missing.lightHeld&&missing.lightWeight<1.f);
+    missing.valid=false;continuity.resolve(missing,8,false,t0+std::chrono::milliseconds(160));
+    assert(!missing.valid);
     cloudScene();atmosphere.cameraValid=false;
     assert(!r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,true)&&image()==original);
     skyModel[12]=-100;assert(lightFrame.observeCelestial(skyModel,projection));assert(!lightFrame.light().valid);

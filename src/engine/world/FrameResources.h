@@ -18,5 +18,7 @@ struct FrameResources {
     std::uint64_t worldGeneration=0;
     int dimension=-1;
     bool absoluteCameraValid=false;
+    float lightWeight=1.f;
+    bool lightHeld=false;
 };
 }

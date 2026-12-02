@@ -31,6 +31,9 @@ struct Frame {
     EGLint width=0,height=0;
     deferred::FrameGate gate;
     deferred::LightFrame light;
+    deferred::LightContinuity lightContinuity;
+    std::uint64_t anchoredWorld=0;
+    nativeworld::source::Clock::time_point matchedTime{};
     nativeworld::source::FrameMatch absoluteMatch;
     nativeworld::camera::FrameCamera absoluteCamera{};
     std::uint64_t matchedWorld=0;
@@ -152,7 +155,7 @@ void observeAbsoluteCamera(GLenum primitive,GLsizei count,GLsizei instances){
     auto actual=proj;actual[8]+=jitter[0];actual[9]-=jitter[1];
     if(actual!=frame.light.projection)return;
     if(frame.absoluteMatch.observe(sample->sample,model,view,proj,frame.absoluteCamera)){
-        frame.absoluteValid=true;frame.matchedDimension=sample->dimension;
+        frame.absoluteValid=true;frame.matchedDimension=sample->dimension;frame.matchedTime=sample->sample.time;
     }
 }
 void observeClear(GLbitfield mask){
@@ -172,17 +175,24 @@ void observeClear(GLbitfield mask){
     auto light=frame.light.light();
     auto world=nativeworld::latest();
     if(frame.absoluteValid&&world&&world->world==frame.matchedWorld&&
-       world->dimension==frame.matchedDimension&&world->sample.eye==frame.absoluteCamera.eye){
+       world->dimension==frame.matchedDimension&&
+       nativeworld::source::Clock::now()-frame.matchedTime<=std::chrono::milliseconds(150)){
         light.cameraPosition=frame.absoluteCamera.eye;light.absoluteCameraValid=true;
         light.worldGeneration=world->world;light.dimension=world->dimension;
         journal::record("World resources","Absolute camera correlated with two distinct native subchunks; dimension="+std::to_string(light.dimension),true);
     }else journal::record("World resources","Absolute camera unavailable; relative-only fallback",true);
+    // Do not jump back to a camera-relative slab for one unmatched
+    // frame once a world has a verified absolute anchor.
+    if(!world||frame.anchoredWorld!=world->world)frame.anchoredWorld=0;
+    if(light.absoluteCameraValid)frame.anchoredWorld=light.worldGeneration;
+    if(frame.anchoredWorld&&!light.absoluteCameraValid)config.clouds=false;
     // A known non-Overworld dimension is not an atmospheric sky.
     if(world&&world->dimension!=0){config.fog=false;config.clouds=false;}
+    frame.lightContinuity.resolve(light,world&&world->dimension==0?world->world:0,frame.light.ambiguous);
     if(config.mode()!=Mode::Proof){
         if(light.valid){
-            auto const& v=frame.light.towardWorld;
-            journal::record("Deferred celestial direction","Candidate x="+std::to_string(v[0])+" y="+std::to_string(v[1])+" z="+std::to_string(v[2]),true);
+            auto const& v=light.towardWorld;
+            journal::record("Deferred celestial direction","Candidate x="+std::to_string(v[0])+" y="+std::to_string(v[1])+" z="+std::to_string(v[2])+" held="+std::to_string(light.lightHeld),true);
         }else journal::record("Deferred celestial direction",
             "Unavailable; contact fallback, ambient atmosphere if inputs valid (camera="+std::to_string(frame.light.camera)+
             " celestial="+std::to_string(frame.light.celestial)+" ambiguous="+std::to_string(frame.light.ambiguous)+")",true);
@@ -295,6 +305,7 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
     if(context==EGL_NO_CONTEXT||surface==EGL_NO_SURFACE||eglGetCurrentSurface(EGL_DRAW)!=surface)return;
     if(frame.context!=context){
         frame.renderer.abandon();frame.water.abandon();frame.coverage=0;
+        frame.lightContinuity.reset();frame.anchoredWorld=0;resetAbsolute();
         frame.waterQueries.fill(0);frame.waterQueryCount=frame.waterQueryReady=frame.waterQueryHits=frame.waterQueryUnmeasured=0;
         frame.sampleWater=false;frame.gate.reset();frame.context=context;
     }
@@ -353,6 +364,7 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
             message="Water candidates submitted="+std::to_string(frame.waterDraws)+"; "+frame.lastSample;
         }
     }else{
+        frame.lightContinuity.reset();frame.anchoredWorld=0;
         std::lock_guard lock(statusMu);message="Deferred disabled";
     }
     frame.gate.reset();frame.light.reset();resetAbsolute();frame.programCount=0;frame.attempts=0;

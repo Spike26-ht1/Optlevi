@@ -15,7 +15,9 @@ constexpr auto fragment=R"GLSL(#version 330 core
 uniform sampler2D sceneColor;
 uniform highp sampler2D sceneDepth;
 uniform int mode;
-uniform float shadowStrength;
+uniform float shadowStrength,lightWeight;
+uniform mat4 inverseProjection;
+uniform vec3 towardLight;
 uniform int hasEffects,shadowActive,fogEnabled,cloudsEnabled,celestialValid;
 uniform vec3 nativeFog,celestialWorld;
 uniform highp sampler2D effectsTexture;
@@ -47,7 +49,7 @@ void main(){
         if((cloudsEnabled==0||effects.a<=0.001)&&glow<=0.001)discard;
         // Integrate celestial haze behind clouds, not over the HUD.
         if(glow>0.0)base+=mix(nativeFog,vec3(1.0),0.35)*glow*0.30;
-        float confidence=celestialValid!=0?smoothstep(0.02,0.15,celestialWorld.y):0.0;
+        float confidence=celestialValid!=0?smoothstep(0.02,0.15,celestialWorld.y)*lightWeight:0.0;
         vec3 litColor=mix(vec3(0.88,0.59,0.42),vec3(0.93,0.95,1.0),smoothstep(0.04,0.45,celestialWorld.y));
         vec3 cloudColor=mix(vec3(0.90,0.92,0.96),litColor,confidence);
         color=vec4(cloudsEnabled!=0?base*(1.0-effects.a)+cloudColor*effects.b:base,1.0);return;
@@ -59,14 +61,28 @@ void main(){
         contact+=smoothstep(0.00025,0.015,d-n);
     }
     float local=clamp(shadowStrength*contact,0.0,0.72);
-    float confidence=celestialValid!=0?smoothstep(0.02,0.15,celestialWorld.y):0.0;
+    float confidence=celestialValid!=0?smoothstep(0.02,0.15,celestialWorld.y)*lightWeight:0.0;
     float directionalOcclusion=effects.r*clamp(shadowStrength*2.5,0.0,0.60)*confidence;
     vec3 shaded=base*(1.0-max(local,directionalOcclusion));
     if(fogEnabled!=0){
         shaded=mix(shaded,nativeFog,effects.g);
         // Native fog supplies the ambient hue; warm/cool celestial
         // identity is not established, so keep the added light neutral.
-        shaded+=mix(nativeFog,vec3(1.0),0.35)*effects.b*0.30;
+        if(celestialValid!=0){
+            vec2 uv=(vec2(p)+0.5)/vec2(size);
+            vec4 q=inverseProjection*vec4(uv*2.0-1.0,0.96,1.0);
+            vec3 ray=normalize(q.xyz/q.w);
+            float mu=clamp(dot(ray,towardLight),-1.0,1.0);
+            const float g=0.55;
+            float phase=(1.0-g*g)/pow(max(1.0+g*g-2.0*g*mu,0.001),1.5);
+            float scatter=effects.g*clamp(phase/7.7,0.0,1.0)*confidence*smoothstep(0.35,0.95,mu);
+            shaded+=mix(nativeFog,vec3(1.0),0.35)*scatter*0.30;
+        }
+    }
+    if(cloudsEnabled!=0&&effects.a>0.0){
+        vec3 litColor=mix(vec3(0.88,0.59,0.42),vec3(0.93,0.95,1.0),smoothstep(0.04,0.45,celestialWorld.y));
+        vec3 cloudColor=mix(vec3(0.90,0.92,0.96),litColor,confidence);
+        shaded=shaded*(1.0-effects.a)+cloudColor*effects.b;
     }
     color=vec4(mode==1?mix(shaded,vec3(0.04,0.76,0.90),0.55):shaded,1.0);
 }
@@ -215,6 +231,7 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
         glUniform1i(glGetUniformLocation(effectsProgram_,"fogEnabled"),fog);
         glUniform1i(glGetUniformLocation(effectsProgram_,"cloudsEnabled"),clouds);
         glUniform1f(glGetUniformLocation(effectsProgram_,"nativeTime"),light->nativeTime);
+        glUniform1f(glGetUniformLocation(effectsProgram_,"lightWeight"),light->lightWeight);
         glUniform1i(glGetUniformLocation(effectsProgram_,"absoluteCameraValid"),light->absoluteCameraValid);
         glUniform3f(glGetUniformLocation(effectsProgram_,"cameraPosition"),
             float(light->cameraPosition[0]),float(light->cameraPosition[1]),float(light->cameraPosition[2]));
@@ -239,7 +256,12 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     glUniform1i(glGetUniformLocation(program_,"cloudsEnabled"),clouds);
     if(fog)glUniform3fv(glGetUniformLocation(program_,"nativeFog"),1,light->fogColor.data());
     glUniform1i(glGetUniformLocation(program_,"celestialValid"),light&&light->valid);
-    if(light)glUniform3fv(glGetUniformLocation(program_,"celestialWorld"),1,light->towardWorld.data());
+    if(light){
+        glUniform3fv(glGetUniformLocation(program_,"celestialWorld"),1,light->towardWorld.data());
+        glUniform1f(glGetUniformLocation(program_,"lightWeight"),light->lightWeight);
+        glUniform3fv(glGetUniformLocation(program_,"towardLight"),1,light->towardView.data());
+        glUniformMatrix4fv(glGetUniformLocation(program_,"inverseProjection"),1,GL_FALSE,light->inverseProjection.data());
+    }
     if(glGetError()!=GL_NO_ERROR){error="Deferred state setup failed";return false;}
     GLuint query=0;
     if(coverage&&!*coverage){
