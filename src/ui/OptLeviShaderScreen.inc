@@ -154,7 +154,7 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
     }
     const bool bslSelected=gOptShadersSelection.starts_with("BSL")&&
         std::find(gOptProfileNames.begin(),gOptProfileNames.end(),"LOW")!=gOptProfileNames.end();
-    if(ofButton("##java_world_test","World Test (BSL)",
+    if(ofButton("##java_world_test","World Test",
                 {left+w*0.54f+3*u,barY+line+4*u},{w*0.46f-3*u,30*u},u,
                 !gOptShadersSelection.empty()&&gOptPreviewEnabled))
         ImGui::OpenPopup("##java_world_test_mode");
@@ -172,9 +172,12 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
             [](auto const& p){return p.path.filename().string()==gOptShadersSelection;});
         std::vector<modmenu::android::shaderworld::Pass> passes;std::string error;
         if(selected!=gOptShaderFiles.end()&&optBuildJavaPipeline(*selected,passes,error,gOptProfile)&&
-           !passes.empty()&&passes.front().shadowSettings&&
-           std::any_of(passes.front().geometryPrograms.begin(),passes.front().geometryPrograms.end(),
-                       [](auto const& g){return g.name=="shadow"&&g.shadow;})&&
+           !passes.empty()&&
+           ((passes.front().shadowSettings&&
+             std::any_of(passes.front().geometryPrograms.begin(),passes.front().geometryPrograms.end(),
+                         [](auto const& g){return g.name=="shadow"&&g.shadow;}))||
+            (!controlledTest&&!passes.front().shadowSettings&&
+             std::any_of(passes.begin(),passes.end(),[](auto const& p){return p.deferred;})))&&
            std::any_of(passes.front().geometryPrograms.begin(),passes.front().geometryPrograms.end(),
                        [](auto const& g){return g.name=="gbuffers_terrain"&&!g.shadow;})){
             passes.front().observedWorldTest=true;
@@ -189,7 +192,7 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
                 "Native World Test: partial live terrain. Disable and Apply to stop.";
             gOptShadersVisible=false;
         }else{
-            gOptImportStatus=error.empty()?"World Test requires Java terrain and shadow programs":error;
+            gOptImportStatus=error.empty()?"World Test requires Java terrain and a deferred or shadow graph":error;
             modmenu::android::shaderdiagnostics::record("World Test rejected",gOptImportStatus);
         }
         }
@@ -354,9 +357,11 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
             std::string error;
             if(selected!=gOptShaderFiles.end() &&
                optBuildJavaPipeline(*selected,passes,error,gOptProfile)) {
-                const bool hasWorldGraph=!passes.empty()&&passes.front().shadowSettings&&
+                const bool shadowGraph=!passes.empty()&&passes.front().shadowSettings&&
                     std::any_of(passes.front().geometryPrograms.begin(),passes.front().geometryPrograms.end(),
-                        [](auto const& g){return g.name=="shadow"&&g.shadow;})&&
+                        [](auto const& g){return g.name=="shadow"&&g.shadow;});
+                const bool hasWorldGraph=!passes.empty()&&(shadowGraph||
+                    (!passes.front().shadowSettings&&std::any_of(passes.begin(),passes.end(),[](auto const& p){return p.deferred;})))&&
                     std::any_of(passes.front().geometryPrograms.begin(),passes.front().geometryPrograms.end(),
                         [](auto const& g){return g.name=="gbuffers_terrain"&&!g.shadow;});
                 const bool sameChoice=gOptSavedSelection==gOptShadersSelection&&gOptSavedProfile==gOptProfile;
@@ -364,13 +369,13 @@ static void drawOptLeviShadersScreen(ImVec2 display) {
                 // LOW is the supported mobile compatibility profile.
                 // Other packs retain their explicit mode-selection behavior.
                 const bool bslLow=gOptShadersSelection.starts_with("BSL")&&gOptProfile=="LOW";
-                if(hasWorldGraph&&!bslLow&&gOptProfile=="LOW"&&mode==OptWorldMode::Unchosen){
+                if(shadowGraph&&hasWorldGraph&&!bslLow&&gOptProfile=="LOW"&&mode==OptWorldMode::Unchosen){
                     ImGui::OpenPopup("##java_world_test_mode");
                     gOptImportStatus="Choose native or outdoor LOW compatibility in World Test";
                 }else{
                     // Normal BSL LOW Apply uses the compatibility path;
                     // strict mode remains a separate explicit World Test.
-                    const bool controlled=hasWorldGraph&&gOptProfile=="LOW"&&(bslLow||mode==OptWorldMode::Outdoor);
+                    const bool controlled=shadowGraph&&hasWorldGraph&&gOptProfile=="LOW"&&(bslLow||mode==OptWorldMode::Outdoor);
                     if(hasWorldGraph){
                         passes.front().observedWorldTest=true;
                         passes.front().controlledWorldTest=controlled;

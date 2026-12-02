@@ -510,15 +510,120 @@ in vec4 v;out vec4 color;void main(){color=v;}
     std::cout<<(asynchronous?"Async producer/consumer mesh manifest: reverse execution order -> verified Java phase order -> final pixel OK\n":"Bound native instance mesh: two real VAO instances -> phase transaction -> final pixel and ownership OK\n");
     return finish(true);
 }
+// Use the actual imported Deferred Probe, not a synthetic translated pass.
+// Reflect packed native attributes, execute the existing observed-world
+// graph, then match its depth against the original world framebuffer.
+static bool drawDeferredProbe(std::string& error){
+    using modmenu::android::shaderbridge::camera::Matrix;
+    const Matrix view{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    Matrix model=view;model[14]=-3;
+    const Matrix projection{1,0,0,0,0,1,0,0,0,0,-11.f/9,-1,0,0,-20.f/9,0};
+    GLuint native=linkPair(R"GLSL(#version 300 es
+layout(location=0) in vec4 a_position;
+layout(location=1) in vec4 a_color0;
+layout(location=2) in vec2 a_texcoord0;
+layout(location=3) in vec2 a_texcoord1;
+uniform mat4 u_model[1],u_view,u_proj;
+uniform vec4 MeshContext;
+out vec4 tint;out vec2 uv,lightUV;
+void main(){
+    gl_Position=u_proj*u_view*u_model[0]*a_position+MeshContext;
+    tint=a_color0;uv=a_texcoord0;lightUV=a_texcoord1;
+}
+)GLSL",R"GLSL(#version 300 es
+precision highp float;
+in vec4 tint;in vec2 uv,lightUV;
+uniform sampler2D s_MatTexture,s_LightMapTexture;
+uniform vec4 FogColor;
+out vec4 color;
+void main(){color=mix(tint*texture(s_MatTexture,uv)*texture(s_LightMapTexture,lightUV),FogColor,0.00001);}
+)GLSL",error);
+    if(!native)return false;
+    GLuint vao=0,vbo=0,ebo=0,tex[2]{};
+    auto cleanup=[&](bool ok){
+        glUseProgram(0);glBindVertexArray(0);
+        glDeleteVertexArrays(1,&vao);glDeleteBuffers(1,&vbo);glDeleteBuffers(1,&ebo);
+        glDeleteTextures(2,tex);glDeleteProgram(native);return ok;
+    };
+    glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,fixtureWidth,fixtureHeight);
+    glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);
+    glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);glDisable(GL_RASTERIZER_DISCARD);
+    glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);glDepthRangef(0,1);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glClearColor(0.2f,0.4f,0.6f,1);glClearDepthf(1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    glUseProgram(native);
+    glUniformMatrix4fv(glGetUniformLocation(native,"u_model[0]"),1,GL_FALSE,model.data());
+    glUniformMatrix4fv(glGetUniformLocation(native,"u_view"),1,GL_FALSE,view.data());
+    glUniformMatrix4fv(glGetUniformLocation(native,"u_proj"),1,GL_FALSE,projection.data());
+    glUniform4f(glGetUniformLocation(native,"MeshContext"),0,0,0,0);
+    glUniform4f(glGetUniformLocation(native,"FogColor"),0.2f,0.4f,0.6f,1);
+    glGenTextures(2,tex);
+    const unsigned char texels[2][4]={{128,64,32,255},{255,255,255,255}};
+    for(unsigned i=0;i<2;++i){
+        glActiveTexture(GL_TEXTURE0+i);glBindSampler(i,0);glBindTexture(GL_TEXTURE_2D,tex[i]);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,texels[i]);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    }
+    glUniform1i(glGetUniformLocation(native,"s_MatTexture"),0);
+    glUniform1i(glGetUniformLocation(native,"s_LightMapTexture"),1);
+    struct Packed {std::uint16_t p[4];std::uint8_t c[4];std::uint16_t uv[2],light[2];};
+    const Packed vertices[]={
+        {{0xbc00,0xbc00,0,0x3c00},{255,255,255,255},{0x1000,0x1000},{0,15}},
+        {{0x3c00,0xbc00,0,0x3c00},{255,255,255,255},{0x2000,0x1000},{0,15}},
+        {{0x3c00,0x3c00,0,0x3c00},{255,255,255,255},{0x2000,0x2000},{0,15}},
+        {{0xbc00,0x3c00,0,0x3c00},{255,255,255,255},{0x1000,0x2000},{0,15}}
+    };
+    const std::uint16_t indices[]={0,1,2,0,2,3};
+    glGenVertexArrays(1,&vao);glBindVertexArray(vao);
+    glGenBuffers(1,&vbo);glBindBuffer(GL_ARRAY_BUFFER,vbo);
+    glBufferData(GL_ARRAY_BUFFER,sizeof(vertices),vertices,GL_STATIC_DRAW);
+    glVertexAttribPointer(0,4,GL_HALF_FLOAT,GL_FALSE,sizeof(Packed),nullptr);
+    glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(Packed),reinterpret_cast<void*>(offsetof(Packed,c)));
+    glVertexAttribPointer(2,2,GL_UNSIGNED_SHORT,GL_TRUE,sizeof(Packed),reinterpret_cast<void*>(offsetof(Packed,uv)));
+    glVertexAttribPointer(3,2,GL_UNSIGNED_SHORT,GL_TRUE,sizeof(Packed),reinterpret_cast<void*>(offsetof(Packed,light)));
+    for(unsigned k=0;k<4;++k)glEnableVertexAttribArray(k);
+    glGenBuffers(1,&ebo);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,ebo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,sizeof(indices),indices,GL_STATIC_DRAW);
+    if(!publishJavaCamera({0,64,0},view,projection,error))return cleanup(false);
+    if(!replayObservedTerrainDraw(native,6,1,GL_TRIANGLES,GL_UNSIGNED_SHORT,0,0,error))return cleanup(false);
+    if(terrainReplay.info.batches!=1||terrainReplay.scene.opaque.size()!=1||
+       !terrainReplay.scene.shadowOpaque.empty()){
+        error="Deferred probe did not capture exactly one shadowless opaque batch";return cleanup(false);
+    }
+    // Submit the original native draw and create a nearer occluder inside
+    // it. Only pixels with matching Java and native depth may change.
+    glDrawElements(GL_TRIANGLES,6,GL_UNSIGNED_SHORT,nullptr);
+    glEnable(GL_SCISSOR_TEST);glScissor(fixtureWidth/2-12,fixtureHeight/2-6,4,4);
+    glClearDepthf(0.1f);glClear(GL_DEPTH_BUFFER_BIT);glClearDepthf(1);glDisable(GL_SCISSOR_TEST);
+    std::array<unsigned char,4> original{},after{},occluder{},background{};
+    glReadPixels(fixtureWidth/2,fixtureHeight/2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,original.data());
+    if(!presentObservedTerrainDepthMatched(0,fixtureWidth,fixtureHeight,error))return cleanup(false);
+    glReadPixels(fixtureWidth/2,fixtureHeight/2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,after.data());
+    glReadPixels(fixtureWidth/2-10,fixtureHeight/2-4,1,1,GL_RGBA,GL_UNSIGNED_BYTE,occluder.data());
+    glReadPixels(2,2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,background.data());
+    std::cout<<"Deferred Probe native pixel "<<int(original[0])<<","<<int(original[1])<<","<<int(original[2])
+             <<" -> "<<int(after[0])<<","<<int(after[1])<<","<<int(after[2])<<"\n";
+    if(glGetError()!=GL_NO_ERROR||std::abs(int(after[0])-23)>3||
+       std::abs(int(after[1])-141)>3||std::abs(int(after[2])-198)>3||
+       std::abs(int(occluder[0])-128)>2||std::abs(int(occluder[1])-64)>2||
+       std::abs(int(background[0])-51)>2||std::abs(int(background[1])-102)>2){
+        error="Deferred probe final color or native depth preservation mismatch";return cleanup(false);
+    }
+    std::cout<<"Imported Deferred Probe: packed terrain -> G-buffer 0/2 -> depth-aware deferred -> final -> matched native pixels; occluder and background unchanged\n";
+    return cleanup(true);
+}
+
 int main(int argc,char** argv){
     if(argc!=3&&argc!=4)return 2;
     bool drawFixture=argc==4&&std::string_view(argv[3])=="--draw-bsl";
-    if(argc==4&&!drawFixture)return 2;
+    bool deferredFixture=argc==4&&std::string_view(argv[3])=="--draw-deferred";
+    if(argc==4&&!drawFixture&&!deferredFixture)return 2;
     EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);
     EGLint major=0,minor=0;
     if(d==EGL_NO_DISPLAY||!eglInitialize(d,&major,&minor)||!eglBindAPI(EGL_OPENGL_ES_API))return 3;
     const EGLint attrs[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,0x40,
-        EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
+        EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_DEPTH_SIZE,24,EGL_NONE};
     EGLConfig config{};EGLint found=0;
     if(!eglChooseConfig(d,attrs,&config,1,&found)||!found)return 3;
     const EGLint surfaceAttrs[]={EGL_WIDTH,fixtureWidth,EGL_HEIGHT,fixtureHeight,EGL_NONE};
@@ -606,6 +711,9 @@ void main(){color=vec4(0.25,0.5,0.75,1.0);normal=vec4(1.0);}
             std::cout<<" "<<name<<"("<<type<<","<<size<<")";
         }
         std::cout<<"\n";
+    }
+    if(deferredFixture&&!failures&&!drawDeferredProbe(error)){
+        ++failures;std::cerr<<"Imported Deferred Probe execution: "<<error<<"\n";
     }
     if(drawFixture&&!failures&&!testObservedMeshCache(error)){
         ++failures;std::cerr<<"Observed terrain mesh cache regression: "<<error<<"\n";

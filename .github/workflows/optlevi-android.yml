@@ -130,6 +130,16 @@ jobs:
           curl -fsSL --retry 3 -o /tmp/optlevi-headers/stb/stb_image.h https://raw.githubusercontent.com/nothings/stb/5736b15f7ea0ffb08dd38af21067c314d6a3aae9/stb_image.h
           g++ -std=c++17 -O2 -pthread -I /tmp/optlevi-headers -I src/android tests/java-real-pack-gles.cpp -lEGL -lGLESv2 -lz -o /tmp/optlevi-real-pack
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-real-pack /tmp/BSL_v10.1.8.zip LOW --draw-bsl
+      - name: Execute imported Deferred Probe through observed native terrain path
+        run: |
+          python3 - <<'PY'
+          import pathlib, zipfile
+          root=pathlib.Path("shaderpacks/OptLevi-Deferred-Probe")
+          with zipfile.ZipFile("/tmp/OptLevi-Deferred-Probe.zip","w",zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(root.rglob("*")):
+                  if p.is_file(): z.write(p,p.relative_to(root))
+          PY
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-real-pack /tmp/OptLevi-Deferred-Probe.zip "" --draw-deferred
       - name: Validate integrated CPU and GLES provider invariants
         run: |
           c++ -std=c++17 -pthread -Isrc/android tests/shader-diagnostics.cpp -o /tmp/optlevi-diagnostics

@@ -1302,10 +1302,16 @@ void requestPipeline(std::vector<Pass> passes,std::string label) {
         if(p.shadowSettings&&(i!=0||!shaderbridge::camera::validShadowSettings(*p.shadowSettings)))badImages=true;
         if(p.nativeTerrainPhase&&(i!=0||!p.geometryPrograms.empty()||p.shadowSettings))badImages=true;
         if(p.controlledWorldTest&&(i!=0||!p.observedWorldTest))badImages=true;
-        if(p.observedWorldTest&&(i!=0||p.nativeTerrainPhase||p.directTerrainColor||!p.shadowSettings||
-            std::none_of(p.geometryPrograms.begin(),p.geometryPrograms.end(),[](auto const& g){return g.name=="shadow"&&g.shadow;})||
-            std::none_of(p.geometryPrograms.begin(),p.geometryPrograms.end(),[](auto const& g){return g.name=="gbuffers_terrain"&&!g.shadow;})))
-            badImages=true;
+        if(p.observedWorldTest){
+            const bool shadowProgram=std::any_of(p.geometryPrograms.begin(),p.geometryPrograms.end(),
+                [](auto const& g){return g.name=="shadow"&&g.shadow;});
+            const bool deferredProgram=std::any_of(passes.begin(),passes.end(),[](auto const& pass){return pass.deferred;});
+            if(i!=0||p.nativeTerrainPhase||p.directTerrainColor||
+               bool(p.shadowSettings)!=shadowProgram||(!shadowProgram&&!deferredProgram)||
+               (p.controlledWorldTest&&!shadowProgram)||
+               std::none_of(p.geometryPrograms.begin(),p.geometryPrograms.end(),[](auto const& g){return g.name=="gbuffers_terrain"&&!g.shadow;}))
+                badImages=true;
+        }
         if(p.directTerrainColor&&(i!=0||p.nativeTerrainPhase||p.shadowSettings||p.deferred||
            passes.size()!=1||!p.finalPass||p.targets!=std::vector<unsigned>{0}||
            p.geometryPrograms.size()!=1||p.geometryPrograms.front().name!="gbuffers_terrain"||
@@ -3080,8 +3086,11 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
        (terrainReplay.rejected||terrainReplay.executed||terrainReplay.prerequisiteRejected))return false;
     const bool direct=directTerrainRequested();
     auto const& programs=selectedSource.front().geometryPrograms;
-    const bool graph=!direct&&selectedSource.front().shadowSettings.has_value()&&
+    const bool shadowGraph=!direct&&selectedSource.front().shadowSettings.has_value()&&
         std::any_of(programs.begin(),programs.end(),[](auto const& g){return g.name=="shadow"&&g.shadow;});
+    const bool deferredGraph=!direct&&selectedSource.front().observedWorldTest&&
+        std::any_of(selectedSource.begin(),selectedSource.end(),[](auto const& p){return p.deferred;});
+    const bool graph=shadowGraph||deferredGraph;
     if(std::none_of(programs.begin(),programs.end(),[](auto const& g){
         return g.name=="gbuffers_terrain"&&!g.shadow;
     }))return false;
@@ -3130,6 +3139,9 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         ~WorkTimer(){if(budget)budget->add(shaderbridge::replaybudget::FrameBudget::Clock::now()-start);}
     } workTimer{bounded?&r.budget:nullptr};
     const bool blended=glIsEnabled(GL_BLEND);
+    if(deferredGraph&&!shadowGraph&&blended&&
+       std::none_of(programs.begin(),programs.end(),[](auto const& g){return g.name=="gbuffers_water";}))
+        return fail("No translucent geometry program in opaque deferred test");
     GLboolean depthWrite=GL_FALSE,colorMask[4]{};
     glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);
     glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
@@ -3188,7 +3200,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
     // vs opaque terrain. Use the pack's water shadow program for translucent
     // terrain; keep the base shadow program for unsplit solid/cutout batches.
     const std::string shadowName=blended?"shadow_water":"shadow";
-    if(graph&&!acquireGeometryProgram(shadowName,shadow,error)){
+    if(shadowGraph&&!acquireGeometryProgram(shadowName,shadow,error)){
         if(bounded)r.prerequisiteRejected=true;
         return fail(error);
     }
@@ -3199,7 +3211,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
                        "darknessLightFactor","isEyeInWater","eyeBrightnessSmooth",
                        "heldBlockLightValue","heldBlockLightValue2"}){
             if((glGetUniformLocation(g.program,name)>=0||
-                glGetUniformLocation(shadow.program,name)>=0)&&!findWorldUniform(name)){
+                (shadowGraph&&glGetUniformLocation(shadow.program,name)>=0))&&!findWorldUniform(name)){
                 r.prerequisiteRejected=true;
                 return fail(std::string(selectedSource.front().controlledWorldTest?
                     "Controlled compatibility mode missing ":"Strict native mode waiting for ")+name);
@@ -3322,7 +3334,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         if(!depthFrame.javaCamera)return fail("Terrain graph requires correlated camera");
         if(r.info.batches&&(r.scene.width!=draw.width||r.scene.height!=draw.height||
             r.nativeFbo!=GLuint(nativeFbo)))return fail("Terrain graph target changed");
-        if(!hasOffset||glGetUniformLocation(shadow.program,"optTerrainOffset")<0)
+        if(!hasOffset||(shadowGraph&&glGetUniformLocation(shadow.program,"optTerrainOffset")<0))
             return fail("Terrain graph requires camera-relative chunk offsets");
         if(view!=depthFrame.javaCamera->view||projection!=depthFrame.javaCamera->projection)
             return fail("Terrain graph camera changed within frame");
@@ -3376,8 +3388,13 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         // gl_ModelViewProjectionMatrix is replaced by renderShadowScene.
         r.queuedBytes+=temporary.bytes;
         if(!retained){r.meshes.push_back(temporary);r.transientBytes+=temporary.bytes;terrainMeshBytes+=temporary.bytes;}
-        if(blended){r.scene.translucent.push_back(std::move(batch));r.scene.shadowTranslucent.push_back(std::move(caster));}
-        else{r.scene.opaque.push_back(std::move(batch));r.scene.shadowOpaque.push_back(std::move(caster));}
+        if(blended){
+            r.scene.translucent.push_back(std::move(batch));
+            if(shadowGraph)r.scene.shadowTranslucent.push_back(std::move(caster));
+        }else{
+            r.scene.opaque.push_back(std::move(batch));
+            if(shadowGraph)r.scene.shadowOpaque.push_back(std::move(caster));
+        }
         r.info.width=draw.width;r.info.height=draw.height;
         ++r.info.batches;r.info.faces+=unsigned(mappedCount);error.clear();return true;
     }
@@ -4206,7 +4223,7 @@ void beforeSwap(int width,int height) {
         unsigned privateFbo=0;
         candidateOk=executeObservedTerrainGraph(privateFbo,candidateError);
         if(candidateOk)shaderdiagnostics::record("Java terrain graph",
-            "Actual captured terrain through shadow + world + final stages, private output; batches="+
+            "Actual captured terrain through world + deferred/final stages (shadows when declared), private output; batches="+
             std::to_string(terrainReplay.info.batches)+" skipped="+std::to_string(terrainReplay.skipped),true);
     }
     if(candidateGraph&&candidateOk&&testSelected&&!liveTerrain)
