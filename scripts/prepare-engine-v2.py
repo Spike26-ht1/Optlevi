@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Stage the new Deferred module; old Java runtime is intentionally excluded."""
+from pathlib import Path
+import shutil
+ROOT=Path(__file__).resolve().parents[1]
+N=ROOT/"build/native-template/android"
+def once(path,old,new):
+    s=path.read_text(encoding="utf-8")
+    if s.count(old)!=1: raise RuntimeError(f"{path}: expected exactly one {old!r}")
+    path.write_text(s.replace(old,new),encoding="utf-8")
+def main():
+    shutil.copytree(ROOT/"src/engine",N/"src/engine",dirs_exist_ok=True)
+    for name in ("ShaderDiagnostics.h","ShaderLogExport.h","ShaderLogExport.cpp"):
+        shutil.copy2(ROOT/"src/android"/name,N/"src"/name)
+    once(N/"CMakeLists.txt","    src/EglOverlay.cpp\n",
+        "    src/EglOverlay.cpp\n    src/engine/backend/AndroidDeferred.cpp\n    src/engine/modules/deferred/Deferred.cpp\n    src/ShaderLogExport.cpp\n")
+    once(N/"src/EglOverlay.cpp",'#include "State.h"\n',
+        '#include "State.h"\n#include "engine/backend/AndroidDeferred.h"\n#include "ShaderLogExport.h"\n')
+    once(N/"src/EglOverlay.cpp","    if (game) {\n",
+        "    if (game) {\n        optlevi::engine::android::gameSwap(display,surface);\n        shaderdiagnostics::persistMediaLog();\n")
+    once(N/"src/ModMenuMod.cpp",'#include "State.h"\n',
+        '#include "State.h"\n#include "engine/backend/AndroidDeferred.h"\n#include "ShaderDiagnostics.h"\n#include "ShaderLogExport.h"\n')
+    once(N/"src/ModMenuMod.cpp","    jni::init(mSelf.getJavaVM());\n",
+        '    jni::init(mSelf.getJavaVM());\n    shaderdiagnostics::record("Lifecycle","OptLevi engine v2; Deferred module; old loader disabled");\n    shaderdiagnostics::persistMediaLog(true);\n')
+    once(N/"src/ModMenuMod.cpp","    entry::uninstall();\n",
+        "    optlevi::engine::android::stop();\n    shaderdiagnostics::persistMediaLog(true);\n    entry::uninstall();\n")
+    cmake=(N/"CMakeLists.txt").read_text()
+    ui=(N.parent/"src/ui/ModMenuScreen.cpp").read_text()
+    assert "ShaderWorldRuntime" not in cmake+ui and "ShaderRenderBridge" not in cmake+ui
+    assert not (N/"src/ShaderWorldRuntime.cpp").exists()
+    assert "engine/backend/AndroidDeferred.cpp" in cmake
+    assert "OptLeviDeferredScreen.inc" in (N.parent/"src/ui/OptLeviFabricScreen.inc").read_text()
+    print("Engine v2 staged; legacy runtime absent; Deferred is the only execution module")
+if __name__=="__main__":main()

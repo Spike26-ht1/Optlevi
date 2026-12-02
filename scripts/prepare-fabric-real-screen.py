@@ -27,7 +27,7 @@ def main():
     shutil.copy2(INCLUDE,DEST)
     # Both native GPU sprite helpers must be co-located with the included
     # renderer, because the application loads these PNG bytes at runtime.
-    for name in ("OptLeviBedrockAtlas.inc", "OptLeviBedrockTexture.inc", "OptLeviShaderScreen.inc", "OptLeviShaderCatalog.inc", "OptLeviShaderGlesTest.inc", "OptLeviJavaPack.inc", "OptLeviShaderCompiler.inc"):
+    for name in ("OptLeviBedrockAtlas.inc", "OptLeviBedrockTexture.inc", "OptLeviDeferredScreen.inc"):
         original=ROOT/"src"/"ui"/name
         if not original.is_file():
             raise RuntimeError(f"Bedrock atlas dependency missing: {original}")
@@ -38,10 +38,7 @@ def main():
         "#include <EGL/egl.h>\n"
         "#include \"State.h\"\n"
         "#include <GLES3/gl3.h>\n"
-        "#include <zlib.h>\n"
-        "#include \"ShaderImportBridge.h\"\n"
-        "#include \"ShaderWorldRuntime.h\"\n"
-        "#include \"ShaderRenderBridge.h\"\n"
+        "#include \"engine/backend/AndroidDeferred.h\"\n"
         "#include \"ShaderDiagnostics.h\"\n"
         "#include \"ShaderLogExport.h\"\n"
         "#include <stb_image.h>\n"

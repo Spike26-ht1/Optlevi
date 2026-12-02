@@ -289,17 +289,16 @@ static void ofDetailPane(ModInfo const& mod, ImVec2 start,
                         {end.x-4*u,end.y-6*u},detailsScroll,detailsMax,u);
 }
 
-#include "OptLeviShaderScreen.inc"
+#include "OptLeviDeferredScreen.inc"
 
 static void drawOptLeviFabricScreen(ImVec2 display) {
 #ifdef __ANDROID__
     if(modmenu::android::state().shaderOpenRequested.exchange(false)) {
-        gOptShadersVisible=true;
-        gOptShadersScanned=false;
+        gOptDeferredVisible=true;
     }
 #endif
-    if (gOptShadersVisible) {
-        drawOptLeviShadersScreen(display);
+    if (gOptDeferredVisible) {
+        drawOptLeviDeferredScreen(display);
         return;
     }
     float u=ofu(display);
@@ -324,9 +323,8 @@ static void drawOptLeviFabricScreen(ImVec2 display) {
     // The existing Mods controls and native registry remain unchanged.
     if (ofButton("##of_shaders","Shaders",
                  {xR+10.0f*u,top},{185.0f*u,36.0f*u},u)) {
-        gOptShadersVisible=true;
-        ofScanShaderpacks();
-        drawOptLeviShadersScreen(display);
+        gOptDeferredVisible=true;
+        drawOptLeviDeferredScreen(display);
         return;
     }
     // Scoped scrollbar colors mimic the supplied Bedrock scroll track.

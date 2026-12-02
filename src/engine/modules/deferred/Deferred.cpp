@@ -143,14 +143,15 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage){
     glUniform1i(glGetUniformLocation(program_,"sceneColor"),0);
     glUniform1i(glGetUniformLocation(program_,"sceneDepth"),1);
     glUniform1i(glGetUniformLocation(program_,"mode"),int(mode));
+    if(glGetError()!=GL_NO_ERROR){error="Deferred state setup failed";return false;}
     GLuint query=0;
     if(coverage&&!*coverage){
         glGenQueries(1,&query);
         if(query)glBeginQuery(GL_ANY_SAMPLES_PASSED,query);
-    }
-    if(glGetError()!=GL_NO_ERROR){
-        if(query)glDeleteQueries(1,&query);
-        error="Deferred state or coverage setup failed";return false;
+        if(glGetError()!=GL_NO_ERROR){
+            if(query)glDeleteQueries(1,&query);
+            error="Deferred coverage setup failed";return false;
+        }
     }
     glDrawArrays(GL_TRIANGLES,0,3);
     if(query)glEndQuery(GL_ANY_SAMPLES_PASSED);
