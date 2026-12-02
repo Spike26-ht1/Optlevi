@@ -3949,8 +3949,13 @@ bool finishNativeWorldFrame(std::uint64_t token,unsigned verifiedPreHudFramebuff
         invalidateNativeFrame();error="Incomplete or stale native world phases";return false;
     }
     auto& scene=nativeFrame.scene;
-    if(!renderJavaWorldScene(scene,error)||
-       !presentJavaWorldScene(verifiedPreHudFramebuffer,scene.width,scene.height,error)){
+    if(!renderJavaWorldScene(scene,error)){
+        invalidateNativeFrame();return false;
+    }
+    if(!nativeFrameWorldCurrent()){
+        invalidateNativeFrame();error="World changed before native frame presentation";return false;
+    }
+    if(!presentJavaWorldScene(verifiedPreHudFramebuffer,scene.width,scene.height,error)){
         invalidateNativeFrame();return false;
     }
     nativeFrame.finished=true;
@@ -3958,6 +3963,7 @@ bool finishNativeWorldFrame(std::uint64_t token,unsigned verifiedPreHudFramebuff
         std::to_string(nativeFrame.batches),true);
     nativeFrame.scene={};releaseNativeSurfaceMeshes();error.clear();return true;
 }
+bool nativeProviderOwnsFrame(){return nativeFrameMatches(nativeFrame.token);}
 bool abortNativeWorldFrame(std::uint64_t token){
     if(!nativeFrameMatches(token)||nativeFrame.finished)return false;
     invalidateNativeFrame();return true;
@@ -4483,6 +4489,7 @@ int abiBegin(int32_t width,int32_t height,float const* fog,uint64_t* token){
 }
 int abiCamera(double const* eye,float const* view,float const* projection){
     return providerCall([&]{
+        if(nativeFrame.async&&nativeFrame.async->inputs)return providerReject("Sealed async camera is authoritative");
         if(!eye||!view||!projection)return providerReject("Missing camera input");
         shaderbridge::camera::Vec e{};shaderbridge::camera::Matrix v{},p{};
         std::copy_n(eye,3,e.begin());std::copy_n(view,16,v.begin());std::copy_n(projection,16,p.begin());
@@ -4492,6 +4499,7 @@ int abiCamera(double const* eye,float const* view,float const* projection){
 int abiUniforms(OptLeviUniformV1 const* input,uint32_t count){
     return providerCall([&]{
         std::vector<WorldUniform> values;
+        if(nativeFrame.async&&nativeFrame.async->inputs)return providerReject("Sealed async world inputs are authoritative");
         if(!providerUniforms(input,count,values))return providerReject("Invalid provider uniforms");
         return publishWorldUniforms(values,providerError);
     });
@@ -4794,6 +4802,12 @@ int asyncAttach(uint64_t ticket,int32_t width,int32_t height,const float* fog,ui
             // unrelated same-swap observations or a previous world.
             depthFrame.uniforms.clear();depthFrame.javaCamera.reset();
             depthFrame.nativeBiomeSymbol.clear();deriveCamera();refreshCustomUniforms();
+            // The frame's declared fog clear is also a real world input;
+            // it must agree with the fog used to clear the G-buffer.
+            if(!named(values,"fogColor")){
+                WorldUniform fogUniform;fogUniform.name="fogColor";fogUniform.glType=GL_FLOAT_VEC3;
+                std::copy_n(color.begin(),3,fogUniform.floats.begin());values.push_back(fogUniform);
+            }
             if(!publishWorldUniforms(values,providerError)||
                !publishJavaCamera(inputs.eye,inputs.view,inputs.projection,providerError)||
                !publishNativeBiome(inputs.biome,providerError)||!nativeFrameWorldCurrent()){

@@ -118,8 +118,18 @@ jobs:
           curl -fsSL --retry 3 -o /tmp/optlevi-headers/stb/stb_image.h https://raw.githubusercontent.com/nothings/stb/5736b15f7ea0ffb08dd38af21067c314d6a3aae9/stb_image.h
           g++ -std=c++17 -O2 -pthread -I /tmp/optlevi-headers -I src/android tests/java-real-pack-gles.cpp -lEGL -lGLESv2 -lz -o /tmp/optlevi-real-pack
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-real-pack /tmp/BSL_v10.1.8.zip LOW --draw-bsl
+      - name: Validate integrated CPU and GLES provider invariants
+        run: |
+          c++ -std=c++17 -pthread -Isrc/android tests/shader-diagnostics.cpp -o /tmp/optlevi-diagnostics
+          /tmp/optlevi-diagnostics
+          printf '#include "OptLeviWorldProvider.h"\nint main(void){return 0;}\n' | cc -std=c11 -Wall -Werror -I src/android -x c -fsyntax-only -
+          g++ -std=c++17 -O2 -pthread -I src/android tests/java-composite-gles.cpp src/android/ShaderWorldRuntime.cpp -lEGL -lGLESv2 -o /tmp/optlevi-java-composite
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/optlevi-java-composite
 
   optlevi-arm64:
+    # Host-only integration commits validate the full GLES provider without
+    # producing an Android package.
+    if: "github.event_name != 'push' || !contains(github.event.head_commit.message, '[host-only]')"
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout OptLevi and launcher SDK

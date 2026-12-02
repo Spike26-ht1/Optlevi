@@ -1456,7 +1456,8 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
                 frame.trace.add({TraceKind::Draw,unsigned(p),unsigned(fbo),evidence.mode,evidence.variant});
             }else if(frame.diagnosticCapture)frame.trace.omit();
-            captureBeforeDraw(evidence,p);
+            const bool providerFrame=nativeProviderOwnsFrame();
+            if(!providerFrame)captureBeforeDraw(evidence,p);
             // The native executor supplies a verified manifest identity;
             // the actual hooked GLES call supplies the bound draw arguments.
             // A mismatch aborts only OptLevi's transaction, never vanilla.
@@ -1506,7 +1507,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             // Execute actual translated geometry synchronously, while native
             // buffers and sampler bindings still belong to this draw.
             // An explicit provider takes precedence over the candidate path.
-            if(!nativeDrawObserver.load(std::memory_order_acquire)&&
+            if(!providerFrame&&!nativeDrawObserver.load(std::memory_order_acquire)&&
                exactBedrockBuild&&
                !frame.terrainPrograms.empty()&&evidence.indexed){
                 const GLint program=p;
@@ -1523,7 +1524,7 @@ void draw(EntryCoverage& coverage,unsigned slot,ObservedDraw const& evidence,Fn 
             // Capture real native triangles for each known material family.
             // Strictly bounded: no waiting on a GPU fence, no read of client
             // pointers, no claim that a mesh family establishes a render phase.
-            if(frame.diagnosticCapture&&exactBedrockBuild&&frame.meshRecognitionAttempts<6&&frame.meshRecognitionWork<std::chrono::milliseconds(2)&&evidence.mode==GL_TRIANGLES&&
+            if(!providerFrame&&frame.diagnosticCapture&&exactBedrockBuild&&frame.meshRecognitionAttempts<6&&frame.meshRecognitionWork<std::chrono::milliseconds(2)&&evidence.mode==GL_TRIANGLES&&
                evidence.instances>=1&&evidence.instances<=1024&&evidence.count>=3&&evidence.count<=98304&&evidence.count%3==0){
                 auto it=std::find_if(frame.nativeMeshPrograms.begin(),frame.nativeMeshPrograms.end(),
                     [&](auto const& x){return x.first==GLuint(p);});
@@ -1615,7 +1616,7 @@ struct PhaseGuard { PhaseGuard(){++phaseNesting;} ~PhaseGuard(){--phaseNesting;}
 // is only a candidate for depth-tested terrain output, never proof that
 // the complete Java world or HUD boundary has been supplied.
 void observeWorldClear(GLbitfield mask){
-    if(!traceAllowed()||!exactBedrockBuild||
+    if(!traceAllowed()||!exactBedrockBuild||nativeProviderOwnsFrame()||
        nativeDrawObserver.load(std::memory_order_acquire))return;
     GLint fbo=0,program=0,vp[4]{},box[4]{};
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);

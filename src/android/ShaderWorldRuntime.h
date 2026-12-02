@@ -343,6 +343,9 @@ bool submitBoundPackedTerrainBatch(std::uint64_t token,NativeWorldPhase phase,
 bool sealNativeWorldPhase(std::uint64_t token,NativeWorldPhase phase,std::string& error);
 bool finishNativeWorldFrame(std::uint64_t token,unsigned verifiedPreHudFramebuffer,std::string& error);
 bool abortNativeWorldFrame(std::uint64_t token);
+// On the selected render thread, a provider owns the frame even after
+// rejection/finish until swap. Observed fallback must not overwrite it.
+bool nativeProviderOwnsFrame();
 // Actual GLES hook dispatch; returns true when an armed command was consumed
 // or rejected. A missing arm is ordinary vanilla drawing.
 bool consumeArmedNativeDraw(unsigned program,unsigned mode,int count,int first,int instances,

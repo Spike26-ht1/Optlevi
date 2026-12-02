@@ -81,48 +81,169 @@ static bool drawBslFixture(unsigned frame,std::array<unsigned char,4>& rgba,std:
         }
         return quad;
     };
-    std::uint64_t stone=0,water=0;
-    if(!prepareTerrainMesh(1,1,{face("minecraft:stone",-2.0f,2.0f,-3.0f)},stone,error)||
-       !prepareTerrainMesh(2,1,{face("minecraft:water",0.0f,1.5f,-2.0f)},water,error))return false;
-    GLuint atlas=0;glGenTextures(1,&atlas);glBindTexture(GL_TEXTURE_2D,atlas);
+    // Exercise the SAME native provider transaction intended for the game,
+    // with a real reflected packed RenderChunk-shaped VAO and CPU producer.
+    // Geometry and uniforms remain controlled host fixture data.
+    struct Packed {float p[3];std::uint8_t c[4];std::uint16_t uv[2],light[2];};
+    static_assert(sizeof(Packed)==24);
+    GLuint native=linkPair(R"GLSL(#version 300 es
+layout(location=0) in vec3 a_position;
+layout(location=1) in vec4 a_color0;
+layout(location=2) in vec2 a_texcoord0;
+layout(location=3) in vec2 a_texcoord1;
+out vec4 v;
+void main(){gl_Position=vec4(a_position,1.0);v=a_color0+vec4(a_texcoord0,a_texcoord1);}
+)GLSL",R"GLSL(#version 300 es
+precision highp float;
+in vec4 v;uniform sampler2D s_MatTexture;out vec4 color;
+void main(){color=texture(s_MatTexture,v.xy)+v;}
+)GLSL",error);
+    if(!native)return false;
+    GLuint atlas=0,vao[2]{},vbo[2]{},ebo[2]{};
+    std::uint64_t ticket=0,token=0;
+    auto* api=optlevi_get_world_api_v1();
+    auto cleanup=[&](bool ok){
+        if(!ok&&error.empty())error=api->last_error();
+        if(token&&!nativeFrame.finished)api->abort_frame(token);
+        if(ticket)optlevi_async_cancel_v1(ticket);
+        if(token){
+            // The provider owns translated buffers independently of the
+            // original VAOs, until presentation or abort.
+            for(unsigned i=0;i<2;++i)api->release_batch(i+1,1);
+        }
+        glUseProgram(0);glBindVertexArray(0);glBindBuffer(GL_ARRAY_BUFFER,0);
+        glDeleteVertexArrays(2,vao);glDeleteBuffers(2,vbo);glDeleteBuffers(2,ebo);
+        glDeleteTextures(1,&atlas);glDeleteProgram(native);
+        return ok;
+    };
+    glGenTextures(1,&atlas);glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
+    glBindTexture(GL_TEXTURE_2D,atlas);
     const unsigned char stoneTexels[16]={150,140,110,255,130,120,100,255,160,150,120,255,120,110,90,255};
     const unsigned char blueTexels[16]={20,50,230,255,10,40,210,255,20,60,240,255,10,30,200,255};
-    const auto* texels=frame%2==0?stoneTexels:blueTexels;
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,texels);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,frame%2==0?stoneTexels:blueTexels);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-    GeometryDraw terrain;terrain.program="gbuffers_terrain";terrain.terrainMesh=stone;terrain.useFrameCamera=true;
-    terrain.width=fixtureWidth;terrain.height=fixtureHeight;
-    terrain.textures2D={{"optGeometryAtlas",atlas},{"tex",atlas}};
-    auto matrix=[&](char const* name,Matrix const& mat){
-        WorldUniform u;u.name=name;u.glType=GL_FLOAT_MAT4;u.floats=mat;terrain.uniforms.push_back(u);
-    };
-    matrix("optTextureMatrix0",view);
-    matrix("optTextureMatrix1",{1.0f/256,0,0,0,0,1.0f/256,0,0,0,0,1,0,8.0f/256,8.0f/256,0,1});
-    WorldUniform atlasSize;atlasSize.name="atlasSize";atlasSize.glType=GL_INT_VEC2;
-    atlasSize.ints={2,2,0,0};terrain.uniforms.push_back(atlasSize);
-    auto shadow=terrain;shadow.program="shadow";shadow.useFrameCamera=false;
-    auto translucent=terrain;translucent.program="gbuffers_water";translucent.terrainMesh=water;
-    auto waterShadow=shadow;waterShadow.terrainMesh=water;
-    WorldScene scene;scene.width=fixtureWidth;scene.height=fixtureHeight;scene.fogClear={0.2f,0.4f,0.6f,1};
-    WorldBatch opaque;opaque.geometry=terrain;scene.opaque.push_back(opaque);
-    WorldBatch glass;glass.geometry=translucent;glass.blend=true;glass.depthWrite=false;scene.translucent.push_back(glass);
-    scene.shadowOpaque.push_back(shadow);scene.shadowTranslucent.push_back(waterShadow);
-    bool ok=renderJavaWorldScene(scene,error);
-    if(ok)ok=renderPipeline(fixtureWidth,fixtureHeight,error,0,false);
-    if(ok){
-        glBindFramebuffer(GL_READ_FRAMEBUFFER,passFbo);glReadBuffer(GL_COLOR_ATTACHMENT0);
-        // Sample the opaque left part of the frame, away from the water.
-        glReadPixels(fixtureWidth*9/32,fixtureHeight/2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
-        if(glGetError()!=GL_NO_ERROR){error="Original BSL final readback failed";ok=false;}
-        else if(rgba[0]==0&&rgba[1]==0&&rgba[2]==0){error="Original BSL fixture rendered black";ok=false;}
-        else std::cout<<"Original BSL controlled frame "<<frame<<" final pixel: "<<int(rgba[0])<<","<<int(rgba[1])<<","<<int(rgba[2])<<"\n";
+    glUseProgram(native);glUniform1i(glGetUniformLocation(native,"s_MatTexture"),0);
+    namespace mirror=modmenu::android::shaderbridge::buffermirror;
+    const auto ctx=eglGetCurrentContext();
+    const auto ctxKey=reinterpret_cast<std::uintptr_t>(ctx);
+    mirror::mirror.configure(true);mirror::mirror.beginFrame(ctxKey,true);
+    collectObservedBufferSnapshots(ctx);
+    const std::array<TerrainQuad,2> quads{face("minecraft:stone",-2.0f,2.0f,-3.0f),
+                                           face("minecraft:water",0.0f,1.5f,-2.0f)};
+    const std::uint16_t indices[]={0,1,2,0,2,3};
+    glGenVertexArrays(2,vao);glGenBuffers(2,vbo);glGenBuffers(2,ebo);
+    for(unsigned mesh=0;mesh<2;++mesh){
+        Packed vertices[4]{};
+        for(unsigned i=0;i<4;++i){
+            auto const& src=quads[mesh].vertices[i];auto& dst=vertices[i];
+            std::copy(src.position.begin(),src.position.end(),dst.p);
+            std::fill_n(dst.c,4,255);
+            for(unsigned k=0;k<2;++k)dst.uv[k]=std::uint16_t(std::lround(src.packedUV[k]*65535));
+            dst.light[1]=15;
+        }
+        glBindVertexArray(vao[mesh]);glBindBuffer(GL_ARRAY_BUFFER,vbo[mesh]);
+        glBufferData(GL_ARRAY_BUFFER,sizeof(vertices),vertices,GL_STATIC_DRAW);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Packed),nullptr);
+        glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(Packed),reinterpret_cast<void*>(offsetof(Packed,c)));
+        glVertexAttribPointer(2,2,GL_UNSIGNED_SHORT,GL_TRUE,sizeof(Packed),reinterpret_cast<void*>(offsetof(Packed,uv)));
+        glVertexAttribPointer(3,2,GL_UNSIGNED_SHORT,GL_TRUE,sizeof(Packed),reinterpret_cast<void*>(offsetof(Packed,light)));
+        for(unsigned k=0;k<4;++k)glEnableVertexAttribArray(k);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,ebo[mesh]);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER,sizeof(indices),indices,GL_STATIC_DRAW);
+        mirror::mirror.allocation(ctxKey,vbo[mesh],sizeof(vertices),vertices);
+        mirror::mirror.allocation(ctxKey,ebo[mesh],sizeof(indices),indices);
     }
-    releaseTerrainMesh(stone);releaseTerrainMesh(water);glDeleteTextures(1,&atlas);
-    return ok;
+    // Move the fixture world data through the actual owned async inputs ABI.
+    std::vector<OptLeviUniformV1> frameUniforms;
+    for(auto const& u:depthFrame.uniforms){
+        bool camera=false;
+        for(auto n:{"cameraPosition","cameraPositionInt","cameraPositionFract","gbufferModelView",
+            "gbufferModelViewInverse","gbufferProjection","gbufferProjectionInverse","eyeAltitude","near","far"})
+            camera|=u.name==n;
+        if(camera)continue;
+        OptLeviUniformV1 v{};v.name=u.name.c_str();v.gl_type=u.glType;
+        std::copy_n(u.floats.begin(),16,v.floats);std::copy_n(u.ints.begin(),4,v.ints);
+        frameUniforms.push_back(v);
+    }
+    OptLeviAsyncFrameInputsV1 inputs{};inputs.struct_size=sizeof(inputs);
+    inputs.eye[1]=64;std::copy(view.begin(),view.end(),inputs.view);
+    std::copy(proj.begin(),proj.end(),inputs.projection);inputs.native_biome="minecraft:plains";
+    inputs.uniform_count=std::uint32_t(frameUniforms.size());inputs.uniforms=frameUniforms.data();
+    OptLeviUniformV1 uniforms[3]{};
+    uniforms[0].name="optTextureMatrix0";uniforms[0].gl_type=GL_FLOAT_MAT4;
+    std::copy(view.begin(),view.end(),uniforms[0].floats);
+    uniforms[1].name="optTextureMatrix1";uniforms[1].gl_type=GL_FLOAT_MAT4;
+    const Matrix lightMatrix{1.f/256,0,0,0,0,1.f/256,0,0,0,0,1,0,8.f/256,8.f/256,0,1};
+    std::copy(lightMatrix.begin(),lightMatrix.end(),uniforms[1].floats);
+    uniforms[2].name="atlasSize";uniforms[2].gl_type=GL_INT_VEC2;
+    uniforms[2].ints[0]=uniforms[2].ints[1]=2;
+    const OptLeviSamplerV1 samplers[]={{"s_MatTexture","optGeometryAtlas"},{"s_MatTexture","tex"}};
+    OptLeviFaceV1 metadata[2]{};
+    OptLeviPackedDrawV1 draws[2]{};
+    for(unsigned i=0;i<2;++i){
+        metadata[i].block=quads[i].canonicalName.c_str();
+        std::copy(quads[i].center.begin(),quads[i].center.end(),metadata[i].center);
+        auto& d=draws[i];d.struct_size=sizeof(d);d.batch_key=i+1;d.revision=1;
+        d.light_component=1;std::fill_n(d.scale,3,1.f);
+        d.faces=&metadata[i];d.face_count=1;d.uniforms=uniforms;d.uniform_count=3;
+        d.samplers=samplers;d.sampler_count=2;
+    }
+    // Hand is explicitly empty for this terrain fixture; no fake hand/sky.
+    const uint32_t counts[]={1,1,1,0,1};
+    const unsigned phases[]={0,1,2,4},meshes[]={0,1,0,1};
+    const char* programs[]={"shadow","shadow","gbuffers_terrain","gbuffers_water"};
+    bool produced=false;
+    std::thread producer([&]{
+        produced=optlevi_async_begin_v1(counts,&ticket)&&optlevi_async_set_frame_inputs_v1(ticket,&inputs);
+        for(unsigned i=0;i<4&&produced;++i){
+            OptLeviAsyncCommandV1 c{};c.struct_size=sizeof(c);c.phase=phases[i];
+            c.kind=OPTLEVI_ASYNC_BOUND_PACKED;c.command_id=i+1;c.material_revision=1;
+            c.java_program=programs[i];c.bound_packed=&draws[meshes[i]];
+            produced=optlevi_async_record_v1(ticket,&c);
+        }
+        produced=produced&&optlevi_async_close_v1(ticket);
+    });producer.join();
+    if(!produced){error="Original BSL packed async manifest rejected";return cleanup(false);}
+    const float fog[]={0.2f,0.4f,0.6f,1};
+    if(!optlevi_async_attach_v1(ticket,fixtureWidth,fixtureHeight,fog,&token))return cleanup(false);
+    ticket=0;
+    if(!nativeProviderOwnsFrame()){error="Provider failed to take frame ownership";return cleanup(false);}
+    glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,fixtureWidth,fixtureHeight);
+    glDisable(GL_CULL_FACE);glDisable(GL_STENCIL_TEST);glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);glDisable(GL_RASTERIZER_DISCARD);
+    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthRangef(0,1);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
+    glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+    // Execute out of Java phase order, exactly as an asynchronous backend
+    // may do. The manifest must restore the explicit semantic ordering.
+    for(unsigned i:{2u,0u,3u,1u}){
+        glBindVertexArray(vao[meshes[i]]);
+        if(phases[i]==4){glEnable(GL_BLEND);glDepthMask(GL_FALSE);}
+        else{glDisable(GL_BLEND);glDepthMask(GL_TRUE);}
+        OptLeviAsyncDrawV1 actual{sizeof(actual),native,GL_UNSIGNED_SHORT,6,0,1,0,0};
+        if(!optlevi_async_arm_draw_v1(token,i+1,1,&actual)||
+           !consumeArmedNativeDraw(native,GL_TRIANGLES,6,0,1,GL_UNSIGNED_SHORT,0,0)||nativeFrame.failed)
+            return cleanup(false);
+    }
+    // Original packed buffers can disappear after translation. Only the
+    // provider's owned meshes and borrowed atlas remain for presentation.
+    glBindVertexArray(0);glDeleteVertexArrays(2,vao);glDeleteBuffers(2,vbo);glDeleteBuffers(2,ebo);
+    std::fill_n(vao,2,0);std::fill_n(vbo,2,0);std::fill_n(ebo,2,0);
+    bool ok=optlevi_async_finish_v1(token,0)!=0;
+    if(ok){
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
+        glReadPixels(fixtureWidth*9/32,fixtureHeight/2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
+        if(glGetError()!=GL_NO_ERROR){error="Original BSL final provider readback failed";ok=false;}
+        else if(rgba[0]==0&&rgba[1]==0&&rgba[2]==0){error="Original BSL provider rendered black";ok=false;}
+        else std::cout<<"Original BSL packed async frame "<<frame<<" final pixel: "<<int(rgba[0])<<","<<int(rgba[1])<<","<<int(rgba[2])<<"\n";
+    }
+    return cleanup(ok);
 }
+
 // The fixture explicitly completes the host GPU queue between frames.
 // The production observed path itself uses only zero-timeout fence polling.
 static bool testObservedSnapshots(std::string& error){
@@ -502,6 +623,8 @@ void main(){color=vec4(0.25,0.5,0.75,1.0);normal=vec4(1.0);}
         const auto* renderer=glGetString(GL_RENDERER);
         std::cout<<"Continuous BSL host fixture "<<fixtureWidth<<"x"<<fixtureHeight
                  <<"; renderer="<<(renderer?reinterpret_cast<char const*>(renderer):"unknown")<<"\n";
+        namespace material=modmenu::android::shaderbridge::nativematerial;
+        material::registry.worldChanged(1,1); // isolated host-only world identity
         unsigned completed=0,changed=0;
         double measuredSeconds=0;
         for(unsigned frame=0;frame<frames&&!failures;++frame){
@@ -531,6 +654,8 @@ void main(){color=vec4(0.25,0.5,0.75,1.0);normal=vec4(1.0);}
                  <<(completed>1&&measuredSeconds>0?(completed-1)/measuredSeconds:0)
                  <<" (software/host fixture, not Android FPS)\n";
         if(completed!=frames||changed!=frames-1)++failures;
+        material::registry.worldChanged(0,0);
+        modmenu::android::shaderbridge::buffermirror::mirror.beginFrame(reinterpret_cast<std::uintptr_t>(eglGetCurrentContext()),false);
     }
     if(drawFixture&&!failures&&(!testBoundSurfaceFrame(error)||!testBoundSurfaceFrame(error,true))){
         ++failures;std::cerr<<"Bound native surface integration: "<<error<<"\n";
