@@ -9,7 +9,10 @@ namespace optlevi::engine::deferred {
 // names on context loss and release only with their original context.
 class Renderer {
     GLuint program_=0, vao_=0, fbo_=0, color_=0, depth_=0;
+    GLuint effectsProgram_=0,effectsFbo_=0,effects_=0;
+    int effectsW_=0,effectsH_=0;
     int width_=0,height_=0,stencil_=0;
+    bool prepareEffects(int w,int h,std::string& error);
     bool prepare(int width,int height,int stencil,std::string& error);
 public:
     Renderer()=default;
@@ -20,7 +23,7 @@ public:
     // Explicit native default framebuffer boundary, single-sample D24.
     // Color and depth are copied into owned textures; only occupied depth
     // pixels are written back, and native depth is never modified.
-    bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr,float strength=0.16f,DirectionalLight const* light=nullptr);
+    bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr,float strength=0.16f,DirectionalLight const* light=nullptr,unsigned quality=0);
 };
 struct FrameGate {
     bool cleared=false,terrain=false,attempted=false,waterClosed=false;

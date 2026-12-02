@@ -2,9 +2,10 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include "../../world/FrameResources.h"
 namespace optlevi::engine::deferred {
-using Mat4=std::array<float,16>;
-using Vec3=std::array<float,3>;
+using world::Mat4;
+using world::Vec3;
 inline bool finite(Mat4 const& m){for(float x:m)if(!std::isfinite(x))return false;return true;}
 inline bool normalize(Vec3& v){
     double length=std::sqrt(double(v[0])*v[0]+double(v[1])*v[1]+double(v[2])*v[2]);
@@ -36,15 +37,12 @@ inline Mat4 multiply(Mat4 const& a,Mat4 const& b){
         for(int k=0;k<4;++k)c[4*i+j]+=a[4*k+j]*b[4*i+k];
     return c;
 }
-struct DirectionalLight {
-    Mat4 projection{},inverseProjection{};
-    Vec3 towardView{};
-    bool valid=false;
-};
+using DirectionalLight=world::FrameResources;
 struct LightFrame {
     Mat4 view{},projection{},inverseProjection{},skyVP{};
     Vec3 towardWorld{};
     bool camera=false,celestial=false,ambiguous=false;
+    Vec3 fogColor{};float nativeTime=0;bool fogValid=false,timeValid=false;
     void reset(){*this={};}
     bool setCamera(Mat4 v,Mat4 p,float jitterX,float jitterY){
         camera=false;
@@ -76,17 +74,23 @@ struct LightFrame {
         return true;
     }
     DirectionalLight light()const{
-        if(!camera||!celestial||ambiguous)return {};
+        DirectionalLight out;
+        if(!camera)return out;
+        out.projection=projection;out.inverseProjection=inverseProjection;
+        out.modelView=view;out.cameraValid=inverse(view,out.inverseModelView);
+        out.fogColor=fogColor;out.fogValid=fogValid;
+        out.nativeTime=nativeTime;out.timeValid=timeValid;
+        if(!out.cameraValid||!celestial||ambiguous)return out;
         // Sky may remove view translation and use a different far plane.
         // Compare normalized X/Y projection rows (orientation and FOV).
         auto pv=multiply(projection,view);
         for(int row=0;row<2;++row){
             Vec3 a{pv[row],pv[4+row],pv[8+row]},b{skyVP[row],skyVP[4+row],skyVP[8+row]};
-            if(!normalize(a)||!normalize(b))return {};
-            if(a[0]*b[0]+a[1]*b[1]+a[2]*b[2]<0.995f)return {};
+            if(!normalize(a)||!normalize(b))return out;
+            if(a[0]*b[0]+a[1]*b[1]+a[2]*b[2]<0.995f)return out;
         }
-        auto dir=direction(view,towardWorld);if(!normalize(dir))return {};
-        return {projection,inverseProjection,dir,true};
+        auto dir=direction(view,towardWorld);if(!normalize(dir))return out;
+        out.towardView=dir;out.towardWorld=towardWorld;out.valid=true;return out;
     }
 };
 }

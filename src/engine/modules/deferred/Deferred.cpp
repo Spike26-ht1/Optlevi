@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "Atmosphere.h"
 #include "../../compiler/Program.h"
 #include <array>
 #include <algorithm>
@@ -16,35 +17,24 @@ uniform highp sampler2D sceneDepth;
 uniform int mode;
 uniform float shadowStrength;
 uniform int directional;
-uniform mat4 projection,inverseProjection;
-uniform vec3 towardLight;
+uniform highp sampler2D effectsTexture;
 layout(location=0) out vec4 color;
-vec3 restoreView(vec2 uv,float depth){
-    vec4 q=inverseProjection*vec4(uv*2.0-1.0,depth*2.0-1.0,1.0);
-    return q.xyz/q.w;
-}
-float traceLight(vec2 uv,float depth){
-    vec3 receiver=restoreView(uv,depth);
-    if(receiver.z>=-0.05||receiver.z < -72.0)return 0.0;
-    // Trace toward the observed celestial light in view space. A hit is
-    // accepted only near the visible depth surface, not arbitrarily behind it.
-    // This is screen-space directional occlusion, not a light-space map.
-    for(int i=1;i<=20;++i){
-        float f=float(i)/20.0;
-        float distance=0.18+12.0*f*f;
-        vec3 ray=receiver+towardLight*distance;
-        if(ray.z>=-0.05)break;
-        vec4 clip=projection*vec4(ray,1.0);
-        vec2 q=clip.xy/clip.w*0.5+0.5;
-        if(any(lessThanEqual(q,vec2(0.0)))||any(greaterThanEqual(q,vec2(1.0))))break;
-        float d=texture(sceneDepth,q).r;
-        if(d>=1.0)continue;
-        vec3 scene=restoreView(q,d);
-        float gap=scene.z-ray.z;
-        float thickness=0.12+0.85*f+0.006*abs(ray.z);
-        if(gap>0.035&&gap<thickness&&length(scene-receiver)>0.28)return 1.0;
+// Four-tap depth-aware reconstruction rejects other surfaces and sky.
+vec4 readEffects(vec2 uv,float d){
+    ivec2 sz=textureSize(effectsTexture,0);
+    vec2 q=uv*vec2(sz)-0.5,f=fract(q);
+    ivec2 base=ivec2(floor(q));
+    vec4 sum=vec4(0);float weights=0.0;
+    for(int y=0;y<2;++y)for(int x=0;x<2;++x){
+        ivec2 p=clamp(base+ivec2(x,y),ivec2(0),sz-1);
+        float sd=texture(sceneDepth,(vec2(p)+0.5)/vec2(sz)).r;
+        if((d>=1.0)!=(sd>=1.0))continue;
+        float limit=max(0.00008,(1.0-d)*0.04);
+        float w=(x==0?1.0-f.x:f.x)*(y==0?1.0-f.y:f.y);
+        w*=1.0-smoothstep(limit,limit*4.0,abs(d-sd));
+        sum+=texelFetch(effectsTexture,p,0)*w;weights+=w;
     }
-    return 0.0;
+    return weights>0.0001?sum/weights:vec4(0);
 }
 void main(){
     ivec2 p=ivec2(gl_FragCoord.xy), size=textureSize(sceneDepth,0);
@@ -57,11 +47,11 @@ void main(){
         float n=texelFetch(sceneDepth,clamp(p+o,ivec2(0),size-1),0).r;
         contact+=smoothstep(0.00025,0.015,d-n);
     }
-    float local=clamp(shadowStrength*contact,0.0,0.92);
+    float local=clamp(shadowStrength*contact,0.0,0.72);
     float directionalOcclusion=0.0;
     if(directional!=0&&mode!=1){
         vec2 uv=(vec2(p)+0.5)/vec2(size);
-        directionalOcclusion=traceLight(uv,d)*clamp(shadowStrength*3.0,0.0,0.72);
+        directionalOcclusion=readEffects(uv,d).r*clamp(shadowStrength*2.5,0.0,0.60);
     }
     vec3 shaded=base*(1.0-max(local,directionalOcclusion));
     color=vec4(mode==1?mix(shaded,vec3(0.04,0.76,0.90),0.55):shaded,1.0);
@@ -69,7 +59,7 @@ void main(){
 )GLSL";
 struct State {
     GLint read=0,draw=0,readBuffer=0,program=0,vao=0,active=0,unpack=0,depthFunc=0;
-    GLint viewport[4]{},tex[2]{},sampler[2]{};
+    GLint viewport[4]{},tex[3]{},sampler[3]{};
     GLfloat range[2]{};
     GLboolean mask[4]{},depthMask=0;
     const std::array<GLenum,7> caps{GL_SCISSOR_TEST,GL_BLEND,GL_DEPTH_TEST,GL_CULL_FACE,GL_STENCIL_TEST,GL_RASTERIZER_DISCARD,GL_POLYGON_OFFSET_FILL};
@@ -82,7 +72,7 @@ struct State {
         glGetIntegerv(GL_VIEWPORT,viewport);glGetFloatv(GL_DEPTH_RANGE,range);
         glGetBooleanv(GL_COLOR_WRITEMASK,mask);glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask);
         for(unsigned i=0;i<caps.size();++i)enabled[i]=glIsEnabled(caps[i]);
-        for(unsigned i=0;i<2;++i){glActiveTexture(GL_TEXTURE0+i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex[i]);glGetIntegerv(GL_SAMPLER_BINDING,&sampler[i]);}
+        for(unsigned i=0;i<3;++i){glActiveTexture(GL_TEXTURE0+i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex[i]);glGetIntegerv(GL_SAMPLER_BINDING,&sampler[i]);}
         glActiveTexture(active);
     }
     ~State(){
@@ -91,14 +81,17 @@ struct State {
         glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);glDepthFunc(depthFunc);glDepthRangef(range[0],range[1]);
         glDepthMask(depthMask);glColorMask(mask[0],mask[1],mask[2],mask[3]);
         for(unsigned i=0;i<caps.size();++i){if(enabled[i])glEnable(caps[i]);else glDisable(caps[i]);}
-        for(unsigned i=0;i<2;++i){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,tex[i]);glBindSampler(i,sampler[i]);}
+        for(unsigned i=0;i<3;++i){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,tex[i]);glBindSampler(i,sampler[i]);}
         glActiveTexture(active);
     }
 };
 }
-void Renderer::abandon(){program_=vao_=fbo_=color_=depth_=0;width_=height_=stencil_=0;}
+void Renderer::abandon(){program_=vao_=fbo_=color_=depth_=effectsProgram_=effectsFbo_=effects_=0;width_=height_=stencil_=effectsW_=effectsH_=0;}
 void Renderer::release(){
     if(program_)glDeleteProgram(program_);
+    if(effectsProgram_)glDeleteProgram(effectsProgram_);
+    if(effectsFbo_)glDeleteFramebuffers(1,&effectsFbo_);
+    if(effects_)glDeleteTextures(1,&effects_);
     if(vao_)glDeleteVertexArrays(1,&vao_);
     if(fbo_)glDeleteFramebuffers(1,&fbo_);
     if(color_)glDeleteTextures(1,&color_);
@@ -131,9 +124,34 @@ bool Renderer::prepare(int w,int h,int stencil,std::string& error){
     }
     width_=w;height_=h;stencil_=stencil;return true;
 }
-bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength,DirectionalLight const* light){
+bool Renderer::prepareEffects(int w,int h,std::string& error){
+    if(!effectsProgram_){
+        effectsProgram_=compiler::link(vertex,effectsFragment,error);
+        if(!effectsProgram_)return false;
+        glGenFramebuffers(1,&effectsFbo_);glGenTextures(1,&effects_);
+    }
+    if(!effectsFbo_||!effects_){error="Effect target allocation failed";return false;}
+    if(w==effectsW_&&h==effectsH_)return true;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);glActiveTexture(GL_TEXTURE2);glBindSampler(2,0);
+    glBindTexture(GL_TEXTURE_2D,effects_);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glBindFramebuffer(GL_FRAMEBUFFER,effectsFbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,effects_,0);
+    GLenum route=GL_COLOR_ATTACHMENT0;glDrawBuffers(1,&route);glReadBuffer(route);
+    if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE||glGetError()!=GL_NO_ERROR){
+        error="Effect target unavailable";return false;
+    }
+    effectsW_=w;effectsH_=h;return true;
+}
+bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength,DirectionalLight const* light,unsigned quality){
     error.clear();
     if(!shadowEnabled(mode))return false;
+    bool directional=light&&light->valid&&mode!=Mode::Proof;
+    int scale=quality==1?4:quality==2?1:2;
     if(w<64||h<64||w>4096||h>4096){error="Unsupported Deferred dimensions";return false;}
     GLint fbo=0,samples=0,depthBits=0,stencilBits=0,red=0,route=0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);glGetIntegerv(GL_SAMPLES,&samples);
@@ -150,33 +168,45 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     if(active||conservative||(feedback&&!paused)){error="Native query/feedback active; skipped";return false;}
     State state;
     if(!prepare(w,h,stencilBits,error))return false;
+    if(directional&&!prepareEffects((w+scale-1)/scale,(h+scale-1)/scale,error))return false;
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glReadBuffer(GL_BACK);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fbo_);
     glBlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT,GL_NEAREST);
     if(glGetError()!=GL_NO_ERROR){error="Native color/depth copy rejected by driver";return false;}
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
-    glViewport(0,0,w,h);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glDisable(GL_STENCIL_TEST);
+    glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glDisable(GL_STENCIL_TEST);
     glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
     // Snapshot and output use the very same target with no intervening
     // native draw. The fragment discards unoccupied depth; rewriting a
     // quantized depth with GL_EQUAL is unnecessary and can reject all pixels.
     glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);
+    glBindVertexArray(vao_);
+    if(directional){
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,effectsFbo_);
+        glViewport(0,0,effectsW_,effectsH_);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        glUseProgram(effectsProgram_);
+        glActiveTexture(GL_TEXTURE1);glBindSampler(1,0);glBindTexture(GL_TEXTURE_2D,depth_);
+        glUniform1i(glGetUniformLocation(effectsProgram_,"sceneDepth"),1);
+        glUniform2f(glGetUniformLocation(effectsProgram_,"targetSize"),float(effectsW_),float(effectsH_));
+        glUniformMatrix4fv(glGetUniformLocation(effectsProgram_,"projection"),1,GL_FALSE,light->projection.data());
+        glUniformMatrix4fv(glGetUniformLocation(effectsProgram_,"inverseProjection"),1,GL_FALSE,light->inverseProjection.data());
+        glUniform3fv(glGetUniformLocation(effectsProgram_,"towardLight"),1,light->towardView.data());
+        if(glGetError()!=GL_NO_ERROR){error="Effect pass setup failed";return false;}
+        glDrawArrays(GL_TRIANGLES,0,3);
+        if(glGetError()!=GL_NO_ERROR){error="Effect pass rejected";return false;}
+    }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glViewport(0,0,w,h);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE);
-    glUseProgram(program_);glBindVertexArray(vao_);
+    glUseProgram(program_);
     glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,color_);
     glActiveTexture(GL_TEXTURE1);glBindSampler(1,0);glBindTexture(GL_TEXTURE_2D,depth_);
     glUniform1i(glGetUniformLocation(program_,"sceneColor"),0);
     glUniform1i(glGetUniformLocation(program_,"sceneDepth"),1);
     glUniform1i(glGetUniformLocation(program_,"mode"),int(mode));
     glUniform1f(glGetUniformLocation(program_,"shadowStrength"),std::clamp(strength,0.f,0.24f));
-    bool directional=light&&light->valid&&mode!=Mode::Proof;
-    glUniform1i(glGetUniformLocation(program_,"directional"),directional?1:0);
-    if(directional){
-        glUniformMatrix4fv(glGetUniformLocation(program_,"projection"),1,GL_FALSE,light->projection.data());
-        glUniformMatrix4fv(glGetUniformLocation(program_,"inverseProjection"),1,GL_FALSE,light->inverseProjection.data());
-        glUniform3fv(glGetUniformLocation(program_,"towardLight"),1,light->towardView.data());
-    }
+    glActiveTexture(GL_TEXTURE2);glBindSampler(2,0);glBindTexture(GL_TEXTURE_2D,directional?effects_:color_);
+    glUniform1i(glGetUniformLocation(program_,"effectsTexture"),2);
+    glUniform1i(glGetUniformLocation(program_,"directional"),directional);
     if(glGetError()!=GL_NO_ERROR){error="Deferred state setup failed";return false;}
     GLuint query=0;
     if(coverage&&!*coverage){
