@@ -101,7 +101,49 @@ static void optLowerLegacyCalls(std::string& source){
 }
 // Strip only directives that are truly directives (not comment contents).
 // GLSL ES does not accept a desktop version or these desktop extensions.
+// Iris provides named GL attachment format constants. The runtime already
+// records the original symbolic metadata before translation; lower only the
+// exact format initializer, not arbitrary identifiers or shader macros.
+// Numeric values are the GL internal-format enums, not invented resources.
+static void optLowerAttachmentFormatConstants(std::string& source){
+    static constexpr std::pair<std::string_view,unsigned> formats[]={
+        {"RGBA",0x1908},{"RGB",0x1907},{"RGBA8",0x8058},{"RGB8",0x8051},
+        {"R8",0x8229},{"RG8",0x822B},{"RGB10_A2",0x8059},{"R11F_G11F_B10F",0x8C3A},
+        {"RGBA16",0x805B},{"RGB16F",0x881B},{"RGBA16F",0x881A},
+        {"R16F",0x822D},{"RG16F",0x822F},{"RGBA32F",0x8814},
+        {"RGB32F",0x8815},{"R32F",0x822E},{"RG32F",0x8230}
+    };
+    auto tokens=optShaderTokens(source);
+    auto word=[&](size_t i){return std::string_view(source).substr(tokens[i].begin,tokens[i].end-tokens[i].begin);};
+    struct Edit{size_t begin,end;unsigned value;};
+    std::vector<Edit> edits;
+    for(size_t i=0;i+5<tokens.size();++i){
+        if(word(i)!="const"||word(i+1)!="int"||word(i+3)!="="||word(i+5)!=";")continue;
+        auto name=word(i+2);
+        if(name.size()<=6||name.substr(name.size()-6)!="Format")continue;
+        name.remove_suffix(6);
+        bool attachment=false;
+        if(name.size()>8&&name.size()<=10&&name.substr(0,8)=="colortex"){
+            unsigned index=0;attachment=true;
+            for(char c:name.substr(8)){
+                if(c<'0'||c>'9'){attachment=false;break;}
+                index=index*10+unsigned(c-'0');
+            }
+            attachment=attachment&&index<16;
+        }
+        for(auto alias:{"gcolor","gdepth","gnormal","composite","gaux1","gaux2","gaux3","gaux4"})
+            attachment|=name==alias;
+        if(!attachment)continue;
+        for(auto const& f:formats)if(word(i+4)==f.first){
+            edits.push_back({tokens[i+4].begin,tokens[i+4].end,f.second});break;
+        }
+    }
+    for(auto it=edits.rbegin();it!=edits.rend();++it)
+        source.replace(it->begin,it->end-it->begin,std::to_string(it->value));
+}
+
 static std::string optStripDesktopDirectives(std::string source){
+    optLowerAttachmentFormatConstants(source);
     auto tokens=optShaderTokens(source);
     for(size_t i=0;i+1<tokens.size();++i){
         auto const& t=tokens[i];
