@@ -108,7 +108,7 @@ bool Renderer::prepare(int w,int h,int stencil,std::string& error){
     }
     width_=w;height_=h;stencil_=stencil;return true;
 }
-bool Renderer::apply(int w,int h,Mode mode,std::string& error){
+bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage){
     error.clear();
     if(mode==Mode::Off)return false;
     if(w<64||h<64||w>4096||h>4096){error="Unsupported Deferred dimensions";return false;}
@@ -120,6 +120,11 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error){
         error="Requires default single-sample RGBA8 D24 framebuffer";return false;
     }
     if(glGetError()!=GL_NO_ERROR){error="Pre-existing GLES error; skipped";return false;}
+    GLint active=0,conservative=0;GLboolean feedback=GL_FALSE,paused=GL_FALSE;
+    glGetQueryiv(GL_ANY_SAMPLES_PASSED,GL_CURRENT_QUERY,&active);
+    glGetQueryiv(GL_ANY_SAMPLES_PASSED_CONSERVATIVE,GL_CURRENT_QUERY,&conservative);
+    glGetBooleanv(GL_TRANSFORM_FEEDBACK_ACTIVE,&feedback);glGetBooleanv(GL_TRANSFORM_FEEDBACK_PAUSED,&paused);
+    if(active||conservative||(feedback&&!paused)){error="Native query/feedback active; skipped";return false;}
     State state;
     if(!prepare(w,h,stencilBits,error))return false;
     glDisable(GL_SCISSOR_TEST);
@@ -138,8 +143,22 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error){
     glUniform1i(glGetUniformLocation(program_,"sceneColor"),0);
     glUniform1i(glGetUniformLocation(program_,"sceneDepth"),1);
     glUniform1i(glGetUniformLocation(program_,"mode"),int(mode));
+    GLuint query=0;
+    if(coverage&&!*coverage){
+        glGenQueries(1,&query);
+        if(query)glBeginQuery(GL_ANY_SAMPLES_PASSED,query);
+    }
+    if(glGetError()!=GL_NO_ERROR){
+        if(query)glDeleteQueries(1,&query);
+        error="Deferred state or coverage setup failed";return false;
+    }
     glDrawArrays(GL_TRIANGLES,0,3);
-    if(glGetError()!=GL_NO_ERROR){error="Deferred presentation draw failed";return false;}
+    if(query)glEndQuery(GL_ANY_SAMPLES_PASSED);
+    if(glGetError()!=GL_NO_ERROR){
+        if(query)glDeleteQueries(1,&query);
+        error="Deferred presentation draw failed";return false;
+    }
+    if(query)*coverage=query;
     return true;
 }
 }

@@ -18,12 +18,12 @@ public:
     // Explicit native default framebuffer boundary, single-sample D24.
     // Color and depth are copied into owned textures; only occupied depth
     // pixels are written back, and native depth is never modified.
-    bool apply(int width,int height,Mode mode,std::string& error);
+    bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr);
 };
 struct FrameGate {
     bool cleared=false,terrain=false,attempted=false;
     void reset(){*this={};}
-    void colorClear(){cleared=true;terrain=false;attempted=false;}
+    void colorClear(){cleared=true;terrain=false;}
     void terrainDraw(){if(cleared&&!attempted)terrain=true;}
     bool takeDepthClear(){
         if(!cleared||!terrain||attempted)return false;
