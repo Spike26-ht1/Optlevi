@@ -3058,11 +3058,15 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
        eglGetCurrentContext()!=context||context==EGL_NO_CONTEXT||
        eglGetCurrentSurface(EGL_DRAW)!=pipelineSurface)return false;
     {std::lock_guard lock(mu);if(pendingAction)return false;}
+    // A rejected frame is closed before any new driver state reads.
+    // The following native draws must not keep doing work for a graph
+    // whose prerequisite already failed.
+    if(terrainReplay.ctx==context&&terrainReplay.surface==pipelineSurface&&
+       (terrainReplay.rejected||terrainReplay.executed||terrainReplay.prerequisiteRejected))return false;
     const bool direct=directTerrainRequested();
     auto const& programs=selectedSource.front().geometryPrograms;
     const bool graph=!direct&&selectedSource.front().shadowSettings.has_value()&&
         std::any_of(programs.begin(),programs.end(),[](auto const& g){return g.name=="shadow"&&g.shadow;});
-    const bool blended=glIsEnabled(GL_BLEND);
     if(std::none_of(programs.begin(),programs.end(),[](auto const& g){
         return g.name=="gbuffers_terrain"&&!g.shadow;
     }))return false;
@@ -3109,6 +3113,7 @@ bool replayObservedTerrainDraw(unsigned nativeProgram,int count,int instances,
         shaderbridge::replaybudget::FrameBudget::Clock::time_point start=shaderbridge::replaybudget::FrameBudget::Clock::now();
         ~WorkTimer(){if(budget)budget->add(shaderbridge::replaybudget::FrameBudget::Clock::now()-start);}
     } workTimer{bounded?&r.budget:nullptr};
+    const bool blended=glIsEnabled(GL_BLEND);
     GLboolean depthWrite=GL_FALSE,colorMask[4]{};
     glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);
     glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
@@ -3940,8 +3945,8 @@ bool abortNativeWorldFrame(std::uint64_t token){
     invalidateNativeFrame();return true;
 }
 
-// Controlled on-device test inputs. These describe the setup the user
-// explicitly confirmed, not sampled Minecraft data. Native values always
+// Controlled on-device compatibility inputs. These describe a labeled
+// outdoor LOW test setup, not sampled Minecraft data. Native values always
 // win; no camera, celestial, biome, geometry, or texture is synthesized.
 static bool publishControlledOutdoorInputs(std::string& used,std::string& error){
     used.clear();

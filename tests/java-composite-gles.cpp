@@ -1341,7 +1341,8 @@ precision highp float;
 in vec4 optPosition;
 uniform mat4 optModelViewProjection;
 uniform vec3 optTerrainOffset;
-void main(){gl_Position=optModelViewProjection*vec4(optPosition.xyz+optTerrainOffset,1.0);}
+uniform vec3 relativeEyePosition;
+void main(){gl_Position=optModelViewProjection*vec4(optPosition.xyz+optTerrainOffset+relativeEyePosition,1.0);}
 )",R"(#version 300 es
 precision highp float;
 layout(location=0) out vec4 optRouteTarget0;
@@ -1360,10 +1361,16 @@ void main(){
 }
 )");
     graphDeferred.observedWorldTest=true;
-    requestPipeline({graphDeferred,graphFinal},"Captured native terrain shadow/deferred graph");
+    graphDeferred.controlledWorldTest=true;
+    requestPipeline({graphDeferred,graphFinal},"Captured native terrain shadow/deferred graph (missing native eye getter)");
     clearScene();beforeSwap(32,32);
     require(publishJavaCamera({0,0,3},replayView,p,captureError),"Captured graph camera publish failed");
-    require(publishWorldUniforms({realSun},captureError),"Captured graph sun publish failed");
+    WorldUniform fixtureRain;fixtureRain.name="rainStrength";fixtureRain.glType=GL_FLOAT;
+    require(publishWorldUniforms({realSun,fixtureRain},captureError),"Captured graph environment publish failed");
+    require(publishNativeBiome("minecraft:plains",captureError),"Captured graph biome publish failed");
+    // No relativeEyePosition is published by a native source here.
+    // The LOW compatibility path must supply it before the first batch,
+    // and the existing depth-matched color readback must still succeed.
     glUseProgram(rp);glBindVertexArray(replayVao);
     glUniform4f(glGetUniformLocation(rp,"FogColor"),0.2f,0.4f,0.6f,1.0f);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,replayTextures[1]);

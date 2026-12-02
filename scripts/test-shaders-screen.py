@@ -69,3 +69,8 @@ print("Important: this proves code wiring only; world shader integration remains
 assert 'gOptSavedWorldMode=controlledTest?OptWorldMode::Outdoor:OptWorldMode::Native' in ui
 assert 'auto mode=sameChoice?gOptSavedWorldMode:OptWorldMode::Unchosen' in ui
 assert 'passes.front().controlledWorldTest=controlled' in ui
+
+# Default BSL LOW Apply and explicit strict mode must be distinct.
+assert 'const bool bslLow=gOptShadersSelection.starts_with("BSL")&&gOptProfile=="LOW"' in ui
+assert '(bslLow||mode==OptWorldMode::Outdoor)' in ui
+assert 'if(controlledTest)gOptProfile="LOW"' in ui

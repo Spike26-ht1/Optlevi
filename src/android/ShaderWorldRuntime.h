@@ -69,8 +69,9 @@ struct Pass {
     // UI-only opt-in for a partial real-world preview. Never imported
     // from shader properties and never presented as a complete world.
     bool observedWorldTest=false;
-    // Only explicit UI confirmation in the LOW-profile outdoor test.
-    // Never inferred from an imported shaderpack or enabled by Apply.
+    // Labeled LOW-profile outdoor compatibility mode, selected by the UI.
+    // Never inferred from shader properties. Missing player values are
+    // approximate; measured camera, environment and geometry remain required.
     bool controlledWorldTest=false;
     // Imported Java pack with default Iris clear semantics on explicitly
     // declared color attachments. Never set by external native providers.
