@@ -264,7 +264,7 @@ bool takeReturnRequest(){return returnRequested.exchange(false);}
 std::vector<std::shared_ptr<const Pack>> packs(){std::lock_guard lock(catalogMutex);return catalog;}
 
 bool openPicker() {
-    if(!available()||working.load()||pending.exchange(true))return false;
+    if(!available()||busy()||pending.exchange(true))return false;
     pickerActive=true;
     JNIEnv* e=jni::env();
     if(!e||e->PushLocalFrame(8)!=0){pending=false;pickerActive=false;return false;}

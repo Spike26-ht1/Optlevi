@@ -44,6 +44,9 @@ ImGuiContext* gImGui   = nullptr;
 bool          gKeyboardShown = false;
 bool          gFailed        = false;
 std::chrono::steady_clock::time_point gLastFrame;
+ImGuiWindow* scrollTarget=nullptr;
+bool scrolling=false;
+ImVec2 scrollStart;
 
 // Android density (dp -> px): ro.sf.lcd_density / 160.
 float density() {
@@ -57,6 +60,7 @@ float density() {
 }
 
 void destroyImGui(bool glAlive) {
+    scrollTarget=nullptr;scrolling=false;
     if (!gImGui) return;
     ImGui::SetCurrentContext(gImGui);
     ui::onDeviceLost();
@@ -108,9 +112,8 @@ bool ensureImGui(EGLContext ctx) {
 void touchScroll() {
     ImGuiContext&       g  = *GImGui;
     ImGuiIO&            io = g.IO;
-    static ImGuiWindow* target    = nullptr;
-    static bool         scrolling = false;
-    static ImVec2       start;
+    auto& target=scrollTarget;
+    auto& start=scrollStart;
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         target    = nullptr;
         scrolling = false;
@@ -212,7 +215,7 @@ bool isGameFrame(EGLDisplay display, EGLSurface surface) {
     EGLint w = 0, h = 0;
     eglQuerySurface(display, surface, EGL_WIDTH, &w);
     eglQuerySurface(display, surface, EGL_HEIGHT, &h);
-    static long long bestArea = 0;
+    static thread_local long long bestArea = 0;
     long long        area     = (long long)w * h;
     if (area < bestArea * 9 / 10) return false; // a smaller, secondary surface
     if (area > bestArea) bestArea = area;

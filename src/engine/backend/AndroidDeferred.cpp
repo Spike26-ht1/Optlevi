@@ -1,4 +1,5 @@
 #include "AndroidDeferred.h"
+#include "ShaderImportBridge.h"
 #include "NativeWorld.h"
 #include "ShaderDiagnostics.h"
 #include "../modules/deferred/Water.h"
@@ -19,6 +20,8 @@ namespace {
 using deferred::Mode;
 namespace journal=modmenu::android::shaderdiagnostics;
 std::atomic<uint32_t> selected{deferred::Settings{}.encode()};
+std::shared_ptr<const shaderpack::Pack> externalPack;
+std::mutex selectionMu;
 std::mutex statusMu,hookMu;
 std::string message="Deferred disabled";
 void report(std::string const& s){
@@ -58,7 +61,7 @@ thread_local Frame frame;
 thread_local unsigned nesting=0;
 struct Scope {bool outer;Scope():outer(++nesting==1){}~Scope(){--nesting;}};
 bool current(){
-    return mode()!=Mode::Off&&frame.context!=EGL_NO_CONTEXT&&
+    return !modmenu::android::shaderimport::pickerOpen()&&mode()!=Mode::Off&&frame.context!=EGL_NO_CONTEXT&&
         eglGetCurrentContext()==frame.context&&eglGetCurrentSurface(EGL_DRAW)==frame.surface;
 }
 bool fullTarget(){
@@ -169,7 +172,9 @@ void observeClear(GLbitfield mask){
     // Close the translucent candidate window even if no opaque terrain
     // was visible in this camera direction. Do not reopen on later HUD clears.
     if(frame.gate.cleared&&(frame.gate.terrain||frame.waterAttempts))frame.gate.closeWater();
-    auto config=settings();
+    deferred::Settings config;
+    std::shared_ptr<const shaderpack::Pack> pack;
+    {std::lock_guard lock(selectionMu);config=settings();pack=externalPack;}
     if(!frame.gate.takeDepthClear()||!config.postprocess())return;
     std::string error;
     auto light=frame.light.light();
@@ -197,7 +202,7 @@ void observeClear(GLbitfield mask){
             "Unavailable; contact fallback, ambient atmosphere if inputs valid (camera="+std::to_string(frame.light.camera)+
             " celestial="+std::to_string(frame.light.celestial)+" ambiguous="+std::to_string(frame.light.ambiguous)+")",true);
     }
-    if(frame.renderer.apply(frame.width,frame.height,config.mode(),error,&frame.coverage,config.shadowStrength(),&light,config.quality,config.fog,config.clouds))
+    if(frame.renderer.apply(frame.width,frame.height,config.mode(),error,&frame.coverage,config.shadowStrength(),&light,config.quality,config.fog,config.clouds,pack))
         report("Deferred effects submitted: javaFinalProbe="+std::to_string(config.mode()==Mode::JavaProbe)+
             " directional="+std::to_string(light.valid&&deferred::shadowEnabled(config.mode())&&config.mode()!=Mode::Proof)+
             " scale="+std::to_string(config.quality==1?4:config.quality==2?1:2)+
@@ -289,12 +294,33 @@ auto configPath(){return modmenu::paths::selfDir()/"config"/"deferred-v2.txt";}
 void setMode(Mode m){
     auto s=settings();s.enabled=m!=Mode::Off;if(s.enabled)s.profile=m;store(s);
 }
+std::shared_ptr<const shaderpack::Pack> activePack(){
+    std::lock_guard lock(selectionMu);return externalPack;
+}
+void applyPack(deferred::Settings s,std::shared_ptr<const shaderpack::Pack> pack){
+    if(pack&&!pack->executable())return;
+    std::lock_guard lock(selectionMu);
+    externalPack=pack;
+    if(pack)s.profile=Mode::JavaProbe;
+    store(s);
+    // Keep external activation session-local. Imported ZIPs survive restart;
+    // do not persist an external mode without its validated source.
+    if(pack)return;
+    if(!modmenu::writeFileAtomic(configPath(),deferred::serialize(s)))
+        journal::record("Deferred settings","Could not save settings file");
+}
 void applySettings(deferred::Settings s){
     if(!s.valid())return;
+    applyPack(s,{});
+}
+/* legacy persistence body removed */
+#if 0
+void oldApplySettings(deferred::Settings s){
     store(s);
     if(!modmenu::writeFileAtomic(configPath(),deferred::serialize(s)))
         journal::record("Deferred settings","Could not save settings file");
 }
+#endif
 void loadSettings(){
     std::string data;deferred::Settings s;
     if(modmenu::readFile(configPath(),data)&&deferred::parse(data,s))store(s);
@@ -304,6 +330,7 @@ std::string status(){std::lock_guard lock(statusMu);return message;}
 void gameSwap(EGLDisplay display,EGLSurface surface){
     auto context=eglGetCurrentContext();
     if(context==EGL_NO_CONTEXT||surface==EGL_NO_SURFACE||eglGetCurrentSurface(EGL_DRAW)!=surface)return;
+    if(frame.surface!=surface){frame.gate.reset();frame.light.reset();resetAbsolute();}
     if(frame.context!=context){
         frame.renderer.abandon();frame.water.abandon();frame.coverage=0;
         frame.lightContinuity.reset();frame.anchoredWorld=0;resetAbsolute();

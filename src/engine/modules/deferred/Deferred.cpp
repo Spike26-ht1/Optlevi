@@ -116,7 +116,7 @@ struct State {
     }
 };
 }
-void Renderer::abandon(){javaFinal_.abandon();program_=vao_=fbo_=color_=depth_=effectsProgram_=effectsFbo_=effects_=0;width_=height_=stencil_=effectsW_=effectsH_=0;}
+void Renderer::abandon(){javaFinal_.abandon();finalSource_.reset();finalFailure_.clear();finalAttempted_=false;program_=vao_=fbo_=color_=depth_=effectsProgram_=effectsFbo_=effects_=0;width_=height_=stencil_=effectsW_=effectsH_=0;}
 void Renderer::release(){
     javaFinal_.release();
     if(program_)glDeleteProgram(program_);
@@ -178,7 +178,7 @@ bool Renderer::prepareEffects(int w,int h,std::string& error){
     }
     effectsW_=w;effectsH_=h;return true;
 }
-bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength,DirectionalLight const* light,unsigned quality,bool fog,bool clouds){
+bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength,DirectionalLight const* light,unsigned quality,bool fog,bool clouds,std::shared_ptr<const shaderpack::Pack> pack){
     error.clear();
     const bool javaProbe=mode==Mode::JavaProbe;
     if(javaProbe){fog=false;clouds=false;}
@@ -204,7 +204,18 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     if(active||conservative||(feedback&&!paused)){error="Native query/feedback active; skipped";return false;}
     State state;
     if(!prepare(w,h,stencilBits,error))return false;
-    if(javaProbe&&!javaFinal_.ready()&&!javaFinal_.prepare(shaderpack::probeVertex,shaderpack::probeFragment,error))return false;
+    if(javaProbe){
+        if(finalSource_!=pack){javaFinal_.release();finalSource_=pack;finalAttempted_=false;finalFailure_.clear();}
+        if(!finalAttempted_){
+            finalAttempted_=true;
+            if(pack&&!pack->executable())finalFailure_=pack->reason;
+            else if(!javaFinal_.prepare(pack?std::string_view(pack->vertex):shaderpack::probeVertex,
+                                       pack?std::string_view(pack->fragment):shaderpack::probeFragment,finalFailure_)){
+                if(finalFailure_.empty())finalFailure_="Final compilation failed";
+            }
+        }
+        if(!javaFinal_.ready()){error=finalFailure_;return false;}
+    }
     if(reduced&&!prepareEffects((w+scale-1)/scale,(h+scale-1)/scale,error))return false;
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glReadBuffer(GL_BACK);

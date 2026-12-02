@@ -4,6 +4,7 @@
 #include "Settings.h"
 #include "DirectionalLight.h"
 #include "../../shaderpack/FinalPass.h"
+#include "../../shaderpack/ZipPack.h"
 namespace optlevi::engine::deferred {
 
 // Owns GPU resources in one current GLES context. Caller must abandon
@@ -11,6 +12,9 @@ namespace optlevi::engine::deferred {
 class Renderer {
     GLuint program_=0, vao_=0, fbo_=0, color_=0, depth_=0;
     shaderpack::FinalPass javaFinal_;
+    std::shared_ptr<const shaderpack::Pack> finalSource_;
+    std::string finalFailure_;
+    bool finalAttempted_=false;
     GLuint effectsProgram_=0,effectsFbo_=0,effects_=0;
     int effectsW_=0,effectsH_=0;
     int width_=0,height_=0,stencil_=0;
@@ -25,7 +29,7 @@ public:
     // Explicit native default framebuffer boundary, single-sample D24.
     // Color and depth are copied into owned textures; only occupied depth
     // pixels are written back, and native depth is never modified.
-    bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr,float strength=0.16f,DirectionalLight const* light=nullptr,unsigned quality=0,bool fog=false,bool clouds=false);
+    bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr,float strength=0.16f,DirectionalLight const* light=nullptr,unsigned quality=0,bool fog=false,bool clouds=false,std::shared_ptr<const shaderpack::Pack> pack={});
 };
 struct FrameGate {
     bool cleared=false,terrain=false,attempted=false,waterClosed=false;

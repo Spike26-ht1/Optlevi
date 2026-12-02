@@ -1,5 +1,6 @@
 // Native implementation of the Iris shader-pack list and settings navigation.
-// Deferred is built in; external packs are intentionally unavailable in v2.
+// Deferred and imported portable final-only ZIPs share the native renderer.
+#include "ShaderImportBridge.h"
 static bool gOptDeferredVisible=false;
 static void drawOptLeviDeferredScreen(ImVec2 display){
     namespace backend=optlevi::engine::android;
@@ -12,9 +13,18 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
     static long long opened=-1;
     static bool initialized=false;
     static std::string feedback;
+    static std::shared_ptr<const optlevi::engine::shaderpack::Pack> chosenPack;
+    static bool preserveOnReturn=false;
+    namespace importer=modmenu::android::shaderimport;
     const auto applied=backend::settings();
     auto epoch=modmenu::android::state().openedAtMs.load();
-    if(!initialized||opened!=epoch){pending=applied;page=Page::Packs;opened=epoch;initialized=true;feedback.clear();}
+    if(!initialized||opened!=epoch){
+        if(!preserveOnReturn){pending=applied;chosenPack=backend::activePack();feedback.clear();}
+        page=Page::Packs;opened=epoch;initialized=true;
+    }
+    if(preserveOnReturn&&!importer::pickerOpen())preserveOnReturn=false;
+    importer::Result imported;
+    if(importer::consumeResult(imported))feedback=imported.message;
     const float u=ofu(display),left=24*u,right=display.x-24*u,footer=display.y-48*u;
     auto* dl=ImGui::GetWindowDrawList();
     ofVignette(dl,display);
@@ -49,15 +59,36 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
     if(currentPage==Page::Packs){
         if(btn(pending.enabled?"Shaders: Enabled":"Shaders: Disabled",left,top,w))pending.enabled=!pending.enabled;
         ImGui::SetCursorScreenPos({left,top+36*u});
-        ImGui::BeginChild("##pack_list",{w,std::max(40.f,bodyBottom-top-76*u)},true);
-        if(ImGui::Selectable("Deferred",pending.enabled,0,{0,36*u}))pending.enabled=true;
+        ImGui::BeginChild("##pack_list",{w,std::max(40.f,bodyBottom-top-108*u)},true);
+        if(ImGui::Selectable("Deferred",pending.enabled&&!chosenPack,0,{0,36*u})){pending.enabled=true;chosenPack.reset();}
         ImGui::TextDisabled("Built-in shader");
         ImGui::Text("Active: %s",name(applied.mode()));
         ImGui::Text("Selected profile: %s",name(pending.profile));
         if(pending.encode()!=applied.encode())ImGui::TextDisabled("Unapplied changes");
-        ImGui::TextWrapped("External shaderpacks are not enabled in this engine milestone.");
+        for(auto const& pack:importer::packs()){
+            ImGui::PushID(pack->name.c_str());
+            ImGui::BeginDisabled(!pack->executable());
+            if(ImGui::Selectable(pack->name.c_str(),chosenPack==pack,0,{0,32*u})){
+                chosenPack=pack;pending.enabled=true;
+            }
+            ImGui::EndDisabled();
+            ImGui::TextWrapped("%s",pack->executable()?"Portable final-only ZIP":pack->reason.c_str());
+            ImGui::PopID();
+        }
+        if(importer::busy())ImGui::TextDisabled("Importing or indexing shader packs...");
+        if(!feedback.empty())ImGui::TextWrapped("%s",feedback.c_str());
+        auto activePack=backend::activePack();
+        if(activePack)ImGui::TextWrapped("Applied: %s",activePack->name.c_str());
         ImGui::EndChild();
-        if(btn("Shader Pack Settings...",left,bodyBottom-32*u,w))page=Page::Settings;
+        ImGui::BeginDisabled(bool(chosenPack));
+        if(btn("Shader Pack Settings...",left,bodyBottom-64*u,w))page=Page::Settings;
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(importer::busy()||!importer::available());
+        if(btn("Import Shader Pack",left,bodyBottom-32*u,w*0.45f)){
+            preserveOnReturn=true;
+            if(!importer::openPicker()){preserveOnReturn=false;feedback="Document picker unavailable";}
+        }
+        ImGui::EndDisabled();
     }else{
         if(btn("Back",left,top,100*u))page=page==Page::Settings?Page::Packs:Page::Settings;
         ImGui::SetCursorScreenPos({left,top+36*u});
@@ -107,7 +138,7 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
     }
     const float bw=(w-2*gap)/3;
     if(btn("Cancel",left,footer,bw)){pending=applied;initialized=false;gOptDeferredVisible=false;}
-    if(btn("Apply",left+bw+gap,footer,bw)){backend::applySettings(pending);feedback="Settings applied.";}
-    if(btn("Done",left+2*(bw+gap),footer,bw)){backend::applySettings(pending);initialized=false;gOptDeferredVisible=false;}
+    if(btn("Apply",left+bw+gap,footer,bw)){backend::applyPack(pending,chosenPack);feedback="Settings applied; see renderer status for validation.";}
+    if(btn("Done",left+2*(bw+gap),footer,bw)){backend::applyPack(pending,chosenPack);initialized=false;gOptDeferredVisible=false;}
     ImGui::PopStyleColor(4);ImGui::PopStyleVar(2);
 }
