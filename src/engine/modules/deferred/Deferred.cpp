@@ -43,11 +43,14 @@ void main(){
     vec3 base=texelFetch(sceneColor,p,0).rgb;
     vec4 effects=hasEffects!=0?readEffects((vec2(p)+0.5)/vec2(size),d):vec4(0.0);
     if(d>=1.0){
-        if(cloudsEnabled==0||effects.a<=0.001)discard;
+        float glow=fogEnabled!=0?effects.g:0.0;
+        if((cloudsEnabled==0||effects.a<=0.001)&&glow<=0.001)discard;
+        // Integrate celestial haze behind clouds, not over the HUD.
+        if(glow>0.0)base+=mix(nativeFog,vec3(1.0),0.35)*glow*0.30;
         float confidence=celestialValid!=0?smoothstep(0.02,0.15,celestialWorld.y):0.0;
         vec3 litColor=mix(vec3(0.88,0.59,0.42),vec3(0.93,0.95,1.0),smoothstep(0.04,0.45,celestialWorld.y));
         vec3 cloudColor=mix(vec3(0.90,0.92,0.96),litColor,confidence);
-        color=vec4(base*(1.0-effects.a)+cloudColor*effects.b,1.0);return;
+        color=vec4(cloudsEnabled!=0?base*(1.0-effects.a)+cloudColor*effects.b:base,1.0);return;
     }
     float contact=0.0;
     if(shadowActive!=0)for(int i=0;i<4;i++){

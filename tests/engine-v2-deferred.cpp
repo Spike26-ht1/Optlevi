@@ -105,6 +105,15 @@ int main(){
     castScene();assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,false));auto backwardFog=pixel(16,32);
     assert(forwardFog[0]>backwardFog[0]);
     std::cout<<"Ambient dropout: cloud pixels "<<ambientPixels<<"; fog blue "<<int(ambientFog[2])<<"; phase red "<<int(forwardFog[0])<<" vs "<<int(backwardFog[0])<<std::endl;
+    // A sky ray near the celestial direction receives haze; the same
+    // sky ray with the direction reversed must not. No cloud overlay.
+    atmosphere.towardWorld={0.0f,0.7f,-0.7f};
+    atmosphere.towardView={0.0f,0.52f,-0.85f};normalize(atmosphere.towardView);
+    cloudScene();assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,false));auto brightSky=pixel(32,52);
+    for(auto& v:atmosphere.towardView)v=-v;
+    cloudScene();assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,false));auto darkSky=pixel(32,52);
+    assert(brightSky[0]>darkSky[0]);
+    std::cout<<"Sky phase red "<<int(brightSky[0])<<" vs "<<int(darkSky[0])<<std::endl;
     cloudScene();atmosphere.cameraValid=false;
     assert(!r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,true)&&image()==original);
     skyModel[12]=-100;assert(lightFrame.observeCelestial(skyModel,projection));assert(!lightFrame.light().valid);

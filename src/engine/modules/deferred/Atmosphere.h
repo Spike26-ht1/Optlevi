@@ -85,8 +85,10 @@ void main(){
     if(fogEnabled!=0||cloudsEnabled!=0){
         vec3 viewRay=normalize(restoreView(uv,0.98));
         vec3 ray=normalize(mat3(inverseModelView)*viewRay);
-        if(fogEnabled!=0&&occupied){
-            float distance=min(length(restoreView(uv,d)),120.0);
+        if(fogEnabled!=0&&(occupied||celestialValid!=0)){
+            // Sky scattering integrates a bounded path in the atmosphere.
+            // The far depth is not a physical sky distance.
+            float distance=occupied?min(length(restoreView(uv,d)),120.0):60.0;
             float stepLength=distance/8.0,optical=0.0;
             for(int i=0;i<8;++i){
                 vec3 p=ray*(float(i)+0.5)*stepLength;
@@ -103,14 +105,14 @@ void main(){
                 const float g=0.55;
                 float phase=(1.0-g*g)/pow(max(1.0+g*g-2.0*g*mu,0.001),1.5);
                 float confidence=smoothstep(0.02,0.15,towardWorld.y);
-                scattering=fog*clamp(phase/7.7,0.0,1.0)*confidence;
+                scattering=fog*clamp(phase/7.7,0.0,1.0)*confidence*smoothstep(0.35,0.95,mu);
             }
         }
         if(cloudsEnabled!=0&&!occupied)cloud=cloudVolume(ray);
     }
     // B is mutually exclusive: occupied-depth fog scattering or sky
     // cloud luminance. Depth-aware upsampling never mixes these regions.
-    effect=vec4(shadow,fog,occupied?scattering:cloud.x,cloud.y);
+    effect=vec4(shadow,occupied?fog:scattering,occupied?scattering:cloud.x,cloud.y);
 }
 )GLSL";
 }
