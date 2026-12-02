@@ -1,0 +1,34 @@
+#include "../src/engine/modules/deferred/Deferred.h"
+#include <EGL/egl.h>
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <iostream>
+using namespace optlevi::engine::deferred;
+int main(){
+    FrameGate gate;assert(!gate.takeDepthClear());gate.colorClear();assert(!gate.takeDepthClear());gate.terrainDraw();assert(gate.takeDepthClear());assert(!gate.takeDepthClear());gate.reset();assert(!gate.takeDepthClear());
+    EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);assert(eglInitialize(d,nullptr,nullptr));
+    assert(eglBindAPI(EGL_OPENGL_ES_API));
+    const EGLint cfg[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_DEPTH_SIZE,24,EGL_STENCIL_SIZE,8,EGL_NONE};
+    EGLConfig c{};EGLint count=0;assert(eglChooseConfig(d,cfg,&c,1,&count)&&count);
+    const EGLint size[]={EGL_WIDTH,64,EGL_HEIGHT,64,EGL_NONE},attrs[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
+    auto surface=eglCreatePbufferSurface(d,c,size);auto ctx=eglCreateContext(d,c,EGL_NO_CONTEXT,attrs);
+    assert(eglMakeCurrent(d,surface,surface,ctx));
+    auto scene=[](){
+        glViewport(0,0,64,64);glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);glColorMask(1,1,1,1);
+        glClearColor(0.5f,0.25f,0.125f,1);glClearDepthf(1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);glScissor(16,16,32,32);glClearDepthf(0.6f);glClear(GL_DEPTH_BUFFER_BIT);
+        glScissor(30,16,2,32);glClearDepthf(0.3f);glClear(GL_DEPTH_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
+    };
+    auto pixel=[](int x,int y){std::array<unsigned char,4> p{};glReadPixels(x,y,1,1,GL_RGBA,GL_UNSIGNED_BYTE,p.data());return p;};
+    Renderer r;std::string error;scene();
+    auto base=pixel(24,24),sky=pixel(2,2);
+    glEnable(GL_BLEND);glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);
+    if(!r.apply(64,64,Mode::Proof,error)){std::cerr<<error<<"\n";return 1;}
+    auto proof=pixel(24,24);assert(proof!=base&&pixel(2,2)==sky);
+    GLboolean mask=0;glGetBooleanv(GL_DEPTH_WRITEMASK,&mask);assert(mask&&glIsEnabled(GL_BLEND));GLint func=0;glGetIntegerv(GL_DEPTH_FUNC,&func);assert(func==GL_LESS);
+    scene();if(!r.apply(64,64,Mode::Contact,error)){std::cerr<<error<<"\n";return 1;}
+    auto lit=pixel(24,24),occluded=pixel(28,24);assert(occluded[0]<lit[0]&&pixel(2,2)==sky);
+    std::cout<<"Deferred v2 real GLES: proof "<<int(base[0])<<","<<int(base[1])<<","<<int(base[2])<<" -> "<<int(proof[0])<<","<<int(proof[1])<<","<<int(proof[2])<<"; contact red "<<int(lit[0])<<" -> "<<int(occluded[0])<<"; sky unchanged; state restored\n";
+    r.release();eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
+}

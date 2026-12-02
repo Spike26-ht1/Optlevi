@@ -1,0 +1,33 @@
+#pragma once
+#include <GLES3/gl3.h>
+#include <string>
+namespace optlevi::engine::deferred {
+enum class Mode { Off=0, Proof=1, Contact=2 };
+// Owns GPU resources in one current GLES context. Caller must abandon
+// names on context loss and release only with their original context.
+class Renderer {
+    GLuint program_=0, vao_=0, fbo_=0, color_=0, depth_=0;
+    int width_=0,height_=0,stencil_=0;
+    bool prepare(int width,int height,int stencil,std::string& error);
+public:
+    Renderer()=default;
+    Renderer(Renderer const&)=delete;
+    Renderer& operator=(Renderer const&)=delete;
+    void release();
+    void abandon();
+    // Explicit native default framebuffer boundary, single-sample D24.
+    // Color and depth are copied into owned textures; only occupied depth
+    // pixels are written back, and native depth is never modified.
+    bool apply(int width,int height,Mode mode,std::string& error);
+};
+struct FrameGate {
+    bool cleared=false,terrain=false,attempted=false;
+    void reset(){*this={};}
+    void colorClear(){cleared=true;terrain=false;attempted=false;}
+    void terrainDraw(){if(cleared&&!attempted)terrain=true;}
+    bool takeDepthClear(){
+        if(!cleared||!terrain||attempted)return false;
+        attempted=true;return true;
+    }
+};
+}
