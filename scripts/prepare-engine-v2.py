@@ -13,7 +13,7 @@ def main():
     for name in ("ShaderDiagnostics.h","ShaderLogExport.h","ShaderLogExport.cpp"):
         shutil.copy2(ROOT/"src/android"/name,N/"src"/name)
     once(N/"CMakeLists.txt","    src/EglOverlay.cpp\n",
-        "    src/EglOverlay.cpp\n    src/engine/backend/AndroidDeferred.cpp\n    src/engine/modules/deferred/Deferred.cpp\n    src/ShaderLogExport.cpp\n")
+        "    src/EglOverlay.cpp\n    src/engine/backend/AndroidDeferred.cpp\n    src/engine/modules/deferred/Deferred.cpp\n    src/engine/modules/deferred/Water.cpp\n    src/ShaderLogExport.cpp\n")
     once(N/"src/EglOverlay.cpp",'#include "State.h"\n',
         '#include "State.h"\n#include "engine/backend/AndroidDeferred.h"\n#include "ShaderLogExport.h"\n')
     once(N/"src/EglOverlay.cpp","    if (game) {\n",

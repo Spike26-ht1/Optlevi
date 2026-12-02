@@ -1,5 +1,5 @@
 #include "Deferred.h"
-#include "../../compiler/GlslEs.h"
+#include "../../compiler/Program.h"
 #include <array>
 #include <algorithm>
 namespace optlevi::engine::deferred {
@@ -30,16 +30,6 @@ void main(){
     color=vec4(mode==1?mix(shaded,vec3(0.04,0.76,0.90),0.55):shaded,1.0);
 }
 )GLSL";
-GLuint compile(GLenum type,const char* source,std::string& error){
-    auto translated=compiler::translate(source);
-    if(!translated){error=translated.error;return 0;}
-    GLuint s=glCreateShader(type);
-    if(!s){error="Create shader failed";return 0;}
-    auto p=translated.source.c_str();glShaderSource(s,1,&p,nullptr);glCompileShader(s);
-    GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);
-    if(!ok){char log[2048]{};glGetShaderInfoLog(s,sizeof(log),nullptr,log);error=log;glDeleteShader(s);return 0;}
-    return s;
-}
 struct State {
     GLint read=0,draw=0,readBuffer=0,program=0,vao=0,active=0,unpack=0,depthFunc=0;
     GLint viewport[4]{},tex[2]{},sampler[2]{};
@@ -80,11 +70,8 @@ void Renderer::release(){
 }
 bool Renderer::prepare(int w,int h,int stencil,std::string& error){
     if(!program_){
-        auto v=compile(GL_VERTEX_SHADER,vertex,error);if(!v)return false;
-        auto f=compile(GL_FRAGMENT_SHADER,fragment,error);if(!f){glDeleteShader(v);return false;}
-        program_=glCreateProgram();glAttachShader(program_,v);glAttachShader(program_,f);glLinkProgram(program_);
-        glDeleteShader(v);glDeleteShader(f);GLint ok=0;glGetProgramiv(program_,GL_LINK_STATUS,&ok);
-        if(!ok){char log[2048]{};glGetProgramInfoLog(program_,sizeof(log),nullptr,log);error=log;release();return false;}
+        program_=compiler::link(vertex,fragment,error);
+        if(!program_)return false;
         glGenVertexArrays(1,&vao_);glGenFramebuffers(1,&fbo_);glGenTextures(1,&color_);glGenTextures(1,&depth_);
     }
     if(!vao_||!fbo_||!color_||!depth_){error="Deferred allocation failed";release();return false;}

@@ -17,7 +17,9 @@ inline Result translate(std::string_view desktop) {
     if(end==std::string_view::npos) return {{}, "Missing shader body"};
     auto first=desktop.substr(0,end);
     if(!first.empty()&&first.back()=='\r')first.remove_suffix(1);
-    if(first!=version) return {{}, "Expected #version 330 core on first line"};
+    const bool native=first=="#version 300 es";
+    if(first!=version&&!native) return {{}, "Expected portable GLSL 330 core or GLSL ES 300"};
+    // Existing ESSL is accepted directly, not converted twice.
     auto body=desktop.substr(end+1);
     // Reject additional preprocessor version/extension directives. This
     // stage only accepts our controlled portable shaders; driver performs
@@ -43,6 +45,7 @@ inline Result translate(std::string_view desktop) {
         p=e+1;
     }
     if(block)return {{}, "Unterminated GLSL block comment"};
+    if(native)return {std::string(desktop),{}};
     std::string out="#version 300 es\nprecision highp float;\nprecision highp int;\n#line 2\n";
     out.append(body.data(),body.size());
     return {std::move(out),{}};

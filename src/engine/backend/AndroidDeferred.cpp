@@ -1,5 +1,7 @@
 #include "AndroidDeferred.h"
 #include "ShaderDiagnostics.h"
+#include "../modules/deferred/Water.h"
+#include <chrono>
 #include <pl/memory/Hook.hpp>
 #include <dlfcn.h>
 #include <array>
@@ -25,7 +27,9 @@ struct Frame {
     EGLint width=0,height=0;
     deferred::FrameGate gate;
     deferred::Renderer renderer;
-    GLuint coverage=0;
+    deferred::Water water;
+    GLuint coverage=0,waterCoverage=0;
+    unsigned waterAttempts=0,waterDraws=0;
     unsigned attempts=0,programCount=0;
     std::array<GLuint,48> programs{};
 };
@@ -73,7 +77,7 @@ void observeClear(GLbitfield mask){
     if(mask&GL_COLOR_BUFFER_BIT){
         frame.gate.colorClear();frame.programCount=0;frame.attempts=0;return;
     }
-    if(!(mask&GL_DEPTH_BUFFER_BIT))return;
+    if(!(mask&GL_DEPTH_BUFFER_BIT)||!deferred::shadowEnabled(selected.load()))return;
     GLboolean write=GL_FALSE;glGetBooleanv(GL_DEPTH_WRITEMASK,&write);
     if(!write||!frame.gate.takeDepthClear())return;
     std::string error;
@@ -81,15 +85,28 @@ void observeClear(GLbitfield mask){
         report("Candidate pre-clear Deferred draw submitted; awaiting sample coverage (not verified semantic phase)");
     else report("Candidate pre-clear rejected: "+error);
 }
+void observeWater(GLenum primitive,GLsizei count,GLenum type,const void* offset,GLsizei instances){
+    if(!deferred::waterEnabled(selected.load())||!current()||!frame.gate.cleared||
+       frame.gate.attempted||!frame.gate.terrain||instances!=1||primitive!=GL_TRIANGLES||
+       count<3||frame.waterAttempts>=32||frame.waterDraws>=16)return;
+    if(!glIsEnabled(GL_BLEND)||!fullTarget())return;
+    ++frame.waterAttempts;
+    GLint program=0;glGetIntegerv(GL_CURRENT_PROGRAM,&program);
+    static const auto start=std::chrono::steady_clock::now();
+    const float t=std::chrono::duration<float>(std::chrono::steady_clock::now()-start).count();
+    std::string error;
+    if(frame.water.draw(GLuint(program),count,type,offset,t,error,&frame.waterCoverage))++frame.waterDraws;
+    else if(!error.empty())journal::record("Deferred water",error,true);
+}
 using DrawFn=void(*)(GLenum,GLsizei,GLenum,const void*);
 using InstFn=void(*)(GLenum,GLsizei,GLenum,const void*,GLsizei);
 using ClearFn=void(*)(GLbitfield);
 DrawFn drawOrig[2]{};InstFn instOrig[2]{};ClearFn clearOrig[2]{};
 template<unsigned I> void draw(GLenum m,GLsizei c,GLenum t,const void* p){
-    Scope scope;drawOrig[I](m,c,t,p);if(scope.outer)observeDraw(m,c,1);
+    Scope scope;drawOrig[I](m,c,t,p);if(scope.outer){observeDraw(m,c,1);observeWater(m,c,t,p,1);}
 }
 template<unsigned I> void inst(GLenum m,GLsizei c,GLenum t,const void* p,GLsizei n){
-    Scope scope;instOrig[I](m,c,t,p,n);if(scope.outer)observeDraw(m,c,n);
+    Scope scope;instOrig[I](m,c,t,p,n);if(scope.outer){observeDraw(m,c,n);observeWater(m,c,t,p,n);}
 }
 template<unsigned I> void clear(GLbitfield m){
     Scope scope;if(scope.outer)observeClear(m);clearOrig[I](m);
@@ -125,7 +142,7 @@ void install(){
 }
 void setMode(Mode m){
     selected.store(m,std::memory_order_relaxed);
-    journal::record("Deferred mode",m==Mode::Off?"Off":m==Mode::Proof?"Proof color":"Contact shadows");
+    journal::record("Deferred mode",m==Mode::Off?"Off":m==Mode::Proof?"World proof":m==Mode::Contact?"Contact shadows":m==Mode::Water?"Water motion candidate":"Contact shadows + water candidate");
 }
 Mode mode(){return selected.load(std::memory_order_relaxed);}
 std::string status(){std::lock_guard lock(statusMu);return message;}
@@ -133,7 +150,7 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
     auto context=eglGetCurrentContext();
     if(context==EGL_NO_CONTEXT||surface==EGL_NO_SURFACE||eglGetCurrentSurface(EGL_DRAW)!=surface)return;
     if(frame.context!=context){
-        frame.renderer.abandon();frame.coverage=0;frame.gate.reset();frame.context=context;
+        frame.renderer.abandon();frame.water.abandon();frame.coverage=frame.waterCoverage=0;frame.gate.reset();frame.context=context;
     }
     frame.surface=surface;
     eglQuerySurface(display,surface,EGL_WIDTH,&frame.width);eglQuerySurface(display,surface,EGL_HEIGHT,&frame.height);
@@ -145,6 +162,19 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
             report(samples?"Deferred draw covered native depth pixels":"Deferred draw produced zero covered pixels");
         }
     }
+    if(frame.waterCoverage){
+        GLuint ready=0;glGetQueryObjectuiv(frame.waterCoverage,GL_QUERY_RESULT_AVAILABLE,&ready);
+        if(ready){
+            GLuint samples=0;glGetQueryObjectuiv(frame.waterCoverage,GL_QUERY_RESULT,&samples);
+            glDeleteQueries(1,&frame.waterCoverage);frame.waterCoverage=0;
+            journal::record("Deferred water coverage",samples?"Candidate geometry produced covered pixels":"Candidate geometry had zero covered pixels");
+        }
+    }
+    if(deferred::waterEnabled(mode())){
+        journal::record("Deferred water frame","Eligible attempts="+std::to_string(frame.waterAttempts)+" submitted="+std::to_string(frame.waterDraws),true);
+    }else{
+        frame.water.release();if(frame.waterCoverage){glDeleteQueries(1,&frame.waterCoverage);frame.waterCoverage=0;}
+    }
     if(mode()==Mode::Off){
         frame.renderer.release();
         if(frame.coverage){glDeleteQueries(1,&frame.coverage);frame.coverage=0;}
@@ -153,7 +183,7 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
         if(!frame.gate.attempted)report(frame.gate.terrain?"Terrain observed; no eligible pre-clear boundary":
             frame.gate.cleared?"Waiting for compatible terrain draw":"Waiting for full native color clear");
     }
-    frame.gate.reset();frame.programCount=0;frame.attempts=0;
+    frame.gate.reset();frame.programCount=0;frame.attempts=0;frame.waterAttempts=frame.waterDraws=0;
 }
 void stop(){
     setMode(Mode::Off);
@@ -164,8 +194,10 @@ void stop(){
         pl::memory::unhook(it->target,it->detour);
     hooks.clear();tried=false;
     if(frame.context!=EGL_NO_CONTEXT&&eglGetCurrentContext()==frame.context){
-        frame.renderer.release();if(frame.coverage)glDeleteQueries(1,&frame.coverage);
-    }else frame.renderer.abandon();
-    frame.context=EGL_NO_CONTEXT;frame.coverage=0;
+        frame.renderer.release();frame.water.release();
+        if(frame.coverage)glDeleteQueries(1,&frame.coverage);
+        if(frame.waterCoverage)glDeleteQueries(1,&frame.waterCoverage);
+    }else{frame.renderer.abandon();frame.water.abandon();}
+    frame.context=EGL_NO_CONTEXT;frame.coverage=frame.waterCoverage=0;
 }
 }
