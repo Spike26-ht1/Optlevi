@@ -58,12 +58,12 @@ void main(){
         contact+=smoothstep(0.00025,0.015,d-n);
     }
     float local=clamp(shadowStrength*contact,0.0,0.92);
-    float cast=0.0;
+    float directionalOcclusion=0.0;
     if(directional!=0&&mode!=1){
         vec2 uv=(vec2(p)+0.5)/vec2(size);
-        cast=traceLight(uv,d)*clamp(shadowStrength*3.0,0.0,0.72);
+        directionalOcclusion=traceLight(uv,d)*clamp(shadowStrength*3.0,0.0,0.72);
     }
-    vec3 shaded=base*(1.0-max(local,cast));
+    vec3 shaded=base*(1.0-max(local,directionalOcclusion));
     color=vec4(mode==1?mix(shaded,vec3(0.04,0.76,0.90),0.55):shaded,1.0);
 }
 )GLSL";

@@ -53,7 +53,7 @@ int main(){
         glViewport(0,0,64,64);glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);glColorMask(1,1,1,1);
         glClearColor(.5f,.25f,.125f,1);glClearDepthf(1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         glEnable(GL_SCISSOR_TEST);glScissor(4,4,56,56);glClearDepthf(depthAt(-8));glClear(GL_DEPTH_BUFFER_BIT);
-        glScissor(22,14,7,38);glClearDepthf(depthAt(-6));glClear(GL_DEPTH_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
+        glScissor(20,14,9,38);glClearDepthf(depthAt(-6));glClear(GL_DEPTH_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
     };
     castScene();assert(r.apply(64,64,Mode::Contact,error,nullptr,.16f,&direct));auto east=pixel(16,32);
     castScene();assert(r.apply(64,64,Mode::Contact,error,nullptr,.16f,&opposite));auto west=pixel(16,32);
