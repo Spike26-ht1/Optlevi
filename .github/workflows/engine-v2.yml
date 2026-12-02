@@ -1,0 +1,80 @@
+name: OptLevi engine v2 — Deferred milestone
+on:
+  push:
+    branches: [feature/native-shader-engine-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-deferred:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate portable GLSL compiler
+        run: |
+          g++ -std=c++17 -Wall -Wextra tests/engine-v2-compiler.cpp -o /tmp/engine-v2-compiler
+          /tmp/engine-v2-compiler
+      - name: Execute real GLES Deferred color and depth contact shadow
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev
+          g++ -std=c++17 -Wall -Wextra -O2 tests/engine-v2-deferred.cpp src/engine/modules/deferred/Deferred.cpp -lEGL -lGLESv2 -o /tmp/engine-v2-deferred
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/engine-v2-deferred
+      - name: Stage new runtime and verify legacy loader is absent
+        run: |
+          python3 scripts/prepare-optlevi.py
+          python3 scripts/prepare-levi-api.py
+          python3 scripts/prepare-fabric-layout.py
+          python3 scripts/prepare-fabric21-fidelity.py
+          python3 scripts/prepare-fabric-real-screen.py
+          python3 scripts/prepare-optlevi-font.py
+          python3 scripts/prepare-shaders-route.py
+          python3 scripts/prepare-optlevi-touch.py
+          python3 scripts/prepare-engine-v2.py
+          python3 scripts/build-resource-pack.py
+  arm64-device-test:
+    needs: host-deferred
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install NDK
+        run: sdkmanager --install "ndk;28.2.13676358"
+      - name: Stage OptLevi v2 with only the Deferred module
+        run: |
+          python3 scripts/prepare-optlevi.py
+          python3 scripts/prepare-levi-api.py
+          python3 scripts/prepare-fabric-layout.py
+          python3 scripts/prepare-fabric21-fidelity.py
+          python3 scripts/prepare-fabric-real-screen.py
+          python3 scripts/prepare-optlevi-font.py
+          python3 scripts/prepare-shaders-route.py
+          python3 scripts/prepare-optlevi-touch.py
+          python3 scripts/prepare-engine-v2.py
+          python3 scripts/build-resource-pack.py
+          mkdir -p build/font
+          curl -fsSL --retry 3 -o build/font/monocraft.ttf https://raw.githubusercontent.com/IdreesInc/Monocraft/e498bf70aeb25b4bdcff1e44d878fb2cb4f7c2a9/dist/Monocraft-ttf/Monocraft.ttf
+          curl -fsSL --retry 3 -o build/font/OFL.txt https://raw.githubusercontent.com/IdreesInc/Monocraft/e498bf70aeb25b4bdcff1e44d878fb2cb4f7c2a9/LICENSE
+      - name: Compile ARM64 mod and assemble first device-test package
+        run: |
+          cmake -S build/native-template/android -B build/optlevi-arm64-v8a -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
+            -DANDROID_NDK="$ANDROID_HOME/ndk/28.2.13676358" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/optlevi-arm64-v8a --target levi_package --parallel 2
+          readelf -h build/optlevi-arm64-v8a/package/OptLevi/libOptLevi.so | grep AArch64
+          if readelf -Ws build/optlevi-arm64-v8a/package/OptLevi/libOptLevi.so | grep -q optlevi_get_world_api_v1; then
+            echo "Retired runtime exported in v2 build"; exit 1
+          fi
+          python3 scripts/package-optlevi.py --high-res-icon assets/optlevi-original-200.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OptLevi-0.14.0-Deferred-arm64-v8a
+          path: build/OptLevi-0.14.0-Deferred-arm64-v8a.levipack
+          if-no-files-found: error

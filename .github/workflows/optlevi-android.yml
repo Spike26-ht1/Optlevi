@@ -92,6 +92,7 @@ permissions:
 
 jobs:
   real-bsl-preflight:
+    if: github.ref_name != 'feature/native-shader-engine-v2' && github.head_ref != 'feature/native-shader-engine-v2'
     runs-on: ubuntu-24.04
     outputs:
       host_only: ${{ steps.mode.outputs.host_only }}
