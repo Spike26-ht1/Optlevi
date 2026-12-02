@@ -59,6 +59,36 @@ int main(){
     castScene();assert(r.apply(64,64,Mode::Contact,error,nullptr,.16f,&opposite));auto west=pixel(16,32);
     std::cout<<"Directional depth fixture: receiver toward caster "<<int(east[0])<<" away "<<int(west[0])<<std::endl;
     assert(east[0]+15<west[0]&&pixel(2,2)==sky);
+    lightFrame.fogColor={0.65f,0.72f,0.8f};lightFrame.fogValid=true;
+    lightFrame.nativeTime=2.f;lightFrame.timeValid=true;
+    auto atmosphere=lightFrame.light();
+    castScene();auto beforeFog=pixel(16,32),beforeSky=pixel(2,2);
+    if(!r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,false)){std::cerr<<error<<"\n";return 1;}
+    auto afterFog=pixel(16,32);
+    assert(afterFog[2]>beforeFog[2]&&pixel(2,2)==beforeSky);
+    // Cloud ray marching must modify empty-depth sky and never touch
+    // the nearer geometry. Fixed scene, only the observed clock changes.
+    auto cloudScene=[&](){
+        glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);glColorMask(1,1,1,1);
+        glClearColor(.15f,.32f,.65f,1);glClearDepthf(1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);glScissor(24,24,16,16);glClearDepthf(depthAt(-4));glClear(GL_DEPTH_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
+    };
+    auto image=[](){std::array<unsigned char,64*64*4> p{};glReadPixels(0,0,64,64,GL_RGBA,GL_UNSIGNED_BYTE,p.data());return p;};
+    cloudScene();auto original=image();
+    assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,false,true));auto clouds=image();
+    cloudScene();atmosphere.nativeTime+=120.f;
+    assert(r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,false,true));auto moved=image();
+    unsigned changed=0,animated=0,nearChanges=0;
+    for(unsigned y=0;y<64;++y)for(unsigned x=0;x<64;++x){
+        auto p=(y*64+x)*4;bool a=false,b=false;
+        for(int k=0;k<3;++k){a|=clouds[p+k]!=original[p+k];b|=clouds[p+k]!=moved[p+k];}
+        changed+=a;animated+=b;if(x>=24&&x<40&&y>=24&&y<40)nearChanges+=a||b;
+    }
+    std::cout<<"Reduced effects: fog blue "<<int(beforeFog[2])<<" -> "<<int(afterFog[2])<<"; cloud pixels "<<changed<<" animated "<<animated<<" foreground "<<nearChanges<<std::endl;
+    assert(changed>50&&animated>50&&nearChanges==0);
+    // Missing celestial data must leave an atmosphere-only frame unchanged.
+    cloudScene();atmosphere.valid=false;
+    assert(!r.apply(64,64,Mode::Water,error,nullptr,.16f,&atmosphere,0,true,true)&&image()==original);
     skyModel[12]=-100;assert(lightFrame.observeCelestial(skyModel,projection));assert(!lightFrame.light().valid);
     r.release();eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
 }
