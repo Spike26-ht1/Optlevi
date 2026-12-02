@@ -1,4 +1,5 @@
 #include "ShaderImportBridge.h"
+#include "ShaderDiagnostics.h"
 #include "platform/Jni.h"
 #include "core/Log.h"
 #include "core/Paths.h"
@@ -27,7 +28,11 @@ std::atomic<bool> pickerActive{false},returnRequested{false};
 std::mutex workerMutex,catalogMutex;
 using Pack=optlevi::engine::shaderpack::Pack;
 std::vector<std::shared_ptr<const Pack>> catalog;
-void publish(std::shared_ptr<const Pack> p){std::lock_guard lock(catalogMutex);catalog.push_back(std::move(p));}
+void publish(std::shared_ptr<const Pack> p){
+    std::lock_guard lock(catalogMutex);
+    for(auto& old:catalog)if(old->name==p->name){old=std::move(p);return;}
+    if(catalog.size()<128)catalog.push_back(std::move(p));
+}
 std::thread importWorker;
 std::mutex resultMutex;
 Result lastResult;
@@ -45,6 +50,7 @@ std::string str(JNIEnv* env,jstring value) {
 
 void report(bool ok,std::string message) {
     std::lock_guard lock(resultMutex);
+    shaderdiagnostics::record("Shader import",message);
     lastResult={ok,std::move(message)};
     hasResult=true;
 }
@@ -111,10 +117,14 @@ static void importOnWorker(fs::path staging,std::string name) noexcept {
                 if(ec||fs::exists(target,ec)){
                     report(false,"Cannot choose unique imported filename");
                 } else {
-                    fs::copy_file(staging,target,fs::copy_options::none,ec);
-                    if(ec||fs::file_size(target,ec)!=size){
+                    auto partial=target;partial+=".partial";
+                    fs::copy_file(staging,partial,fs::copy_options::none,ec);
+                    if(!ec&&fs::file_size(partial,ec)==size&&!ec){
+                        fs::rename(partial,target,ec);
+                    }else if(!ec)ec=std::make_error_code(std::errc::io_error);
+                    if(ec){
                         std::error_code ignored;
-                        fs::remove(target,ignored);
+                        fs::remove(partial,ignored);
                         report(false,"Failed to copy shader pack to OptLevi");
                     } else {
                         auto pack=optlevi::engine::shaderpack::inspectZip(target);
@@ -266,6 +276,7 @@ std::vector<std::shared_ptr<const Pack>> packs(){std::lock_guard lock(catalogMut
 bool openPicker() {
     if(!available()||busy()||pending.exchange(true))return false;
     pickerActive=true;
+    shaderdiagnostics::record("Picker","Opening Android document picker; no shader activation");
     JNIEnv* e=jni::env();
     if(!e||e->PushLocalFrame(8)!=0){pending=false;pickerActive=false;return false;}
     jobject activity=jni::currentActivity(e);

@@ -21,12 +21,13 @@ jobs:
       - name: Execute real GLES Deferred color and depth contact shadow
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev
-          g++ -std=c++17 -Wall -Wextra -O2 tests/engine-v2-deferred.cpp src/engine/modules/deferred/Deferred.cpp -lEGL -lGLESv2 -o /tmp/engine-v2-deferred
-          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/engine-v2-deferred
+          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev zlib1g-dev
+          python3 scripts/test-engine-v2-zip.py /tmp/engine-v2-packs
+          g++ -std=c++17 -Wall -Wextra -O2 tests/engine-v2-deferred.cpp src/engine/modules/deferred/Deferred.cpp -lEGL -lGLESv2 -lz -o /tmp/engine-v2-deferred
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/engine-v2-deferred /tmp/engine-v2-packs
       - name: Verify native GPU water candidate motion and unchanged control material
         run: |
-          g++ -std=c++17 -Wall -Wextra -O2 tests/engine-v2-water.cpp src/engine/modules/deferred/Water.cpp -lEGL -lGLESv2 -o /tmp/engine-v2-water
+          g++ -std=c++17 -Wall -Wextra -O2 tests/engine-v2-water.cpp src/engine/modules/deferred/Water.cpp -lEGL -lGLESv2 -lz -o /tmp/engine-v2-water
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/engine-v2-water
       - name: Stage new runtime and verify legacy loader is absent
         run: |
@@ -83,6 +84,13 @@ jobs:
           python3 scripts/package-optlevi.py --high-res-icon assets/optlevi-original-200.png
       - uses: actions/upload-artifact@v4
         with:
-          name: OptLevi-0.14.3-Deferred-arm64-v8a
-          path: build/OptLevi-0.14.3-Deferred-arm64-v8a.levipack
+          name: OptLevi-0.14.4-Deferred-arm64-v8a
+          path: build/OptLevi-0.14.4-Deferred-arm64-v8a.levipack
+          if-no-files-found: error
+      - name: Create original portable test ZIP
+        run: python3 scripts/test-engine-v2-zip.py build/import-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OptLevi-Import-Probe
+          path: build/import-test/OptLevi-Import-Probe.zip
           if-no-files-found: error

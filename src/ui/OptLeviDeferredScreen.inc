@@ -79,6 +79,8 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
         if(!feedback.empty())ImGui::TextWrapped("%s",feedback.c_str());
         auto activePack=backend::activePack();
         if(activePack)ImGui::TextWrapped("Applied: %s",activePack->name.c_str());
+        if(chosenPack)ImGui::TextWrapped("Renderer: %s",backend::status().c_str());
+        if(!importer::available())ImGui::TextDisabled("Android picker not available on this launcher.");
         ImGui::EndChild();
         ImGui::BeginDisabled(bool(chosenPack));
         if(btn("Shader Pack Settings...",left,bodyBottom-64*u,w))page=Page::Settings;

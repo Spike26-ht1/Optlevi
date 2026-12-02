@@ -5,7 +5,7 @@
 #include <cmath>
 #include <iostream>
 using namespace optlevi::engine::deferred;
-int main(){
+int main(int argc,char** argv){
     FrameGate gate;assert(!gate.takeDepthClear());gate.colorClear();assert(!gate.takeDepthClear());gate.terrainDraw();assert(gate.takeDepthClear());assert(!gate.takeDepthClear());gate.reset();assert(!gate.takeDepthClear());
     EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);assert(eglInitialize(d,nullptr,nullptr));
     assert(eglBindAPI(EGL_OPENGL_ES_API));
@@ -175,5 +175,26 @@ void main(){color=vec4(fract(cameraPosition),1);}
     assert(!incompatible.bind(64,64,&direct,error));
     incompatible.release();
     std::cout<<"Portable Java final ABI: native color/depth modified; sky unchanged; unavailable camera and shadowtex0 rejected\n";
+    assert(argc==2);
+    namespace pack=optlevi::engine::shaderpack;
+    std::filesystem::path root=argv[1];
+    auto imported=pack::inspectZip(root/"OptLevi-Import-Probe.zip");
+    auto stored=pack::inspectZip(root/"stored.zip");
+    assert(imported->executable()&&stored->executable()&&stored->fragment==imported->fragment);
+    for(auto n:{"multi.zip","traversal.zip","include.zip","crc.zip","broken.zip"})
+        assert(!pack::inspectZip(root/n)->executable());
+    castScene();auto beforeImport=image();auto center=pixel(16,32);
+    assert(r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&direct,0,false,false,imported));
+    auto swapped=pixel(16,32);
+    assert(swapped[0]==center[2]&&swapped[1]==center[0]&&swapped[2]==center[1]&&pixel(2,2)==sky);
+    // A rejected program neither draws nor keeps retrying every frame.
+    auto unsupported=pack::inspectZip(root/"unsupported.zip");assert(unsupported->executable());
+    castScene();assert(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&direct,0,false,false,unsupported)&&image()==beforeImport);
+    assert(error.find("shadowtex0")!=std::string::npos);
+    assert(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&direct,0,false,false,unsupported)&&image()==beforeImport);
+    // Return to built-in probe, then Deferred. No stale external program.
+    assert(r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&direct));
+    castScene();assert(r.apply(64,64,Mode::Proof,error)&&image()!=beforeImport);
+    std::cout<<"ZIP import: deflate and stored passed; five invalid/multipass fixtures rejected; imported GLSL changed native RGB; unsupported uniform preserved scene; switched back to Deferred\n";
     r.release();eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
 }

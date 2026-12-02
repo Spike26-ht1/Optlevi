@@ -18,7 +18,7 @@ def main():
     once(N/"src/EglOverlay.cpp",'#include "State.h"\n',
         '#include "State.h"\n#include "engine/backend/AndroidDeferred.h"\n#include "ShaderLogExport.h"\n#include "ShaderImportBridge.h"\n')
     once(N/"src/EglOverlay.cpp","    if (game) {\n",
-        "    if (game) {\n        optlevi::engine::android::gameSwap(display,surface);\n        if(shaderimport::pickerOpen())return;\n        if(shaderimport::takeReturnRequest()){\n            st.shaderOpenRequested.store(true);\n            if(!st.menuOpen.load())openMenu();\n        }\n        shaderdiagnostics::persistMediaLog();\n")
+        "    if (game) {\n        optlevi::engine::android::gameSwap(display,surface);\n        if(shaderimport::pickerOpen())return;\n        if(shaderimport::takeReturnRequest()){\n            scrollTarget=nullptr;scrolling=false;\n            if(gImGui){ImGui::SetCurrentContext(gImGui);ImGui::GetIO().AddMouseButtonEvent(0,false);ImGui::ClearActiveID();}\n            shaderdiagnostics::record("Picker","Returned to shader menu; selection retained");\n            st.shaderOpenRequested.store(true);\n            if(!st.menuOpen.load())openMenu();\n        }\n        shaderdiagnostics::persistMediaLog();\n")
     once(N/"src/ModMenuMod.cpp",'#include "State.h"\n',
         '#include "State.h"\n#include "engine/backend/AndroidDeferred.h"\n#include "ShaderDiagnostics.h"\n#include "ShaderLogExport.h"\n#include "ShaderImportBridge.h"\n')
     once(N/"src/ModMenuMod.cpp","    jni::init(mSelf.getJavaVM());\n",
@@ -31,5 +31,5 @@ def main():
     assert not (N/"src/ShaderWorldRuntime.cpp").exists()
     assert "engine/backend/AndroidDeferred.cpp" in cmake
     assert "OptLeviDeferredScreen.inc" in (N.parent/"src/ui/OptLeviFabricScreen.inc").read_text()
-    print("Engine v2 staged; legacy runtime absent; Deferred is the only execution module")
+    print("Engine v2 staged; legacy runtime absent; Deferred and portable final stages share one execution module")
 if __name__=="__main__":main()

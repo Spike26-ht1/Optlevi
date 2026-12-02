@@ -298,7 +298,7 @@ std::shared_ptr<const shaderpack::Pack> activePack(){
     std::lock_guard lock(selectionMu);return externalPack;
 }
 void applyPack(deferred::Settings s,std::shared_ptr<const shaderpack::Pack> pack){
-    if(pack&&!pack->executable())return;
+    if(!s.valid()||(pack&&!pack->executable()))return;
     std::lock_guard lock(selectionMu);
     externalPack=pack;
     if(pack)s.profile=Mode::JavaProbe;
@@ -313,14 +313,6 @@ void applySettings(deferred::Settings s){
     if(!s.valid())return;
     applyPack(s,{});
 }
-/* legacy persistence body removed */
-#if 0
-void oldApplySettings(deferred::Settings s){
-    store(s);
-    if(!modmenu::writeFileAtomic(configPath(),deferred::serialize(s)))
-        journal::record("Deferred settings","Could not save settings file");
-}
-#endif
 void loadSettings(){
     std::string data;deferred::Settings s;
     if(modmenu::readFile(configPath(),data)&&deferred::parse(data,s))store(s);
@@ -330,7 +322,7 @@ std::string status(){std::lock_guard lock(statusMu);return message;}
 void gameSwap(EGLDisplay display,EGLSurface surface){
     auto context=eglGetCurrentContext();
     if(context==EGL_NO_CONTEXT||surface==EGL_NO_SURFACE||eglGetCurrentSurface(EGL_DRAW)!=surface)return;
-    if(frame.surface!=surface){frame.gate.reset();frame.light.reset();resetAbsolute();}
+    if(frame.surface!=surface){frame.gate.reset();frame.light.reset();resetAbsolute();frame.lightContinuity.reset();frame.anchoredWorld=0;}
     if(frame.context!=context){
         frame.renderer.abandon();frame.water.abandon();frame.coverage=0;
         frame.lightContinuity.reset();frame.anchoredWorld=0;resetAbsolute();
