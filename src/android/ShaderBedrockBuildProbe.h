@@ -26,6 +26,7 @@ inline constexpr std::uintptr_t materialNameRva=0x117a9438u;
 // Exact-build world getters documented in the supplied Immersive Storms source.
 inline constexpr std::uintptr_t clientUpdateRva=0x09b7b418u;
 inline constexpr std::uintptr_t localPlayerRva=0x09b7f7b0u;
+inline constexpr std::uintptr_t playerTickRva=0x0af5eb10u;
 // Gold Mine V2 / Immersive Storms: identical GNU build ID and exact getter ABI.
 inline constexpr std::uintptr_t actorRemovedRva=0x0fd9969cu;
 inline constexpr std::uintptr_t getBiomeRva=0x1037b980u;
@@ -80,7 +81,7 @@ struct Evidence {
     std::uintptr_t verifiedRenderLevelAddress=0;
     // Observational RenderStage callback: executable-range verified only.
     std::uintptr_t verifiedRenderStageAddress=0;
-    std::uintptr_t clientUpdateAddress=0,localPlayerAddress=0,dimensionIdAddress=0;
+    std::uintptr_t clientUpdateAddress=0,localPlayerAddress=0,dimensionIdAddress=0,playerTickAddress=0;
     std::uintptr_t actorRemovedAddress=0,getBiomeAddress=0;
     std::uintptr_t timeOfDayAddress=0,rainLevelAddress=0,lightningLevelAddress=0,tessVertexAddress=0;
     // ELF file segment sizes, not live terrain buffers or world geometry.
@@ -154,6 +155,7 @@ inline Evidence inspect(){
             };
             address(clientUpdateRva,evidence.clientUpdateAddress);
             address(localPlayerRva,evidence.localPlayerAddress);
+            address(playerTickRva,evidence.playerTickAddress);
             address(actorRemovedRva,evidence.actorRemovedAddress);
             address(getBiomeRva,evidence.getBiomeAddress);
             address(dimensionIdRva,evidence.dimensionIdAddress);

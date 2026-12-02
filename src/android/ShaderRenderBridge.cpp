@@ -148,6 +148,11 @@ std::string samplePlayerBiome(void* player,std::uintptr_t region){
 using ClientUpdateFn=bool(*)(void*,bool,bool);
 std::atomic<ClientUpdateFn> clientUpdateOriginal{nullptr};
 void* clientUpdateTarget=nullptr;
+using PlayerTickFn=void(*)(void*);
+std::atomic<PlayerTickFn> playerTickOriginal{nullptr};
+void* playerTickTarget=nullptr;
+std::mutex worldSampleMu;
+std::atomic<unsigned> playerTickCalls{0},playerTickSamples{0};
 bool environmentHookAttempted=false;
 // Public LeviLamina declarations provide names and signatures, not Android
 // offsets. Resolve only an actual symbol exported by the exact loaded game.
@@ -257,14 +262,9 @@ void clearClientWorld(){
         nativematerial::registry.worldChanged(0,0);
     }
 }
-bool clientUpdateObserver(void* client,bool a,bool b){
-    auto original=clientUpdateOriginal.load(std::memory_order_acquire);if(!original)return false;
-    environmentCalls.fetch_add(1,std::memory_order_relaxed);
-    bool result=original(client,a,b);
-    if(!captureRequested()||!client){++environmentNoCapture;clearClientWorld();return result;}
-    auto player=worldGetters.player(client);
-    if(!player||(worldGetters.actorRemoved&&worldGetters.actorRemoved(player))){++environmentNoPlayer;clearClientWorld();return result;}
-    if(worldGetters.dimensionId(player)!=0){++environmentWrongDimension;clearClientWorld();return result;}
+void sampleClientWorld(void* client,void* player){
+    if(!player||(worldGetters.actorRemoved&&worldGetters.actorRemoved(player))){++environmentNoPlayer;clearClientWorld();return;}
+    if(worldGetters.dimensionId(player)!=0){++environmentWrongDimension;clearClientWorld();return;}
     // BedrockTools SDK ClientInstance::mLevelRenderer (0x1b8),
     // LevelRenderer::mLevelRendererPlayer (0x430), mCamPos (0x614).
     // Copy on the native callback thread; the GLES consumer must still
@@ -274,13 +274,18 @@ bool clientUpdateObserver(void* client,bool a,bool b){
     if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1f0,&level,sizeof(level))||
        !nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0x1e0,&dimension,sizeof(dimension))||
        !level||!dimension){
-        ++environmentReadFailures;clearClientWorld();return result;
+        ++environmentReadFailures;clearClientWorld();return;
     }
     {
         std::lock_guard lock(worldIdentityMu);
         clientWorldAuthority.store(true,std::memory_order_release);
         if(currentDimension.exchange(dimension,std::memory_order_acq_rel)!=dimension)currentRegion.store(0,std::memory_order_release);
+        const auto previous=nativematerial::registry.activeGeneration();
         nativematerial::registry.worldChanged(level,dimension);
+        if(previous!=nativematerial::registry.activeGeneration()){
+            cameraMailbox.clear();clientCameraMailbox.clear();environmentMailbox.clear();
+            biomeMailbox.clear();playerMailbox.clear();
+        }
     }
     clientWorldSamples.fetch_add(1,std::memory_order_relaxed);
     // Exact Gold Mine V2 Immersive Storms world() route: ClientRenderer,
@@ -300,7 +305,7 @@ bool clientUpdateObserver(void* client,bool a,bool b){
        std::hypot(eye[0]-playerPos[0],eye[1]-playerPos[1],eye[2]-playerPos[2])<=128.0;
     if(validCamera){
         clientCameraMailbox.publish(eye);++clientCameraSamples;
-    }else{clientCameraMailbox.clear();++clientCameraFailures;}
+    }else{++clientCameraFailures;} // A same-world tick sample expires naturally.
     auto playerData=nativeplayer::sample(player,dimension);
     // The client callback can service queries even if RenderLevel and GLES
     // are on different threads. Use the source-verified region pointer.
@@ -318,7 +323,7 @@ bool clientUpdateObserver(void* client,bool a,bool b){
     playerMailbox.publish(playerData);
     if(!worldGetters.ticks||!worldGetters.timeOfDay||
        !nativecamera::readSelf(dimension,0x1b8,&weather,sizeof(weather))||!weather){
-        ++environmentReadFailures;environmentMailbox.clear();return result;
+        ++environmentReadFailures;environmentMailbox.clear();return;
     }
     auto* d=reinterpret_cast<void*>(dimension);
     auto* w=reinterpret_cast<void*>(weather);
@@ -335,7 +340,38 @@ bool clientUpdateObserver(void* client,bool a,bool b){
         env.dimension=dimension;
         environmentMailbox.publish(env);++environmentSamples;
     }else{++environmentInvalid;environmentMailbox.clear();}
+    return;
+}
+bool clientUpdateObserver(void* client,bool a,bool b){
+    auto original=clientUpdateOriginal.load(std::memory_order_acquire);if(!original)return false;
+    environmentCalls.fetch_add(1,std::memory_order_relaxed);
+    bool result=original(client,a,b);
+    std::unique_lock lock(worldSampleMu,std::try_to_lock);
+    if(!lock.owns_lock())return result;
+    if(!captureRequested()||!client){++environmentNoCapture;clearClientWorld();return result;}
+    sampleClientWorld(client,worldGetters.player(client));
     return result;
+}
+// Gold Mine / Immersive Storms 1.26.66.1 PlayerTick ABI and PlayerClient field.
+// Only local-player callbacks may publish a world snapshot; no native object
+// survives the call. The client update route remains authoritative for unload.
+void playerTickObserver(void* player){
+    auto original=playerTickOriginal.load(std::memory_order_acquire);if(!original)return;
+    original(player);++playerTickCalls;
+    if(!captureRequested()||!player||!worldGetters.player||!worldGetters.actorRemoved||
+       worldGetters.actorRemoved(player))return;
+    std::unique_lock lock(worldSampleMu,std::try_to_lock);
+    if(!lock.owns_lock())return;
+    std::uintptr_t client=0;
+    if(!nativecamera::readSelf(reinterpret_cast<std::uintptr_t>(player),0xca8,&client,sizeof(client))||
+       !client||worldGetters.player(reinterpret_cast<void*>(client))!=player)return;
+    if(worldGetters.dimensionId(player)!=0)return;
+    // Avoid duplicate expensive lookups when the regular client update
+    // already produced a fresh, dimension-correlated snapshot.
+    if(clientCameraMailbox.latest()&&
+       environmentMailbox.latest(currentDimension.load(std::memory_order_acquire)))return;
+    ++playerTickSamples;
+    sampleClientWorld(reinterpret_cast<void*>(client),player);
 }
 using MeshBuildFn=void(*)(void*,void*,bool,std::int32_t,bool,const void*);
 using TessBlockFn=bool(*)(void*,void*,const void*,const nativematerial::Cell*,std::uint64_t,const void*);
@@ -1949,7 +1985,7 @@ static void installEnvironmentHook(bedrockbuild::Evidence const& e){
     getBiomeForLookup.store(reinterpret_cast<GetBiomeFn>(biome),std::memory_order_release);
     shaderdiagnostics::record("Native biome",biome?"Unique biome getter resolved":"Biome getter unavailable");
     auto ticks=uniqueGameSignature("? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? 91 55 D0 3B D5 ? ? ? F9 ? ? ? F8 ? ? ? F9 ? ? ? F9 00 01 3F D6 ? ? ? F9");
-    if(!e.clientUpdateAddress||!e.localPlayerAddress||!e.dimensionIdAddress){
+    if(!e.localPlayerAddress||!e.dimensionIdAddress){
         shaderdiagnostics::record("Native world inputs","Exact-build client/player getter unavailable");return;
     }
     if(!ticks||!e.timeOfDayAddress||!e.rainLevelAddress||!e.lightningLevelAddress)
@@ -1961,16 +1997,21 @@ static void installEnvironmentHook(bedrockbuild::Evidence const& e){
         reinterpret_cast<decltype(worldGetters.timeOfDay)>(e.timeOfDayAddress),
         reinterpret_cast<decltype(worldGetters.rain)>(e.rainLevelAddress),
         reinterpret_cast<decltype(worldGetters.lightning)>(e.lightningLevelAddress)};
-    void* target=reinterpret_cast<void*>(e.clientUpdateAddress),*trampoline=nullptr;
-    if(pl::memory::hook(target,reinterpret_cast<void*>(clientUpdateObserver),&trampoline)==0){
-        if(trampoline){
-            clientUpdateOriginal.store(reinterpret_cast<ClientUpdateFn>(trampoline),std::memory_order_release);
-            clientUpdateTarget=target;
-            shaderdiagnostics::record("Native world inputs","Client world, camera and available environment getters installed on exact build");return;
-        }
-        pl::memory::unhook(target,reinterpret_cast<void*>(clientUpdateObserver));
-    }
-    shaderdiagnostics::record("Native celestial inputs","Client update hook rejected");
+    auto install=[&](std::uintptr_t address,auto detour,auto& original,void*& target){
+        if(!address)return false;
+        auto* p=reinterpret_cast<void*>(address);
+        void* trampoline=nullptr;
+        if(pl::memory::hook(p,reinterpret_cast<void*>(detour),&trampoline)!=0)return false;
+        if(!trampoline){pl::memory::unhook(p,reinterpret_cast<void*>(detour));return false;}
+        using Fn=decltype(original.load());
+        original.store(reinterpret_cast<Fn>(trampoline),std::memory_order_release);
+        target=p;return true;
+    };
+    const bool update=install(e.clientUpdateAddress,clientUpdateObserver,clientUpdateOriginal,clientUpdateTarget);
+    // Without the verified ActorRemoved getter, do not read a tick object.
+    const bool tick=e.actorRemovedAddress&&install(e.playerTickAddress,playerTickObserver,playerTickOriginal,playerTickTarget);
+    shaderdiagnostics::record("Native world inputs","Exact-build source hooks: clientUpdate="+
+        std::to_string(update)+"; localPlayerTick="+std::to_string(tick));
 }
 static void installRenderScopeHooks(bedrockbuild::Evidence const& e){
     if(e.status!=bedrockbuild::Status::ExactBuild)return;
@@ -2094,6 +2135,7 @@ void uninstallRenderLevelObserver(){
     getBlockForLookup.store(nullptr,std::memory_order_release);
     plainBlockForLookup.store(nullptr,std::memory_order_release);
     nativematerial::registry.enableQueries(false);
+    remove(playerTickTarget,playerTickObserver,playerTickOriginal);
     remove(clientUpdateTarget,clientUpdateObserver,clientUpdateOriginal);
     remove(firstPersonTarget,firstPersonObserver,firstPersonOriginal);
     remove(handTarget,handObserver,handOriginal);
@@ -2191,6 +2233,7 @@ PresentGuard::PresentGuard(){
             " readFailed="+std::to_string(environmentReadFailures.load())+" invalid="+std::to_string(environmentInvalid.load());
         current+="\nNative world source: clientAuthority="+std::to_string(clientWorldAuthority.load())+
             " clientWorldSamples="+std::to_string(clientWorldSamples.load())+
+            " playerTickCalls="+std::to_string(playerTickCalls.load())+" playerTickAttempts="+std::to_string(playerTickSamples.load())+
             " materialQueriesServiced="+std::to_string(materialQueriesServiced.load());
         current+="\nNative source correlation: rendererMatches="+std::to_string(rendererCameraMatches.load())+
             " clientMatches="+std::to_string(clientCameraMatches.load())+
