@@ -11,6 +11,7 @@ in vec4 tint;
 uniform mat4 model,view,projection;
 uniform vec2 jitter;
 out vec3 surfacePosition;
+out vec3 viewPosition;
 out vec4 vertexTint;
 void main(){
     vec4 p=model*vec4(position,1.0);
@@ -18,12 +19,16 @@ void main(){
     proj[2].xy+=vec2(jitter.x,-jitter.y);
     surfacePosition=position;
     vertexTint=tint;
-    gl_Position=proj*view*vec4(p.xyz,1.0);
+    vec4 vp=view*vec4(p.xyz,1.0);
+    viewPosition=vp.xyz;
+    gl_Position=proj*vp;
 }
 )GLSL";
 constexpr auto fragment=R"GLSL(#version 330 core
 in vec3 surfacePosition;
+in vec3 viewPosition;
 in vec4 vertexTint;
+uniform mat4 view;
 uniform float seconds,waterStrength;
 layout(location=0) out vec4 outputColor;
 void main(){
@@ -35,12 +40,25 @@ void main(){
     // camera-relative phase and discontinuities at ordinary chunk edges.
     const float k=0.3926990817;
     vec2 q=p.xz*k;
-    float a=sin(dot(q,vec2(5.0,3.0))+seconds*1.6);
-    float b=cos(dot(q,vec2(-3.0,7.0))-seconds*1.1);
-    float c=sin(dot(q,vec2(2.0,-1.0))+seconds*0.7);
+    float phaseA=dot(q,vec2(5.0,3.0))+seconds*1.6;
+    float phaseB=dot(q,vec2(-3.0,7.0))-seconds*1.1;
+    float phaseC=dot(q,vec2(2.0,-1.0))+seconds*0.7;
+    float a=sin(phaseA),b=cos(phaseB),c=sin(phaseC);
+    // Analytic gradient of the periodic wave field. Unlike a scrolling
+    // color pattern it supplies a changing surface normal and view response.
+    vec2 grad=k*(0.045*cos(phaseA)*vec2(5.0,3.0)
+                -0.035*sin(phaseB)*vec2(-3.0,7.0)
+                +0.020*cos(phaseC)*vec2(2.0,-1.0));
+    vec3 N=normalize(mat3(view)*vec3(-grad.x,1.0,-grad.y));
+    vec3 V=normalize(-viewPosition+vec3(0.0,0.0,0.0001));
+    float fresnel=0.02+0.98*pow(1.0-clamp(abs(dot(N,V)),0.0,1.0),5.0);
     float highlight=pow(clamp(0.5+0.25*a+0.17*b+0.08*c,0.0,1.0),3.0);
-    vec3 water=mix(vec3(0.015,0.24,0.36),vec3(0.34,0.66,0.81),highlight);
-    outputColor=vec4(water,clamp((0.12+highlight*0.32)*waterStrength,0.0,0.75));
+    // Keep native water visible; the overlay contributes reflection-like
+    // highlights, not fabricated scene reflections or a displaced mesh.
+    vec3 deep=mix(vec3(0.025,0.18,0.25),vertexTint.rgb,0.35);
+    vec3 sheen=mix(vec3(0.19,0.39,0.53),vec3(0.62,0.78,0.88),highlight);
+    vec3 water=mix(deep,sheen,clamp(0.18+0.55*fresnel+0.27*highlight,0.0,1.0));
+    outputColor=vec4(water,clamp((0.09+0.16*fresnel+0.22*highlight)*waterStrength,0.0,0.63));
 }
 )GLSL";
 bool attribute(GLint loc,bool color){

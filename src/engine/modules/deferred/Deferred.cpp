@@ -262,6 +262,8 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
         if(!composites_.empty()&&!preparePing(w,h,error))return false;
     }
     if(reduced&&!prepareEffects((w+scale-1)/scale,(h+scale-1)/scale,error))return false;
+    // Snapshot depth/color only once. External stages share the same
+    // verified depth input; no CPU readback or glFinish is used.
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glReadBuffer(GL_BACK);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fbo_);
