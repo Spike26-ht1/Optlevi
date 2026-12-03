@@ -15,12 +15,14 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
     static std::shared_ptr<const optlevi::engine::shaderpack::Pack> chosenPack;
     static bool importing=false;
     static bool showError=false;
+    static std::shared_ptr<const optlevi::engine::shaderpack::Pack> deleteTarget;
     namespace importer=modmenu::android::shaderimport;
     const auto applied=backend::settings();
     auto epoch=modmenu::android::state().openedAtMs.load();
     if(!initialized||opened!=epoch){
         pending=applied;chosenPack=backend::activePack();feedback.clear();importing=false;
-        page=Page::Packs;opened=epoch;initialized=true;
+        page=Page::Packs;opened=epoch;initialized=true;deleteTarget.reset();
+        if(!chosenPack&&pending.profile==Mode::JavaProbe)pending.profile=Mode::Combined;
     }
     importer::Result imported;
     if(importer::consumeResult(imported)){feedback=imported.message;if(!imported.success)showError=true;}
@@ -57,7 +59,30 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
         if(ImGui::Button(text.c_str(),{-1,34*u}))v=(v+1)%3;
     };
     if(currentPage==Page::Packs){
-        if(btn(pending.enabled?"Shaders: Enabled":"Shaders: Disabled",left,top,w))pending.enabled=!pending.enabled;
+        const float deleteW=std::min(116*u,w*.30f);
+        if(btn(pending.enabled?"Shaders: Enabled":"Shaders: Disabled",left,top,w-deleteW-gap))pending.enabled=!pending.enabled;
+        ImGui::BeginDisabled(importing||!chosenPack||importer::busy());
+        if(btn("Delete ZIP",right-deleteW,top,deleteW)){deleteTarget=chosenPack;ImGui::OpenPopup("Delete imported shader?");}
+        ImGui::EndDisabled();
+        if(ImGui::BeginPopupModal("Delete imported shader?",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+            if(deleteTarget)ImGui::TextWrapped("Delete %s from OptLevi? The original file in Downloads is kept.",deleteTarget->name.c_str());
+            ImGui::BeginDisabled(!deleteTarget||importer::busy());
+            if(ImGui::Button("Delete")){
+                std::string error;
+                if(importer::deletePack(deleteTarget,error)){
+                    if(backend::activePack()==deleteTarget){
+                        auto fallback=backend::settings();fallback.profile=Mode::Combined;
+                        backend::applyPack(fallback,{});
+                    }
+                    if(chosenPack==deleteTarget){chosenPack.reset();pending.profile=Mode::Combined;}
+                    feedback.clear();
+                }else{feedback=error;showError=true;}
+                deleteTarget.reset();ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndDisabled();ImGui::SameLine();
+            if(ImGui::Button("Cancel")){deleteTarget.reset();ImGui::CloseCurrentPopup();}
+            ImGui::EndPopup();
+        }
         ImGui::SetCursorScreenPos({left,top+36*u});
         ImGui::BeginChild("##pack_list",{w,std::max(40.f,bodyBottom-top-76*u)},true);
         if(importing){
@@ -79,7 +104,7 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
                 bool clicked=ImGui::Selectable(label.c_str(),selected,0,{0,32*u});
                 ImGui::PopStyleVar();return clicked;
             };
-            if(packRow("Deferred",!chosenPack)){pending.enabled=true;chosenPack.reset();}
+            if(packRow("Deferred",!chosenPack)){pending.enabled=true;chosenPack.reset();if(pending.profile==Mode::JavaProbe)pending.profile=Mode::Combined;}
             for(auto const& pack:importer::packs()){
                 ImGui::PushID(pack->name.c_str());
                 auto label=pack->name;

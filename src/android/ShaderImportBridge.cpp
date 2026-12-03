@@ -262,6 +262,24 @@ bool pickerOpen(){return pickerActive.load();}
 bool takeReturnRequest(){return returnRequested.exchange(false);}
 std::vector<std::shared_ptr<const Pack>> packs(){std::lock_guard lock(catalogMutex);return catalog;}
 
+bool deletePack(std::shared_ptr<const Pack> const& pack,std::string& error){
+    std::lock_guard worker(workerMutex);
+    if(!pack||!available()||busy()){error="Shader catalog busy";return false;}
+    std::lock_guard lock(catalogMutex);
+    auto it=std::find(catalog.begin(),catalog.end(),pack);
+    if(it==catalog.end()||safeName(pack->name)!=pack->name||!ends(pack->name,".zip")){
+        error="Not an imported shader pack";return false;
+    }
+    auto file=paths::selfDir()/"shaderpacks"/pack->name;
+    std::error_code ec;
+    auto status=fs::symlink_status(file,ec);
+    if(ec||!fs::is_regular_file(status)){error="Imported ZIP missing or not a regular file";return false;}
+    if(!fs::remove(file,ec)||ec){error="Unable to delete imported ZIP: "+ec.message();return false;}
+    catalog.erase(it);
+    shaderdiagnostics::record("JSE catalog","Deleted "+pack->name);
+    return true;
+}
+
 std::string localDirectory(){return (paths::selfDir()/"imports").string();}
 std::vector<fs::path> localFiles(){std::lock_guard lock(catalogMutex);return candidates;}
 void scanLocal(){

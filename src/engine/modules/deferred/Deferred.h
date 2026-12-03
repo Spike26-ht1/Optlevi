@@ -36,14 +36,15 @@ public:
     bool apply(int width,int height,Mode mode,std::string& error,GLuint* coverage=nullptr,float strength=0.16f,DirectionalLight const* light=nullptr,unsigned quality=0,bool fog=false,bool clouds=false,std::shared_ptr<const shaderpack::Pack> pack={});
 };
 struct FrameGate {
-    bool cleared=false,terrain=false,attempted=false,waterClosed=false;
+    bool cleared=false,terrain=false,attempted=false,waterClosed=false,atmosphere=false;
     void reset(){*this={};}
-    void colorClear(){cleared=true;terrain=false;}
+    void colorClear(){cleared=true;terrain=false;atmosphere=false;}
     bool waterOpen()const{return cleared&&!waterClosed&&!attempted;}
     void closeWater(){waterClosed=true;}
     void terrainDraw(){if(cleared&&!attempted)terrain=true;}
-    bool takeDepthClear(){
-        if(!cleared||!terrain||attempted)return false;
+    void atmosphereDraw(){if(cleared&&!attempted)atmosphere=true;}
+    bool takeDepthClear(bool allowAtmosphere=false){
+        if(!cleared||(!terrain&&!(allowAtmosphere&&atmosphere))||attempted)return false;
         attempted=true;return true;
     }
 };

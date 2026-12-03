@@ -61,16 +61,8 @@ void install() {
         .onEvent([](std::string_view, pl::modmenu::ButtonEvent event, float) {
             if (event == pl::modmenu::ButtonEvent::Click) toggleMenu();
         }).registerButton();
-    gShaders = pl::modmenu::ButtonBuilder("optlevi.shaders", "OptLevi Shaders")
-        .moduleId(kModuleId).modId(modId).label("Shaders")
-        .behavior(pl::modmenu::ButtonBehavior::Click)
-        .stylePreset(pl::modmenu::ButtonStylePreset::Keycap)
-        .onEvent([](std::string_view, pl::modmenu::ButtonEvent event, float) {
-            if (event == pl::modmenu::ButtonEvent::Click) {
-                state().shaderOpenRequested.store(true);
-                openMenu();
-            }
-        }).registerButton();
+    // Clear the obsolete HUD Shaders control. The Mods menu owns the JSE route.
+    pl::modmenu::unregisterButton("optlevi.shaders");
     log().info("OptLevi native module {}", gModule ? "registered" : "FAILED");
 }
 
@@ -129,7 +121,7 @@ void resetButtonLayout() { android::entry::resetButtonLayout(); }
          '    if (gState.view == View::List) {\n        if (placeRight("##done_mods", tr("done"), ore::Variant::Primary, false)) requestClose("Done");\n#ifdef _WIN32'),
     ]:
         replace_once(menu, old, new)
-    print("Registered real launcher buttons and applied OptLevi Fabric-like menu styling")
+    print("Registered Mods fallback only; no floating Shaders control")
 
 if __name__ == "__main__":
     main()

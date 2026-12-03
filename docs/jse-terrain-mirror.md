@@ -1,0 +1,5 @@
+# JSE terrain mirror — proposed integration contract
+
+The native renderer should retain ownership of terrain submission. Translate verified native inputs into Java-compatible buffers, rather than reconstructing and resubmitting all Bedrock chunks. Start with a native material classification, camera and color/depth capture; add normal, lightmap, material ID and water masks at the original draw boundary. Screen-depth reconstruction is approximate and cannot supply hidden casters or original material IDs. Do not advertise BSL compatibility until the required gbuffer, shadow, properties, dimension, texture and uniform contracts are provided and the imported stages execute. The current ZIP validator remains fail-closed.
+
+UI: LL-ModMenu reference demonstrates a JSON control plus a real registered button-pressed callback (not a coordinate hitbox). Android controller registration ABI for the exact target build has not been verified. Do not ship unbound controls or revive coordinate hitboxes. Keep Mods as the temporary launcher entry; JSE is reachable from Mods. Remove the separate floating Shaders control.

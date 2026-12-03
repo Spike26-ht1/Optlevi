@@ -18,6 +18,8 @@ std::vector<std::filesystem::path> localFiles();
 std::string localDirectory();
 bool importLocal(std::filesystem::path const& path);
 bool busy();
+// Deletes only a catalogued imported ZIP, never the original Downloads file.
+bool deletePack(std::shared_ptr<const optlevi::engine::shaderpack::Pack> const& pack, std::string& error);
 bool pickerOpen();
 bool takeReturnRequest();
 std::vector<std::shared_ptr<const optlevi::engine::shaderpack::Pack>> packs();

@@ -57,8 +57,7 @@ float noise3(vec3 p){
     float d=mix(hash3(i+vec3(0,1,1)),hash3(i+vec3(1,1,1)),f.x);
     return mix(mix(a,b,f.y),mix(c,d,f.y),f.z);
 }
-// Camera-relative, world-oriented cloud slab. Absolute world height
-// and camera origin are not currently available from native resources.
+// Fixed world-space slab with a camera-relative fallback for portable tests.
 float density(vec3 p){
     float base=absoluteCameraValid!=0?128.0:26.0;
     float h=clamp((p.y-base)/24.0,0.0,1.0);
@@ -81,10 +80,10 @@ vec2 cloudVolume(vec3 ray,float rayLimit){
     if(end<=begin)return vec2(0.0);
     // More useful samples inside the slab; short intervals do not need
     // the full far-path budget. No frame-random jitter.
-    int budget=raySteps<=12?6:10;
-    int count=int(clamp(ceil((end-begin)/10.0),4.0,float(budget)));
+    int budget=raySteps<=12?8:16;
+    int count=int(clamp(ceil((end-begin)/6.0),4.0,float(budget)));
     float stepLength=(end-begin)/float(count),trans=1.0,luminance=0.0;
-    for(int i=0;i<10;++i){
+    for(int i=0;i<16;++i){
         if(i>=count)break;
         vec3 p=origin+ray*(begin+(float(i)+0.5)*stepLength);
         float d=density(p);

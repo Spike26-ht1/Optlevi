@@ -6,6 +6,7 @@
 #include <iostream>
 using namespace optlevi::engine::deferred;
 int main(int argc,char** argv){
+    FrameGate skyGate;skyGate.colorClear();skyGate.atmosphereDraw();assert(!skyGate.takeDepthClear());assert(skyGate.takeDepthClear(true));assert(!skyGate.takeDepthClear(true));
     FrameGate gate;assert(!gate.takeDepthClear());gate.colorClear();assert(!gate.takeDepthClear());gate.terrainDraw();assert(gate.takeDepthClear());assert(!gate.takeDepthClear());gate.reset();assert(!gate.takeDepthClear());
     EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);assert(eglInitialize(d,nullptr,nullptr));
     assert(eglBindAPI(EGL_OPENGL_ES_API));

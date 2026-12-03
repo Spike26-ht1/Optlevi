@@ -36,8 +36,6 @@ struct Frame {
     deferred::LightFrame light;
     deferred::LightContinuity lightContinuity;
     std::uint64_t anchoredWorld=0;
-    nativeworld::camera::Vec anchoredEye{};
-    nativeworld::source::Clock::time_point anchoredTime{};
     nativeworld::source::Clock::time_point matchedTime{};
     nativeworld::source::FrameMatch absoluteMatch;
     nativeworld::camera::FrameCamera absoluteCamera{};
@@ -114,7 +112,9 @@ void observeDraw(GLenum mode,GLsizei count,GLsizei instances){
     // Only classify at a compatible target, so a program used earlier on
     // a different target does not prevent its later world observation.
     GLboolean depth=GL_FALSE;glGetBooleanv(GL_DEPTH_WRITEMASK,&depth);
-    if(!depth||!glIsEnabled(GL_DEPTH_TEST)||glIsEnabled(GL_BLEND)||!fullTarget())return;
+    if(!glIsEnabled(GL_DEPTH_TEST)||!fullTarget())return;
+    const bool opaque=depth&&!glIsEnabled(GL_BLEND);
+    if(!opaque&&!settings().atmosphere())return;
     frame.programs[frame.programCount++]=GLuint(p);
     // These public shader reflection names were observed in the prior
     // device logs. This is a terrain candidate, not a native semantic phase.
@@ -123,7 +123,8 @@ void observeDraw(GLenum mode,GLsizei count,GLsizei instances){
     if(glGetUniformLocation(GLuint(p),"u_model[0]")<0&&glGetUniformLocation(GLuint(p),"u_model")<0)return;
     for(auto n:{"a_position","a_color0","a_texcoord0","a_texcoord1"})
         if(glGetAttribLocation(GLuint(p),n)<0)return;
-    frame.gate.terrainDraw();frame.terrainProgram=GLuint(p);
+    if(opaque){frame.gate.terrainDraw();frame.terrainProgram=GLuint(p);}
+    else if(frame.light.camera)return;
     if(settings().postprocess()&&optlevi::engine::android::mode()!=Mode::Proof){
         deferred::Mat4 view{},proj{};std::array<float,4> jitter{};
         if(readUniform(p,"u_view",GL_FLOAT_MAT4,view.data(),16)&&
@@ -138,6 +139,7 @@ void observeDraw(GLenum mode,GLsizei count,GLsizei instances){
         if(readUniform(p,"ViewPositionAndTime",GL_FLOAT_VEC4,input.data(),4)){
             frame.light.nativeTime=input[3];frame.light.timeValid=true;
         }
+        if(frame.light.camera)frame.gate.atmosphereDraw();
     }
 }
 void resetAbsolute(){
@@ -179,11 +181,12 @@ void observeClear(GLbitfield mask){
     deferred::Settings config;
     std::shared_ptr<const shaderpack::Pack> pack;
     {std::lock_guard lock(selectionMu);config=settings();pack=externalPack;}
-    if(!frame.gate.takeDepthClear()||!config.postprocess())return;
+    auto world=nativeworld::latest();
+    const bool atmosphereOnly=config.atmosphere()&&world&&world->world==frame.anchoredWorld&&world->dimension==0&&frame.light.camera;
+    if(!frame.gate.takeDepthClear(atmosphereOnly)||!config.postprocess())return;
     std::string error;
     auto light=frame.light.light();
     light.frameTime=frame.frameTime;light.frameTimeCounter=frame.frameTimeCounter;light.frameClockValid=frame.frameClockValid;
-    auto world=nativeworld::latest();
     if(frame.absoluteValid&&world&&world->world==frame.matchedWorld&&
        world->dimension==frame.matchedDimension&&
        nativeworld::source::Clock::now()-frame.matchedTime<=std::chrono::milliseconds(150)){
@@ -196,13 +199,11 @@ void observeClear(GLbitfield mask){
     auto now=nativeworld::source::Clock::now();
     if(world&&frame.anchoredWorld!=world->world)frame.anchoredWorld=0;
     if(light.absoluteCameraValid){
-        frame.anchoredWorld=light.worldGeneration;frame.anchoredEye=light.cameraPosition;frame.anchoredTime=now;
+        frame.anchoredWorld=light.worldGeneration;
     }else if(light.cameraValid&&world&&world->world==frame.anchoredWorld&&world->dimension==0&&
-             now-frame.anchoredTime<std::chrono::milliseconds(750)&&
-             std::hypot(world->sample.eye[0]-frame.anchoredEye[0],world->sample.eye[1]-frame.anchoredEye[1],world->sample.eye[2]-frame.anchoredEye[2])<24.0){
+             now>=world->sample.time&&now-world->sample.time<=std::chrono::milliseconds(250)){
         light.cameraPosition=world->sample.eye;light.absoluteCameraValid=true;
         light.worldGeneration=world->world;light.dimension=world->dimension;
-        frame.anchoredEye=light.cameraPosition;frame.anchoredTime=now;
         journal::record("World resources","Same-world camera source retained across missing subchunk match",true);
     }else{
         journal::record("World resources","Absolute camera unavailable; world clouds skipped",true);
