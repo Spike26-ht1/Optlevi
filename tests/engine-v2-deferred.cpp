@@ -226,5 +226,13 @@ void main(){color=vec4(fract(cameraPosition),1);}
     castScene();extLight.frameClockValid=false;
     assert(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&extLight,0,false,false,external)&&image()==beforeImport);
     std::cout<<"JSE external atmosphere: real imported lighting/occlusion/fog/cloud passes animated; missing frame clock rejected atomically\n";
+    auto mirror=pack::inspectZip(root/"OptLevi-JSE-Terrain-Mirror.zip");
+    assert(mirror->executable()&&mirror->composite.size()==1);
+    castScene();assert(r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&direct,0,false,false,mirror));
+    auto normal=pixel(16,32);
+    assert(std::abs(int(normal[0])-128)<=2&&std::abs(int(normal[1])-128)<=2&&normal[2]>=253);
+    assert(pixel(2,2)==sky);
+    castScene();assert(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&absent,0,false,false,mirror)&&image()==beforeImport);
+    std::cout<<"JSE terrain mirror: reconstructed visible plane normal; sky preserved; missing projection rejected\n";
     r.release();eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
 }

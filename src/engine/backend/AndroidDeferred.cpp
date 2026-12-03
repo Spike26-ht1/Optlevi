@@ -115,7 +115,8 @@ void observeDraw(GLenum mode,GLsizei count,GLsizei instances){
     if(!glIsEnabled(GL_DEPTH_TEST)||!fullTarget())return;
     const bool opaque=depth&&!glIsEnabled(GL_BLEND);
     if(!opaque&&!settings().atmosphere())return;
-    frame.programs[frame.programCount++]=GLuint(p);
+    // A translucent observation must not suppress a later opaque use of the same program.
+    if(opaque)frame.programs[frame.programCount++]=GLuint(p);
     // These public shader reflection names were observed in the prior
     // device logs. This is a terrain candidate, not a native semantic phase.
     for(auto n:{"s_MatTexture","s_LightMapTexture","MeshContext","u_view","u_proj"})

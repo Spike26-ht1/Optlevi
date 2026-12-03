@@ -127,3 +127,44 @@ void main(){color=texture(colortex0,gl_FragCoord.xy/vec2(viewWidth,viewHeight));
 make("OptLevi-JSE-Atmosphere.zip",[("shaders/final.vsh",v),("shaders/final.fsh",present),
     ("shaders/composite.vsh",v),("shaders/composite.fsh",light),
     ("shaders/composite1.vsh",v),("shaders/composite1.fsh",cloud)])
+
+# Mirror prototype: the native depth buffer and inverse projection supply
+# view-space positions. Estimate normals using same-surface neighbors.
+# The result is a diagnostic, not a material-ID/normal buffer from Iris.
+mirror="""#version 330 core
+uniform sampler2D colortex0;
+uniform highp sampler2D depthtex0;
+uniform mat4 gbufferProjectionInverse;
+uniform float viewWidth,viewHeight;
+layout(location=0) out vec4 color;
+vec3 viewPos(vec2 uv,float d){
+ vec4 p=gbufferProjectionInverse*vec4(uv*2.0-1.0,d*2.0-1.0,1.0);
+ return p.xyz/p.w;
+}
+vec3 neighbor(vec2 uv,vec3 p){
+ float d=texture(depthtex0,uv).r;
+ if(d>=1.0)return vec3(0);
+ vec3 delta=viewPos(uv,d)-p;
+ if(abs(delta.z)>max(0.12,abs(p.z)*0.025))return vec3(0);
+ return delta;
+}
+void main(){
+ vec2 size=vec2(viewWidth,viewHeight),uv=gl_FragCoord.xy/size;
+ vec4 base=texture(colortex0,uv);
+ float d=texture(depthtex0,uv).r;
+ if(d>=1.0){color=base;return;}
+ vec3 p=viewPos(uv,d);
+ vec2 dx=vec2(1.0/viewWidth,0),dy=vec2(0,1.0/viewHeight);
+ vec3 a=neighbor(uv+dx,p),b=neighbor(uv-dx,p);
+ vec3 c=neighbor(uv+dy,p),e=neighbor(uv-dy,p);
+ if(dot(a,a)<1e-10||(dot(b,b)>1e-10&&abs(b.z)<abs(a.z)))a=-b;
+ if(dot(c,c)<1e-10||(dot(e,e)>1e-10&&abs(e.z)<abs(c.z)))c=-e;
+ vec3 n=cross(a,c);
+ if(dot(n,n)<1e-12){color=base;return;}
+ n=normalize(n);
+ color=vec4(n*0.5+0.5,1.0);
+}
+"""
+make("OptLevi-JSE-Terrain-Mirror.zip",[
+ ("shaders/final.vsh",v),("shaders/final.fsh",present),
+ ("shaders/composite.vsh",v),("shaders/composite.fsh",mirror)])

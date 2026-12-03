@@ -101,6 +101,7 @@ jobs:
             build/import-test/OptLevi-Import-Probe.zip
             build/import-test/OptLevi-JSE-Graph.zip
             build/import-test/OptLevi-JSE-Atmosphere.zip
+            build/import-test/OptLevi-JSE-Terrain-Mirror.zip
           if-no-files-found: error
 
   bsl-reference:
