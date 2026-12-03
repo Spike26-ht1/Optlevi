@@ -8,6 +8,7 @@ uniform vec3 towardLight,towardWorld;
 uniform mat4 inverseModelView;
 uniform int directional,fogEnabled,cloudsEnabled,celestialValid;
 uniform float nativeTime,lightWeight;
+uniform int raySteps;
 uniform int absoluteCameraValid;
 uniform vec3 cameraPosition;
 layout(location=0) out vec4 effect;
@@ -21,8 +22,10 @@ float traceLight(vec2 uv,float depth){
     // Trace toward the observed celestial light in view space. A hit is
     // accepted only near the visible depth surface, not arbitrarily behind it.
     // This is screen-space directional occlusion, not a light-space map.
+    int steps=raySteps;
     for(int i=1;i<=20;++i){
-        float f=float(i)/20.0;
+        if(i>steps)break;
+        float f=float(i)/float(steps);
         float distance=0.18+12.0*f*f;
         vec3 ray=receiver+towardLight*distance;
         if(ray.z>=-0.05)break;
@@ -34,7 +37,10 @@ float traceLight(vec2 uv,float depth){
         vec3 scene=restoreView(q,d);
         float gap=scene.z-ray.z;
         float thickness=0.12+0.65*f+0.004*abs(ray.z);
-        if(gap>0.035&&gap<thickness&&length(scene-receiver)>0.28)return 1.0;
+        if(gap>0.035&&gap<thickness&&length(scene-receiver)>0.28){
+            float soft=1.0-smoothstep(thickness*0.72,thickness,gap);
+            return mix(0.65,1.0,soft)*(1.0-0.22*f);
+        }
     }
     return 0.0;
 }
@@ -73,13 +79,17 @@ vec2 cloudVolume(vec3 ray,float rayLimit){
         begin=max(0.0,min(a,b));end=min(end,max(a,b));
     }
     if(end<=begin)return vec2(0.0);
-    float stepLength=(end-begin)/10.0,trans=1.0,luminance=0.0;
+    int count=raySteps<=12?6:10;
+    float stepLength=(end-begin)/float(count),trans=1.0,luminance=0.0;
     for(int i=0;i<10;++i){
+        if(i>=count)break;
         vec3 p=origin+ray*(begin+(float(i)+0.5)*stepLength);
         float d=density(p);
         float a=1.0-exp(-d*stepLength*0.22);
         float ambient=0.72;
-        float directionalLit=0.38+0.62*exp(-density(p+towardWorld*5.0)*2.8);
+        float lightDensity=d;
+        if(celestialValid!=0&&raySteps>12&&d>0.02)lightDensity=density(p+towardWorld*5.0);
+        float directionalLit=0.38+0.62*exp(-lightDensity*2.8);
         float confidence=celestialValid!=0?smoothstep(0.02,0.15,towardWorld.y)*lightWeight:0.0;
         float lit=mix(ambient,directionalLit,confidence);
         luminance+=trans*a*lit;trans*=1.0-a;
@@ -100,12 +110,9 @@ void main(){
             // Sky scattering integrates a bounded path in the atmosphere.
             // The far depth is not a physical sky distance.
             float distance=occupied?min(length(restoreView(uv,d)),120.0):60.0;
-            float stepLength=distance/8.0,optical=0.0;
-            for(int i=0;i<8;++i){
-                vec3 p=ray*(float(i)+0.5)*stepLength;
-                float rho=0.014*exp(-max(p.y,0.0)*0.055);
-                optical+=rho*stepLength;
-            }
+            // Closed-form integral of exponential density.
+            float k=max(ray.y,0.0)*0.055;
+            float optical=0.014*(k>0.0001?(1.0-exp(-k*distance))/k:distance);
             fog=min(0.72,1.0-exp(-optical));
             // Forward scattering: a bounded Henyey-Greenstein phase
             // function, integrated with the same optical depth. Ambient
@@ -115,8 +122,24 @@ void main(){
                 float mu=clamp(dot(viewRay,towardLight),-1.0,1.0);
                 const float g=0.55;
                 float phase=(1.0-g*g)/pow(max(1.0+g*g-2.0*g*mu,0.001),1.5);
-                float confidence=smoothstep(0.02,0.15,towardWorld.y)*lightWeight;
-                scattering=fog*clamp(phase/7.7,0.0,1.0)*confidence*smoothstep(0.35,0.95,mu);
+                float confidence=smoothstep(0.015,0.055,towardWorld.y)*lightWeight;
+                // Approximate visible-depth light shafts in screen space.
+                float visibility=1.0;
+                if(towardLight.z<-0.05){
+                    vec4 clip=projection*vec4(towardLight,0.0);
+                    vec2 sun=clip.xy/clip.w*0.5+0.5;
+                    if(all(greaterThan(sun,vec2(-0.25)))&&all(lessThan(sun,vec2(1.25)))){
+                        float visible=0.0,weight=0.0;
+                        for(int i=1;i<=6;++i){
+                            float f=float(i)/7.0;
+                            vec2 q=mix(uv,sun,f*0.65);
+                            if(any(lessThan(q,vec2(0)))||any(greaterThan(q,vec2(1))))continue;
+                            visible+=smoothstep(0.997,1.0,texture(sceneDepth,q).r);weight+=1.0;
+                        }
+                        if(weight>0.0)visibility=mix(0.25,1.0,visible/weight);
+                    }
+                }
+                scattering=fog*clamp(phase/7.7,0.0,1.0)*confidence*smoothstep(0.25,0.92,mu)*visibility;
             }
         }
         if(cloudsEnabled!=0&&(!occupied||absoluteCameraValid!=0)){

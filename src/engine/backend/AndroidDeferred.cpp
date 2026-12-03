@@ -36,6 +36,8 @@ struct Frame {
     deferred::LightFrame light;
     deferred::LightContinuity lightContinuity;
     std::uint64_t anchoredWorld=0;
+    nativeworld::camera::Vec anchoredEye{};
+    nativeworld::source::Clock::time_point anchoredTime{};
     nativeworld::source::Clock::time_point matchedTime{};
     nativeworld::source::FrameMatch absoluteMatch;
     nativeworld::camera::FrameCamera absoluteCamera{};
@@ -185,12 +187,25 @@ void observeClear(GLbitfield mask){
         light.cameraPosition=frame.absoluteCamera.eye;light.absoluteCameraValid=true;
         light.worldGeneration=world->world;light.dimension=world->dimension;
         journal::record("World resources","Absolute camera correlated with two distinct native subchunks; dimension="+std::to_string(light.dimension),true);
-    }else journal::record("World resources","Absolute camera unavailable; relative-only fallback",true);
-    // Do not jump back to a camera-relative slab for one unmatched
-    // frame once a world has a verified absolute anchor.
-    if(!world||frame.anchoredWorld!=world->world)frame.anchoredWorld=0;
-    if(light.absoluteCameraValid)frame.anchoredWorld=light.worldGeneration;
-    if(frame.anchoredWorld&&!light.absoluteCameraValid)config.clouds=false;
+    }
+    // Once two subchunks establish the exact native camera source, retain
+    // a fresh same-world sample through isolated missing chunk matches.
+    auto now=nativeworld::source::Clock::now();
+    if(world&&frame.anchoredWorld!=world->world)frame.anchoredWorld=0;
+    if(light.absoluteCameraValid){
+        frame.anchoredWorld=light.worldGeneration;frame.anchoredEye=light.cameraPosition;frame.anchoredTime=now;
+    }else if(light.cameraValid&&world&&world->world==frame.anchoredWorld&&world->dimension==0&&
+             now-frame.anchoredTime<std::chrono::milliseconds(750)&&
+             std::hypot(world->sample.eye[0]-frame.anchoredEye[0],world->sample.eye[1]-frame.anchoredEye[1],world->sample.eye[2]-frame.anchoredEye[2])<24.0){
+        light.cameraPosition=world->sample.eye;light.absoluteCameraValid=true;
+        light.worldGeneration=world->world;light.dimension=world->dimension;
+        frame.anchoredEye=light.cameraPosition;frame.anchoredTime=now;
+        journal::record("World resources","Same-world camera source retained across missing subchunk match",true);
+    }else{
+        journal::record("World resources","Absolute camera unavailable; world clouds skipped",true);
+    }
+    // Never swap to a camera-relative cloud slab mid-world.
+    if(!light.absoluteCameraValid)config.clouds=false;
     // A known non-Overworld dimension is not an atmospheric sky.
     if(world&&world->dimension!=0){config.fog=false;config.clouds=false;}
     frame.lightContinuity.resolve(light,world&&world->dimension==0?world->world:0,frame.light.ambiguous);

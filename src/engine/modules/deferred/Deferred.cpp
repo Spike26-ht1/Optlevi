@@ -48,7 +48,11 @@ void main(){
         float glow=fogEnabled!=0?effects.g:0.0;
         if((cloudsEnabled==0||effects.a<=0.001)&&glow<=0.001)discard;
         // Integrate celestial haze behind clouds, not over the HUD.
-        if(glow>0.0)base+=mix(nativeFog,vec3(1.0),0.35)*glow*0.30;
+        if(glow>0.0){
+            float sunset=1.0-smoothstep(0.07,0.40,celestialWorld.y);
+            vec3 shaftColor=mix(vec3(1.0,0.96,0.86),vec3(1.0,0.58,0.30),sunset);
+            base+=mix(nativeFog,shaftColor,0.65)*glow*0.70;
+        }
         float confidence=celestialValid!=0?smoothstep(0.02,0.15,celestialWorld.y)*lightWeight:0.0;
         vec3 litColor=mix(vec3(0.88,0.59,0.42),vec3(0.93,0.95,1.0),smoothstep(0.04,0.45,celestialWorld.y));
         vec3 cloudColor=mix(vec3(0.90,0.92,0.96),litColor,confidence);
@@ -60,7 +64,7 @@ void main(){
         float n=texelFetch(sceneDepth,clamp(p+o,ivec2(0),size-1),0).r;
         contact+=smoothstep(0.00025,0.015,d-n);
     }
-    float local=clamp(shadowStrength*contact,0.0,0.72);
+    float local=clamp(shadowStrength*contact*(celestialValid!=0?0.48:1.0),0.0,0.62);
     float confidence=celestialValid!=0?smoothstep(0.02,0.15,celestialWorld.y)*lightWeight:0.0;
     float directionalOcclusion=effects.r*clamp(shadowStrength*2.5,0.0,0.60)*confidence;
     vec3 shaded=base*(1.0-max(local,directionalOcclusion));
@@ -76,7 +80,9 @@ void main(){
             const float g=0.55;
             float phase=(1.0-g*g)/pow(max(1.0+g*g-2.0*g*mu,0.001),1.5);
             float scatter=effects.g*clamp(phase/7.7,0.0,1.0)*confidence*smoothstep(0.35,0.95,mu);
-            shaded+=mix(nativeFog,vec3(1.0),0.35)*scatter*0.30;
+            float sunset=1.0-smoothstep(0.07,0.40,celestialWorld.y);
+            vec3 shaftColor=mix(vec3(1.0,0.96,0.86),vec3(1.0,0.58,0.30),sunset);
+            shaded+=mix(nativeFog,shaftColor,0.65)*scatter*0.45;
         }
     }
     if(cloudsEnabled!=0&&effects.a>0.0){
@@ -242,6 +248,7 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
         glUniformMatrix4fv(glGetUniformLocation(effectsProgram_,"inverseModelView"),1,GL_FALSE,light->inverseModelView.data());
         glUniform3fv(glGetUniformLocation(effectsProgram_,"towardWorld"),1,light->towardWorld.data());
         glUniform1i(glGetUniformLocation(effectsProgram_,"directional"),directional);
+        glUniform1i(glGetUniformLocation(effectsProgram_,"raySteps"),quality==1?12:20);
         glUniform1i(glGetUniformLocation(effectsProgram_,"celestialValid"),light->valid);
         glUniform1i(glGetUniformLocation(effectsProgram_,"fogEnabled"),fog);
         glUniform1i(glGetUniformLocation(effectsProgram_,"cloudsEnabled"),clouds);

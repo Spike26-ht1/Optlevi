@@ -54,7 +54,13 @@ inline bool update(void* client,bool a,bool b){
        !read(state,0,pos.data(),sizeof(pos))||
        !source::validEye({pos[0],pos[1],pos[2]})||
        std::hypot(eye[0]-pos[0],eye[1]-pos[1],eye[2]-pos[2])>128.0){
-        invalidate();return result;
+        // Failed transient reads are not proof of a dimension transition.
+        // Invalidate a known identity change; otherwise let the sample expire.
+        std::lock_guard lock(mu);
+        if((level&&level!=levelIdentity)||(dimension&&dimension!=dimensionIdentity)){
+            ++generation;levelIdentity=dimensionIdentity=0;current={};
+        }
+        return result;
     }
     std::lock_guard lock(mu);
     if(level!=levelIdentity||dimension!=dimensionIdentity){
@@ -66,7 +72,7 @@ inline bool update(void* client,bool a,bool b){
 inline std::optional<Observation> latest(){
     std::lock_guard lock(mu);
     auto now=source::Clock::now();
-    if(!current.world||now<current.sample.time||now-current.sample.time>std::chrono::milliseconds(150))return {};
+    if(!current.world||now<current.sample.time||now-current.sample.time>std::chrono::milliseconds(250))return {};
     return current;
 }
 inline void install(){
