@@ -31,7 +31,7 @@ def main():
 namespace modmenu::android::entry {
 namespace {
 constexpr char kModuleId[] = "optlevi";
-bool gModule = false;
+bool gModule = false, gMods = false, gShaders = false;
 }
 
 void openButtonLayout() {
@@ -53,10 +53,31 @@ void install() {
             if (!enabled) closeMenu();
         })
         .registerModule();
+    // Actual launcher-owned controls, not invisible coordinate hitboxes.
+    gMods = pl::modmenu::ButtonBuilder("optlevi.mods", "OptLevi Mods")
+        .moduleId(kModuleId).modId(modId).label("MOD")
+        .behavior(pl::modmenu::ButtonBehavior::Click)
+        .stylePreset(pl::modmenu::ButtonStylePreset::Keycap)
+        .onEvent([](std::string_view, pl::modmenu::ButtonEvent event, float) {
+            if (event == pl::modmenu::ButtonEvent::Click) toggleMenu();
+        }).registerButton();
+    gShaders = pl::modmenu::ButtonBuilder("optlevi.shaders", "OptLevi Shaders")
+        .moduleId(kModuleId).modId(modId).label("Shaders")
+        .behavior(pl::modmenu::ButtonBehavior::Click)
+        .stylePreset(pl::modmenu::ButtonStylePreset::Keycap)
+        .onEvent([](std::string_view, pl::modmenu::ButtonEvent event, float) {
+            if (event == pl::modmenu::ButtonEvent::Click) {
+                state().shaderOpenRequested.store(true);
+                openMenu();
+            }
+        }).registerButton();
     log().info("OptLevi native module {}", gModule ? "registered" : "FAILED");
 }
 
 void uninstall() {
+    if (gMods) pl::modmenu::unregisterButton("optlevi.mods");
+    if (gShaders) pl::modmenu::unregisterButton("optlevi.shaders");
+    gMods=gShaders=false;
     if (gModule) pl::modmenu::unregisterModule(kModuleId);
     gModule = false;
 }
@@ -108,7 +129,7 @@ void resetButtonLayout() { android::entry::resetButtonLayout(); }
          '    if (gState.view == View::List) {\n        if (placeRight("##done_mods", tr("done"), ore::Variant::Primary, false)) requestClose("Done");\n#ifdef _WIN32'),
     ]:
         replace_once(menu, old, new)
-    print("Removed launcher floating button and applied OptLevi Fabric-like menu styling")
+    print("Registered real launcher buttons and applied OptLevi Fabric-like menu styling")
 
 if __name__ == "__main__":
     main()

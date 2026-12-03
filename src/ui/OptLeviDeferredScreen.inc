@@ -155,7 +155,7 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
         if(pending.enabled&&chosenPack&&!chosenPack->executable()){
             feedback=chosenPack->reason;showError=true;return false;
         }
-        backend::applyPack(pending,chosenPack);return true;
+        backend::applyPack(pending,pending.enabled?chosenPack:std::shared_ptr<const optlevi::engine::shaderpack::Pack>{});return true;
     };
     if(btn("Cancel",left,footer,bw)){if(importing)importing=false;else{pending=applied;initialized=false;gOptDeferredVisible=false;}}
     if(btn("Apply",left+bw+gap,footer,bw)&&!importing)applyChoice();

@@ -2,12 +2,12 @@
   "format_version": 2,
   "header": {
     "name": "OptLevi Levi API",
-    "description": "OptLevi Android Iris-style shader browser and experimental single-pass Java final shader support",
+    "description": "OptLevi native shader manager resources; launcher SDK controls handle clicks",
     "uuid": "01f12b79-38e4-4e68-b6cd-6f6db1ecc1c0",
     "version": [
       0,
-      13,
-      0
+      14,
+      5
     ],
     "min_engine_version": [
       1,
@@ -21,8 +21,8 @@
       "uuid": "b3c15d6d-fdab-4bcd-a974-08b90d1d6eed",
       "version": [
         0,
-        13,
-        0
+        14,
+        5
       ]
     }
   ]
