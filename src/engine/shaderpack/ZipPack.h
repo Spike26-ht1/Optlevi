@@ -68,7 +68,17 @@ inline std::shared_ptr<const Pack> inspectZip(std::filesystem::path const& path)
             root=std::move(candidate);found=true;
         }
     }
-    if(!found||!entries.count(root+"final.fsh"))return fail("Requires shaders/final.vsh and final.fsh");
+    if(!found||!entries.count(root+"final.fsh")){
+        // Iris packs can use dimension-specific entrypoints or different
+        // passes. Recognize them without claiming execution compatibility.
+        for(auto const& [name,item]:entries){
+            (void)item;
+            if(name.find("shaders/")!=name.npos&&
+               (suffix(name,".vsh")||suffix(name,".fsh")||suffix(name,"shaders.properties")))
+                return fail("Java shader pack detected; its stage layout is not supported yet");
+        }
+        return fail("No supported Java shader stages found");
+    }
     for(auto const& [name,item]:entries){
         (void)item;
         // Reject additional stage programs, including dimension overrides.

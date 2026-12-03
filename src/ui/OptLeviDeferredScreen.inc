@@ -131,7 +131,7 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
         }else if(currentPage==Page::Atmosphere){
             ImGui::Checkbox("Volumetric fog (experimental)",&pending.fog);
             ImGui::Checkbox("Cumulus volume (experimental)",&pending.clouds);
-            ImGui::TextWrapped("Requires observed camera and fog color/time. Celestial direction adds forward scattering and cloud lighting; ambient atmosphere remains without it. Clouds use a fixed Y=128–152 slab when absolute camera is verified; otherwise the relative fallback is experimental. Both off by default.");
+            ImGui::TextWrapped("Requires observed camera and fog color/time. Celestial direction adds forward scattering and cloud lighting; ambient atmosphere remains without it. Clouds use a fixed Y=128–152 world slab. If the verified camera source is unavailable, clouds are skipped rather than moved. Both off by default.");
         }else if(currentPage==Page::Advanced){
             if(ImGui::Button("Reset to defaults",{-1,34*u})){
                 auto enabled=pending.enabled;pending=DeferredSettings{};pending.enabled=enabled;feedback="Defaults staged.";

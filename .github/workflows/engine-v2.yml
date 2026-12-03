@@ -53,7 +53,12 @@ jobs:
         with:
           packages: platform-tools
       - name: Install NDK
-        run: sdkmanager --install "ndk;28.2.13676358"
+        run: |
+          for attempt in 1 2 3; do
+            sdkmanager --install "ndk;28.2.13676358" && exit 0
+            sleep 5
+          done
+          exit 1
       - name: Stage OptLevi v2 with only the Deferred module
         run: |
           python3 scripts/prepare-optlevi.py
@@ -84,8 +89,8 @@ jobs:
           python3 scripts/package-optlevi.py --high-res-icon assets/optlevi-original-200.png
       - uses: actions/upload-artifact@v4
         with:
-          name: OptLevi-0.14.4-Deferred-arm64-v8a
-          path: build/OptLevi-0.14.4-Deferred-arm64-v8a.levipack
+          name: OptLevi-0.14.5-Deferred-arm64-v8a
+          path: build/OptLevi-0.14.5-Deferred-arm64-v8a.levipack
           if-no-files-found: error
       - name: Create original portable test ZIP
         run: python3 scripts/test-engine-v2-zip.py build/import-test
