@@ -168,3 +168,28 @@ void main(){
 make("OptLevi-JSE-Terrain-Mirror.zip",[
  ("shaders/final.vsh",v),("shaders/final.fsh",present),
  ("shaders/composite.vsh",v),("shaders/composite.fsh",mirror)])
+
+mirrorAbi="""#version 130
+uniform sampler2D optleviViewNormal,optleviNativeColor;
+uniform float viewWidth,viewHeight;
+out vec4 color;
+void main(){
+ vec2 uv=gl_FragCoord.xy/vec2(viewWidth,viewHeight);
+ vec4 n=texture(optleviViewNormal,uv),base=texture(optleviNativeColor,uv);
+ color=n.a>0.5?vec4(n.rgb,1.0):base;
+}
+"""
+mirrorCombine="""#version 330 core
+uniform sampler2D colortex0,optleviNativeColor,optleviViewNormal;
+uniform float viewWidth,viewHeight;
+layout(location=0) out vec4 color;
+void main(){
+ vec2 uv=gl_FragCoord.xy/vec2(viewWidth,viewHeight);
+ vec4 n=texture(optleviViewNormal,uv),base=texture(optleviNativeColor,uv),prev=texture(colortex0,uv);
+ color=n.a>0.5?vec4(prev.r,base.g,prev.b,1.0):base;
+}
+"""
+make("OptLevi-JSE-Mirror-ABI.zip",[
+ ("shaders/final.vsh",v),("shaders/final.fsh",present),
+ ("shaders/deferred.vsh",v.replace("#version 330 core","#version 130")),("shaders/deferred.fsh",mirrorAbi),
+ ("shaders/composite.vsh",v),("shaders/composite.fsh",mirrorCombine)])

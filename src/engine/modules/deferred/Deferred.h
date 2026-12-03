@@ -14,6 +14,9 @@ class Renderer {
     shaderpack::FinalPass javaFinal_;
     std::vector<std::unique_ptr<shaderpack::FinalPass>> composites_;
     GLuint pingFbo_[2]{},pingColor_[2]{};
+    GLuint mirrorProgram_=0,mirrorFbo_=0,mirrorNormal_=0;
+    int mirrorW_=0,mirrorH_=0;
+    bool prepareMirror(int w,int h,std::string& error);
     int pingW_=0,pingH_=0;
     bool preparePing(int w,int h,std::string& error);
     std::shared_ptr<const shaderpack::Pack> finalSource_;

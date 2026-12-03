@@ -106,16 +106,17 @@ inline std::shared_ptr<const Pack> inspectZip(std::filesystem::path const& path)
         if(!suffix(leaf,".vsh")&&!suffix(leaf,".fsh"))continue;
         auto base=leaf.substr(0,leaf.size()-4);
         if(base=="final")continue;
-        if(base.rfind("composite",0)!=0)return fail("Unsupported geometry or deferred stage");
-        auto number=base.substr(9);
+        const bool deferred=base.rfind("deferred",0)==0;
+        if(!deferred&&base.rfind("composite",0)!=0)return fail("Unsupported geometry or deferred stage");
+        auto number=base.substr(deferred?8:9);
         if(!number.empty()&&(number.size()>2||number[0]=='0'||number.find_first_not_of("0123456789")!=number.npos))
             return fail("Unsupported composite name");
         if(!entries.count(root+base+".vsh")||!entries.count(root+base+".fsh"))
             return fail("Unpaired composite program");
         if(suffix(leaf,".vsh"))stages.push_back(base);
     }
-    if(stages.size()>8)return fail("JSE supports at most eight composite passes");
-    auto ordinal=[](std::string const& s){return s=="composite"?0:std::stoi(s.substr(9));};
+    if(stages.size()>8)return fail("JSE supports at most eight deferred/composite passes");
+    auto ordinal=[](std::string const& s){bool d=s.rfind("deferred",0)==0;auto n=s.substr(d?8:9);return (d?0:100)+(n.empty()?0:std::stoi(n));};
     std::sort(stages.begin(),stages.end(),[&](auto const& a,auto const& b){return ordinal(a)<ordinal(b);});
     auto extract=[&](Entry const& a,std::string& output){
         if(!a.plain||a.plain>256*1024||a.packed>1024*1024||(a.flags&1)||

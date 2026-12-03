@@ -18,7 +18,8 @@ inline Result translate(std::string_view desktop) {
     auto first=desktop.substr(0,end);
     if(!first.empty()&&first.back()=='\r')first.remove_suffix(1);
     const bool native=first=="#version 300 es";
-    if(first!=version&&!native) return {{}, "Expected portable GLSL 330 core or GLSL ES 300"};
+    const bool portableLegacy=first=="#version 130"||first=="#version 140"||first=="#version 150"||first=="#version 150 core";
+    if(first!=version&&!native&&!portableLegacy) return {{}, "Expected portable GLSL 130-150, 330 core or GLSL ES 300"};
     // Existing ESSL is accepted directly, not converted twice.
     auto body=desktop.substr(end+1);
     // Reject additional preprocessor version/extension directives. This

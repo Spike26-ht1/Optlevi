@@ -89,8 +89,8 @@ jobs:
           python3 scripts/package-optlevi.py --high-res-icon assets/optlevi-original-200.png
       - uses: actions/upload-artifact@v4
         with:
-          name: OptLevi-0.15.1-JSE-alpha2-arm64-v8a
-          path: build/OptLevi-0.15.1-JSE-alpha2-arm64-v8a.levipack
+          name: OptLevi-0.15.2-JSE-alpha3-arm64-v8a
+          path: build/OptLevi-0.15.2-JSE-alpha3-arm64-v8a.levipack
           if-no-files-found: error
       - name: Create original portable test ZIPs
         run: python3 scripts/test-engine-v2-zip.py build/import-test
@@ -102,6 +102,7 @@ jobs:
             build/import-test/OptLevi-JSE-Graph.zip
             build/import-test/OptLevi-JSE-Atmosphere.zip
             build/import-test/OptLevi-JSE-Terrain-Mirror.zip
+            build/import-test/OptLevi-JSE-Mirror-ABI.zip
           if-no-files-found: error
 
   bsl-reference:

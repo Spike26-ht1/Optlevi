@@ -1,5 +1,6 @@
 #include "Deferred.h"
 #include "Atmosphere.h"
+#include "TerrainMirror.h"
 #include "../../compiler/Program.h"
 #include <array>
 #include <algorithm>
@@ -95,7 +96,7 @@ void main(){
 )GLSL";
 struct State {
     GLint read=0,draw=0,readBuffer=0,program=0,vao=0,active=0,unpack=0,depthFunc=0;
-    GLint viewport[4]{},tex[3]{},sampler[3]{};
+    GLint viewport[4]{},tex[4]{},sampler[4]{};
     GLfloat range[2]{};
     GLboolean mask[4]{},depthMask=0;
     const std::array<GLenum,7> caps{GL_SCISSOR_TEST,GL_BLEND,GL_DEPTH_TEST,GL_CULL_FACE,GL_STENCIL_TEST,GL_RASTERIZER_DISCARD,GL_POLYGON_OFFSET_FILL};
@@ -108,7 +109,7 @@ struct State {
         glGetIntegerv(GL_VIEWPORT,viewport);glGetFloatv(GL_DEPTH_RANGE,range);
         glGetBooleanv(GL_COLOR_WRITEMASK,mask);glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask);
         for(unsigned i=0;i<caps.size();++i)enabled[i]=glIsEnabled(caps[i]);
-        for(unsigned i=0;i<3;++i){glActiveTexture(GL_TEXTURE0+i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex[i]);glGetIntegerv(GL_SAMPLER_BINDING,&sampler[i]);}
+        for(unsigned i=0;i<4;++i){glActiveTexture(GL_TEXTURE0+i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex[i]);glGetIntegerv(GL_SAMPLER_BINDING,&sampler[i]);}
         glActiveTexture(active);
     }
     ~State(){
@@ -117,13 +118,16 @@ struct State {
         glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);glDepthFunc(depthFunc);glDepthRangef(range[0],range[1]);
         glDepthMask(depthMask);glColorMask(mask[0],mask[1],mask[2],mask[3]);
         for(unsigned i=0;i<caps.size();++i){if(enabled[i])glEnable(caps[i]);else glDisable(caps[i]);}
-        for(unsigned i=0;i<3;++i){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,tex[i]);glBindSampler(i,sampler[i]);}
+        for(unsigned i=0;i<4;++i){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,tex[i]);glBindSampler(i,sampler[i]);}
         glActiveTexture(active);
     }
 };
 }
-void Renderer::abandon(){for(auto& p:composites_)p->abandon();composites_.clear();pingFbo_[0]=pingFbo_[1]=pingColor_[0]=pingColor_[1]=0;pingW_=pingH_=0;javaFinal_.abandon();finalSource_.reset();finalFailure_.clear();finalAttempted_=false;program_=vao_=fbo_=color_=depth_=effectsProgram_=effectsFbo_=effects_=0;width_=height_=stencil_=effectsW_=effectsH_=0;}
+void Renderer::abandon(){mirrorProgram_=mirrorFbo_=mirrorNormal_=0;mirrorW_=mirrorH_=0;for(auto& p:composites_)p->abandon();composites_.clear();pingFbo_[0]=pingFbo_[1]=pingColor_[0]=pingColor_[1]=0;pingW_=pingH_=0;javaFinal_.abandon();finalSource_.reset();finalFailure_.clear();finalAttempted_=false;program_=vao_=fbo_=color_=depth_=effectsProgram_=effectsFbo_=effects_=0;width_=height_=stencil_=effectsW_=effectsH_=0;}
 void Renderer::release(){
+    if(mirrorProgram_)glDeleteProgram(mirrorProgram_);
+    if(mirrorFbo_)glDeleteFramebuffers(1,&mirrorFbo_);
+    if(mirrorNormal_)glDeleteTextures(1,&mirrorNormal_);
     javaFinal_.release();
     for(auto& p:composites_)p->release();
     glDeleteFramebuffers(2,pingFbo_);glDeleteTextures(2,pingColor_);
@@ -186,6 +190,23 @@ bool Renderer::prepareEffects(int w,int h,std::string& error){
     }
     effectsW_=w;effectsH_=h;return true;
 }
+bool Renderer::prepareMirror(int w,int h,std::string& error){
+    if(!mirrorProgram_){mirrorProgram_=compiler::link(vertex,mirrorFragment,error);if(!mirrorProgram_)return false;}
+    if(!mirrorFbo_)glGenFramebuffers(1,&mirrorFbo_);
+    if(!mirrorNormal_)glGenTextures(1,&mirrorNormal_);
+    if(!mirrorFbo_||!mirrorNormal_){error="Terrain mirror allocation failed";return false;}
+    if(mirrorW_==w&&mirrorH_==h)return true;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);glActiveTexture(GL_TEXTURE2);glBindSampler(2,0);
+    glBindTexture(GL_TEXTURE_2D,mirrorNormal_);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glBindFramebuffer(GL_FRAMEBUFFER,mirrorFbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,mirrorNormal_,0);
+    GLenum route=GL_COLOR_ATTACHMENT0;glDrawBuffers(1,&route);glReadBuffer(route);
+    if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE||glGetError()!=GL_NO_ERROR){error="Terrain mirror target unavailable";return false;}
+    mirrorW_=w;mirrorH_=h;return true;
+}
 bool Renderer::preparePing(int w,int h,std::string& error){
     if(pingW_==w&&pingH_==h&&pingColor_[0]&&pingColor_[1])return true;
     if(!pingColor_[0]){glGenTextures(2,pingColor_);glGenFramebuffers(2,pingFbo_);}
@@ -233,6 +254,7 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     if(active||conservative||(feedback&&!paused)){error="Native query/feedback active; skipped";return false;}
     State state;
     if(!prepare(w,h,stencilBits,error))return false;
+    bool mirrorNeeded=false;
     if(javaProbe){
         if(finalSource_!=pack){
             javaFinal_.release();for(auto& p:composites_)p->release();composites_.clear();
@@ -259,6 +281,9 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
         if(!javaFinal_.ready()){error=finalFailure_;return false;}
         if(!javaFinal_.validate(w,h,light,error))return false;
         for(auto const& p:composites_)if(!p->validate(w,h,light,error))return false;
+        mirrorNeeded=javaFinal_.needsMirror();
+        for(auto const& pass:composites_)mirrorNeeded|=pass->needsMirror();
+        if(mirrorNeeded&&!prepareMirror(w,h,error))return false;
         if(!composites_.empty()&&!preparePing(w,h,error))return false;
     }
     if(reduced&&!prepareEffects((w+scale-1)/scale,(h+scale-1)/scale,error))return false;
@@ -276,6 +301,20 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     // quantized depth with GL_EQUAL is unnecessary and can reject all pixels.
     glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);
     glBindVertexArray(vao_);
+    if(mirrorNeeded){
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,mirrorFbo_);glViewport(0,0,w,h);
+        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        glActiveTexture(GL_TEXTURE1);glBindSampler(1,0);glBindTexture(GL_TEXTURE_2D,depth_);
+        glUseProgram(mirrorProgram_);
+        glUniform1i(glGetUniformLocation(mirrorProgram_,"sceneDepth"),1);
+        glUniformMatrix4fv(glGetUniformLocation(mirrorProgram_,"inverseProjection"),1,GL_FALSE,light->inverseProjection.data());
+        glDrawArrays(GL_TRIANGLES,0,3);
+        if(glGetError()!=GL_NO_ERROR){error="Terrain mirror draw failed";return false;}
+    }
+    if(javaProbe){
+        glActiveTexture(GL_TEXTURE2);glBindSampler(2,0);glBindTexture(GL_TEXTURE_2D,mirrorNeeded?mirrorNormal_:0);
+        glActiveTexture(GL_TEXTURE3);glBindSampler(3,0);glBindTexture(GL_TEXTURE_2D,color_);
+    }
     if(reduced){
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,effectsFbo_);
         glViewport(0,0,effectsW_,effectsH_);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);

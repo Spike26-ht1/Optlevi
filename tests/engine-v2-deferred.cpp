@@ -234,5 +234,18 @@ void main(){color=vec4(fract(cameraPosition),1);}
     assert(pixel(2,2)==sky);
     castScene();assert(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&absent,0,false,false,mirror)&&image()==beforeImport);
     std::cout<<"JSE terrain mirror: reconstructed visible plane normal; sky preserved; missing projection rejected\n";
+    auto abi=pack::inspectZip(root/"OptLevi-JSE-Mirror-ABI.zip");
+    assert(abi->executable()&&abi->composite.size()==2&&abi->composite[0].name=="deferred");
+    GLuint previousTexture=0;glGenTextures(1,&previousTexture);
+    glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_2D,previousTexture);
+    castScene();auto originalPlane=pixel(16,32);
+    assert(r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&direct,0,false,false,abi));
+    auto translated=pixel(16,32);
+    assert(std::abs(int(translated[0])-128)<=2&&translated[1]==originalPlane[1]&&translated[2]>=253);
+    assert(pixel(2,2)==sky);
+    GLint restored=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&restored);assert(GLuint(restored)==previousTexture);
+    glBindTexture(GL_TEXTURE_2D,0);glDeleteTextures(1,&previousTexture);glActiveTexture(GL_TEXTURE0);
+    castScene();assert(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&absent,0,false,false,abi)&&image()==beforeImport);
+    std::cout<<"JSE mirror ABI: real GLSL 130 deferred + composite; native color and normal; sky and state preserved; missing camera rejected\n";
     r.release();eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
 }
