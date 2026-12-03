@@ -20,5 +20,8 @@ struct FrameResources {
     bool absoluteCameraValid=false;
     float lightWeight=1.f;
     bool lightHeld=false;
+    // JSE clock: measured monotonic rendered-frame time, not Minecraft day ticks.
+    float frameTime=0.f,frameTimeCounter=0.f;
+    bool frameClockValid=false;
 };
 }

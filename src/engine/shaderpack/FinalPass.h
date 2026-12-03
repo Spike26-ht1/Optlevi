@@ -10,7 +10,7 @@ namespace optlevi::engine::shaderpack {
 // uniform is manufactured. This class does not own the framebuffer or
 // textures; the caller owns their lifetime and restores the GL state.
 class FinalPass {
-    enum class Kind { Color,Depth,Width,Height,Aspect,Projection,InverseProjection,View,InverseView,Camera };
+    enum class Kind { Color,Depth,Width,Height,Aspect,Projection,InverseProjection,View,InverseView,Camera,Fog,FrameTime,FrameTimeCounter,ObservedLight };
     struct Binding { GLint location;Kind kind; };
     GLuint program_=0;
     std::vector<Binding> bindings_;
@@ -42,7 +42,12 @@ public:
             {"gbufferProjectionInverse",GL_FLOAT_MAT4,Kind::InverseProjection},
             {"gbufferModelView",GL_FLOAT_MAT4,Kind::View},
             {"gbufferModelViewInverse",GL_FLOAT_MAT4,Kind::InverseView},
-            {"cameraPosition",GL_FLOAT_VEC3,Kind::Camera}
+            {"cameraPosition",GL_FLOAT_VEC3,Kind::Camera},
+            {"fogColor",GL_FLOAT_VEC3,Kind::Fog},
+            {"frameTime",GL_FLOAT,Kind::FrameTime},
+            {"frameTimeCounter",GL_FLOAT,Kind::FrameTimeCounter},
+            // Explicit OptLevi extension: not a guessed Iris sun/moon identity.
+            {"optleviLightDirection",GL_FLOAT_VEC3,Kind::ObservedLight}
         };
         std::vector<Binding> next;
         for(GLint i=0;i<count;++i){
@@ -71,6 +76,14 @@ public:
                     for(double x:r->cameraPosition)if(!std::isfinite(x)||std::abs(x)>30000.0){
                         error="Final cameraPosition wrapping is not implemented outside the supported coordinate range";return false;
                     }break;
+                case Kind::Fog:
+                    if(!r||!r->fogValid){error="JSE requires observed native fogColor";return false;}break;
+                case Kind::FrameTime:case Kind::FrameTimeCounter:
+                    if(!r||!r->frameClockValid||!std::isfinite(r->frameTime)||!std::isfinite(r->frameTimeCounter)){
+                        error="JSE requires measured frame clock";return false;
+                    }break;
+                case Kind::ObservedLight:
+                    if(!r||!r->valid){error="JSE requires observed celestial direction";return false;}break;
                 default:break;
             }
         }
@@ -90,6 +103,10 @@ public:
             case Kind::View:glUniformMatrix4fv(b.location,1,GL_FALSE,r->modelView.data());break;
             case Kind::InverseView:glUniformMatrix4fv(b.location,1,GL_FALSE,r->inverseModelView.data());break;
             case Kind::Camera:glUniform3f(b.location,float(r->cameraPosition[0]),float(r->cameraPosition[1]),float(r->cameraPosition[2]));break;
+            case Kind::Fog:glUniform3fv(b.location,1,r->fogColor.data());break;
+            case Kind::FrameTime:glUniform1f(b.location,r->frameTime);break;
+            case Kind::FrameTimeCounter:glUniform1f(b.location,r->frameTimeCounter);break;
+            case Kind::ObservedLight:glUniform3fv(b.location,1,r->towardView.data());break;
         }
         return true;
     }

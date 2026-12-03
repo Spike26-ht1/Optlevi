@@ -34,10 +34,10 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
     };
     auto name=[](Mode m){switch(m){
         case Mode::Proof:return "World proof";case Mode::Contact:return "Directional shadows";
-        case Mode::Water:return "Water motion";case Mode::Combined:return "Shadows + water";case Mode::JavaProbe:return "Java final probe";
+        case Mode::Water:return "Water motion";case Mode::Combined:return "Shadows + water";case Mode::JavaProbe:return "JSE experimental";
         default:return "Off";
     }};
-    const char* heading=page==Page::Packs?"Shader Packs":page==Page::Settings?"Shader Pack Settings":
+    const char* heading=page==Page::Packs?"Shader Packs — JSE":page==Page::Settings?"Shader Pack Settings":
         page==Page::Profile?"Profile":page==Page::Water?"Water":page==Page::Shadows?"Shadows":page==Page::Atmosphere?"Atmosphere":"Advanced";
     centered(heading,12*u);
     const float gap=6*u,w=right-left,top=42*u,bodyBottom=footer-10*u;
@@ -153,7 +153,7 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
     const float bw=(w-2*gap)/3;
     auto applyChoice=[&](){
         if(pending.enabled&&chosenPack&&!chosenPack->executable()){
-            feedback=chosenPack->reason;showError=true;return false;
+            feedback=chosenPack->reason+"\n"+chosenPack->inventory;showError=true;return false;
         }
         backend::applyPack(pending,pending.enabled?chosenPack:std::shared_ptr<const optlevi::engine::shaderpack::Pack>{});return true;
     };

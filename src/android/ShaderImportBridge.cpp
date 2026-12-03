@@ -130,7 +130,8 @@ static void importOnWorker(fs::path staging,std::string name,bool removeSource=t
                     } else {
                         auto pack=optlevi::engine::shaderpack::inspectZip(target);
                         publish(pack);
-                        report(true,"Imported "+pack->name+(pack->executable()?" — ready for final-stage validation":" — "+pack->reason));
+                        report(true,"Imported "+pack->name+(pack->executable()?" — ready for JSE validation":" — "+pack->reason));
+                        shaderdiagnostics::record("JSE inventory",pack->name+" "+pack->inventory);
                     }
                 }
             }

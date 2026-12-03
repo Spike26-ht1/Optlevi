@@ -56,6 +56,8 @@ struct Frame {
     unsigned frameNumber=0,waterAttempts=0,waterDraws=0,waterRejected=0,waterInstanced=0;
     std::chrono::steady_clock::time_point lastWaterTime{};
     float waterPhase=0.f;
+    float frameTime=0.f,frameTimeCounter=0.f;
+    bool frameClockValid=false;
     unsigned attempts=0,programCount=0;
     std::array<GLuint,48> programs{};
 };
@@ -180,6 +182,7 @@ void observeClear(GLbitfield mask){
     if(!frame.gate.takeDepthClear()||!config.postprocess())return;
     std::string error;
     auto light=frame.light.light();
+    light.frameTime=frame.frameTime;light.frameTimeCounter=frame.frameTimeCounter;light.frameClockValid=frame.frameClockValid;
     auto world=nativeworld::latest();
     if(frame.absoluteValid&&world&&world->world==frame.matchedWorld&&
        world->dimension==frame.matchedDimension&&
@@ -217,13 +220,14 @@ void observeClear(GLbitfield mask){
             "Unavailable; contact fallback, ambient atmosphere if inputs valid (camera="+std::to_string(frame.light.camera)+
             " celestial="+std::to_string(frame.light.celestial)+" ambiguous="+std::to_string(frame.light.ambiguous)+")",true);
     }
-    if(frame.renderer.apply(frame.width,frame.height,config.mode(),error,&frame.coverage,config.shadowStrength(),&light,config.quality,config.fog,config.clouds,pack))
+    if(frame.renderer.apply(frame.width,frame.height,config.mode(),error,&frame.coverage,config.shadowStrength(),&light,config.quality,config.fog,config.clouds,pack)){
+        if(config.mode()==Mode::JavaProbe&&pack)journal::record("JSE","Executed "+pack->name+" composite="+std::to_string(pack->composite.size())+" final=1",true);
         report("Deferred effects submitted: javaFinalProbe="+std::to_string(config.mode()==Mode::JavaProbe)+
             " directional="+std::to_string(light.valid&&deferred::shadowEnabled(config.mode())&&config.mode()!=Mode::Proof)+
             " scale="+std::to_string(config.quality==1?4:config.quality==2?1:2)+
             " fog="+std::to_string(config.atmosphere()&&config.fog&&light.cameraValid&&light.fogValid)+
             " clouds="+std::to_string(config.atmosphere()&&config.clouds&&light.cameraValid&&light.timeValid));
-    else report("Candidate pre-clear rejected: "+error);
+    }else report("Candidate pre-clear rejected: "+error);
 }
 void observeWater(GLenum primitive,GLsizei count,GLenum type,const void* offset,GLsizei instances){
     auto config=settings();
@@ -382,6 +386,9 @@ void gameSwap(EGLDisplay display,EGLSurface surface){
     if(frame.lastWaterTime!=std::chrono::steady_clock::time_point{}){
         const float elapsed=std::chrono::duration<float>(now-frame.lastWaterTime).count();
         frame.waterPhase+=std::min(elapsed,0.1f)*settings().waterSpeed();
+        frame.frameTime=std::max(0.f,elapsed);
+        frame.frameTimeCounter=std::fmod(frame.frameTimeCounter+frame.frameTime,3600.f);
+        frame.frameClockValid=true;
     }
     frame.lastWaterTime=now;
     if(!settings().postprocess()){
