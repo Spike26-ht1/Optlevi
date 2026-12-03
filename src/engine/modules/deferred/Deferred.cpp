@@ -122,9 +122,11 @@ struct State {
     }
 };
 }
-void Renderer::abandon(){javaFinal_.abandon();finalSource_.reset();finalFailure_.clear();finalAttempted_=false;program_=vao_=fbo_=color_=depth_=effectsProgram_=effectsFbo_=effects_=0;width_=height_=stencil_=effectsW_=effectsH_=0;}
+void Renderer::abandon(){for(auto& p:composites_)p->abandon();composites_.clear();pingFbo_[0]=pingFbo_[1]=pingColor_[0]=pingColor_[1]=0;pingW_=pingH_=0;javaFinal_.abandon();finalSource_.reset();finalFailure_.clear();finalAttempted_=false;program_=vao_=fbo_=color_=depth_=effectsProgram_=effectsFbo_=effects_=0;width_=height_=stencil_=effectsW_=effectsH_=0;}
 void Renderer::release(){
     javaFinal_.release();
+    for(auto& p:composites_)p->release();
+    glDeleteFramebuffers(2,pingFbo_);glDeleteTextures(2,pingColor_);
     if(program_)glDeleteProgram(program_);
     if(effectsProgram_)glDeleteProgram(effectsProgram_);
     if(effectsFbo_)glDeleteFramebuffers(1,&effectsFbo_);
@@ -184,6 +186,27 @@ bool Renderer::prepareEffects(int w,int h,std::string& error){
     }
     effectsW_=w;effectsH_=h;return true;
 }
+bool Renderer::preparePing(int w,int h,std::string& error){
+    if(pingW_==w&&pingH_==h&&pingColor_[0]&&pingColor_[1])return true;
+    if(!pingColor_[0]){glGenTextures(2,pingColor_);glGenFramebuffers(2,pingFbo_);}
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
+    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
+    for(int i=0;i<2;++i){
+        glBindTexture(GL_TEXTURE_2D,pingColor_[i]);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER,pingFbo_[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,pingColor_[i],0);
+        GLenum route=GL_COLOR_ATTACHMENT0;glDrawBuffers(1,&route);glReadBuffer(route);
+        if(!pingColor_[i]||!pingFbo_[i]||glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE||glGetError()!=GL_NO_ERROR){
+            error="JSE ping-pong target unavailable";return false;
+        }
+    }
+    pingW_=w;pingH_=h;return true;
+}
 bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,float strength,DirectionalLight const* light,unsigned quality,bool fog,bool clouds,std::shared_ptr<const shaderpack::Pack> pack){
     error.clear();
     const bool javaProbe=mode==Mode::JavaProbe;
@@ -211,7 +234,10 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     State state;
     if(!prepare(w,h,stencilBits,error))return false;
     if(javaProbe){
-        if(finalSource_!=pack){javaFinal_.release();finalSource_=pack;finalAttempted_=false;finalFailure_.clear();}
+        if(finalSource_!=pack){
+            javaFinal_.release();for(auto& p:composites_)p->release();composites_.clear();
+            finalSource_=pack;finalAttempted_=false;finalFailure_.clear();
+        }
         if(!finalAttempted_){
             finalAttempted_=true;
             if(pack&&!pack->executable())finalFailure_=pack->reason;
@@ -220,7 +246,20 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
                 if(finalFailure_.empty())finalFailure_="Final compilation failed";
             }
         }
+        if(javaFinal_.ready()&&pack&&composites_.empty()&&!pack->composite.empty()&&finalFailure_.empty()){
+            for(auto const& stage:pack->composite){
+                auto p=std::make_unique<shaderpack::FinalPass>();
+                if(!p->prepare(stage.vertex,stage.fragment,finalFailure_)){
+                    finalFailure_=stage.name+": "+finalFailure_;javaFinal_.release();
+                    for(auto& old:composites_)old->release();composites_.clear();break;
+                }
+                composites_.push_back(std::move(p));
+            }
+        }
         if(!javaFinal_.ready()){error=finalFailure_;return false;}
+        if(!javaFinal_.validate(w,h,light,error))return false;
+        for(auto const& p:composites_)if(!p->validate(w,h,light,error))return false;
+        if(!composites_.empty()&&!preparePing(w,h,error))return false;
     }
     if(reduced&&!prepareEffects((w+scale-1)/scale,(h+scale-1)/scale,error))return false;
     glDisable(GL_SCISSOR_TEST);
@@ -261,9 +300,29 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
         glDrawArrays(GL_TRIANGLES,0,3);
         if(glGetError()!=GL_NO_ERROR){error="Effect pass rejected";return false;}
     }
+    // Read the previous color, write a different attachment. Seed the
+    // destination so discard preserves the incoming scene. Native framebuffer
+    // is untouched until all intermediate passes complete successfully.
+    GLuint javaColor=color_;
+    if(javaProbe&&!composites_.empty()){
+        GLuint sourceFbo=fbo_;
+        for(size_t i=0;i<composites_.size();++i){
+            unsigned target=unsigned(i%2);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER,sourceFbo);glReadBuffer(GL_COLOR_ATTACHMENT0);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,pingFbo_[target]);
+            glBlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+            glViewport(0,0,w,h);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+            glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,javaColor);
+            glActiveTexture(GL_TEXTURE1);glBindSampler(1,0);glBindTexture(GL_TEXTURE_2D,depth_);
+            if(!composites_[i]->bind(w,h,light,error))return false;
+            glDrawArrays(GL_TRIANGLES,0,3);
+            if(glGetError()!=GL_NO_ERROR){error="JSE composite draw failed";return false;}
+            javaColor=pingColor_[target];sourceFbo=pingFbo_[target];
+        }
+    }
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glViewport(0,0,w,h);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE);
-    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,color_);
+    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,javaProbe?javaColor:color_);
     glActiveTexture(GL_TEXTURE1);glBindSampler(1,0);glBindTexture(GL_TEXTURE_2D,depth_);
     if(javaProbe){
         if(!javaFinal_.bind(w,h,light,error))return false;

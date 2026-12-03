@@ -59,7 +59,7 @@ public:
         }
         release();program_=p;bindings_=std::move(next);return true;
     }
-    bool bind(int w,int h,world::FrameResources const* r,std::string& error)const{
+    bool validate(int w,int h,world::FrameResources const* r,std::string& error)const{
         if(!program_||w<=0||h<=0){error="Invalid final program/target";return false;}
         // Validate all resources before touching the current program.
         for(auto b:bindings_){
@@ -74,6 +74,10 @@ public:
                 default:break;
             }
         }
+        return true;
+    }
+    bool bind(int w,int h,world::FrameResources const* r,std::string& error)const{
+        if(!validate(w,h,r,error))return false;
         glUseProgram(program_);
         for(auto b:bindings_)switch(b.kind){
             case Kind::Color:glUniform1i(b.location,0);break;

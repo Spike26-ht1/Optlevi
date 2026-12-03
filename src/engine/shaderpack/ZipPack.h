@@ -8,10 +8,15 @@
 #include <cstdint>
 #include <algorithm>
 #include <string>
+#include <set>
+#include <sstream>
+#include <functional>
 #include "../compiler/GlslEs.h"
 namespace optlevi::engine::shaderpack {
+struct Stage {std::string name,vertex,fragment;};
 struct Pack {
-    std::string name,vertex,fragment,reason;
+    std::string name,vertex,fragment,reason,inventory;
+    std::vector<Stage> composite;
     bool executable()const{return reason.empty()&&!vertex.empty()&&!fragment.empty();}
 };
 inline uint32_t le16(unsigned char const* p){return uint32_t(p[0])|(uint32_t(p[1])<<8);}
@@ -59,33 +64,59 @@ inline std::shared_ptr<const Pack> inspectZip(std::filesystem::path const& path)
         cursor+=46+n+x+c;
     }
     if(cursor!=end)return fail("Invalid directory size");
-    std::string root;bool found=false;
+    // Inventory recognizes dimension wrappers and source libraries independently
+    // of whether their native resource contract is supported.
+    std::set<std::string> roots;
+    unsigned geometry=0,shadow=0,composites=0,finals=0,includes=0;
+    bool properties=false;
     for(auto const& [name,item]:entries){
         (void)item;
-        if(name=="shaders/final.vsh"||suffix(name,"/shaders/final.vsh")){
-            auto candidate=name.substr(0,name.size()-9);
-            if(found)return fail("Multiple shader roots");
-            root=std::move(candidate);found=true;
+        auto at=name.find("shaders/");
+        if(at==name.npos||(at&&name[at-1]!='/'))continue;
+        roots.insert(name.substr(0,at+8));
+        auto leaf=name.substr(name.find_last_of('/')+1);
+        if(suffix(leaf,".vsh")||suffix(leaf,".fsh")){
+            if(leaf.rfind("gbuffers",0)==0)++geometry;
+            if(leaf.rfind("shadow",0)==0)++shadow;
+            if(leaf.rfind("composite",0)==0)++composites;
+            if(leaf=="final.vsh"||leaf=="final.fsh")++finals;
         }
+        if(suffix(leaf,".glsl"))++includes;
+        if(leaf=="shaders.properties")properties=true;
     }
-    if(!found||!entries.count(root+"final.fsh")){
-        // Iris packs can use dimension-specific entrypoints or different
-        // passes. Recognize them without claiming execution compatibility.
-        for(auto const& [name,item]:entries){
-            (void)item;
-            if(name.find("shaders/")!=name.npos&&
-               (suffix(name,".vsh")||suffix(name,".fsh")||suffix(name,"shaders.properties")))
-                return fail("Java shader pack detected; its stage layout is not supported yet");
-        }
-        return fail("No supported Java shader stages found");
-    }
+    p->inventory="geometry="+std::to_string(geometry)+" shadow="+std::to_string(shadow)+
+        " composite="+std::to_string(composites)+" final="+std::to_string(finals)+
+        " libraries="+std::to_string(includes)+" properties="+std::to_string(properties);
+    if(roots.size()!=1)return fail("Requires one shader root");
+    std::string root=*roots.begin();
+    // Dimension-specific programs are inventoried, never silently substituted.
+    std::string stageRoot=root;
+    if(!entries.count(root+"final.vsh")&&entries.count(root+"world0/final.vsh"))stageRoot=root+"world0/";
+    if(!entries.count(stageRoot+"final.vsh")||!entries.count(stageRoot+"final.fsh"))
+        return fail("Java shader pack detected; final stage missing");
+    if(geometry||shadow||properties)return fail("JSE requires geometry/shadow/properties adapters for this pack");
+    if(stageRoot!=root)return fail("Dimension overrides require dimension-aware execution");
+    std::vector<std::string> stages;
     for(auto const& [name,item]:entries){
         (void)item;
-        // Reject additional stage programs, including dimension overrides.
-        if((suffix(name,".vsh")||suffix(name,".fsh")||suffix(name,".gsh")||suffix(name,".csh")||suffix(name,".tcs")||suffix(name,".tes"))&&
-            name!=root+"final.vsh"&&name!=root+"final.fsh")return fail("Multi-pass shader pack: geometry/composite support required");
-        if(suffix(name,"shaders.properties"))return fail("Shader pack properties not supported yet");
+        if(name.compare(0,root.size(),root)!=0)continue;
+        auto leaf=name.substr(root.size());
+        if(suffix(leaf,".gsh")||suffix(leaf,".csh")||suffix(leaf,".tcs")||suffix(leaf,".tes"))
+            return fail("Unsupported shader stage");
+        if(!suffix(leaf,".vsh")&&!suffix(leaf,".fsh"))continue;
+        auto base=leaf.substr(0,leaf.size()-4);
+        if(base=="final")continue;
+        if(base.rfind("composite",0)!=0)return fail("Unsupported geometry or deferred stage");
+        auto number=base.substr(9);
+        if(!number.empty()&&(number.size()>2||number[0]=='0'||number.find_first_not_of("0123456789")!=number.npos))
+            return fail("Unsupported composite name");
+        if(!entries.count(root+base+".vsh")||!entries.count(root+base+".fsh"))
+            return fail("Unpaired composite program");
+        if(suffix(leaf,".vsh"))stages.push_back(base);
     }
+    if(stages.size()>8)return fail("JSE supports at most eight composite passes");
+    auto ordinal=[](std::string const& s){return s=="composite"?0:std::stoi(s.substr(9));};
+    std::sort(stages.begin(),stages.end(),[&](auto const& a,auto const& b){return ordinal(a)<ordinal(b);});
     auto extract=[&](Entry const& a,std::string& output){
         if(!a.plain||a.plain>256*1024||a.packed>1024*1024||(a.flags&1)||
            (a.method!=0&&a.method!=8)||uint64_t(a.offset)+30>off)return false;
@@ -108,11 +139,48 @@ inline std::shared_ptr<const Pack> inspectZip(std::filesystem::path const& path)
         }
         return crc32(0,reinterpret_cast<Bytef const*>(output.data()),a.plain)==a.crc&&output.find('\0')==output.npos;
     };
-    if(!extract(entries.at(root+"final.vsh"),p->vertex)||!extract(entries.at(root+"final.fsh"),p->fragment))
-        return fail("Final source ZIP extraction or CRC failed");
-    if(!compiler::translate(p->vertex)||!compiler::translate(p->fragment)||
-       p->vertex.find("#include")!=p->vertex.npos||p->fragment.find("#include")!=p->fragment.npos)
-        return fail("Requires portable GLSL 330 core / ES 300 without includes");
+    // Bounded in-archive includes: absolute Iris paths are relative to
+    // shaders/, relative paths to the including file. No filesystem reads.
+    size_t total=0;
+    std::set<std::string> stack;
+    std::function<bool(std::string const&,std::string&,unsigned)> expand;
+    expand=[&](std::string const& path,std::string& out,unsigned depth){
+        if(depth>16||!stack.insert(path).second)return false;
+        auto it=entries.find(path);
+        std::string source;
+        if(it==entries.end()||!extract(it->second,source)){stack.erase(path);return false;}
+        std::istringstream lines(source);std::string line;
+        while(std::getline(lines,line)){
+            auto pos=line.find_first_not_of(" \t\r");
+            if(pos!=line.npos&&line.compare(pos,8,"#include")==0){
+                auto a=line.find('"',pos+8),b=a==line.npos?a:line.find('"',a+1);
+                if(a==line.npos||b==line.npos){stack.erase(path);return false;}
+                auto include=line.substr(a+1,b-a-1);
+                auto next=include.empty()?std::string{}:(include[0]=='/'?root+include.substr(1):path.substr(0,path.find_last_of('/')+1)+include);
+                if(!safePath(next)||next.compare(0,root.size(),root)!=0||!expand(next,out,depth+1)){
+                    stack.erase(path);return false;
+                }
+            }else{
+                total+=line.size()+1;
+                if(total>2*1024*1024||out.size()+line.size()+1>256*1024){stack.erase(path);return false;}
+                out+=line;out+='\n';
+            }
+        }
+        stack.erase(path);return true;
+    };
+    auto load=[&](std::string const& stage,std::string& v,std::string& f){
+        return expand(root+stage+".vsh",v,0)&&expand(root+stage+".fsh",f,0)&&
+            compiler::translate(v)&&compiler::translate(f);
+    };
+    for(auto const& name:stages){
+        Stage s{name,{},{}};
+        if(!load(name,s.vertex,s.fragment))return fail("Composite include or GLSL translation failed");
+        // Only attachment zero is implemented. Reject explicit MRT routing.
+        if(s.fragment.find("DRAWBUFFERS")!=s.fragment.npos||s.fragment.find("RENDERTARGETS")!=s.fragment.npos)
+            return fail("JSE multi-target routing not supported");
+        p->composite.push_back(std::move(s));
+    }
+    if(!load("final",p->vertex,p->fragment))return fail("Final include or GLSL translation failed");
     return p;
 }
 }

@@ -12,6 +12,10 @@ namespace optlevi::engine::deferred {
 class Renderer {
     GLuint program_=0, vao_=0, fbo_=0, color_=0, depth_=0;
     shaderpack::FinalPass javaFinal_;
+    std::vector<std::unique_ptr<shaderpack::FinalPass>> composites_;
+    GLuint pingFbo_[2]{},pingColor_[2]{};
+    int pingW_=0,pingH_=0;
+    bool preparePing(int w,int h,std::string& error);
     std::shared_ptr<const shaderpack::Pack> finalSource_;
     std::string finalFailure_;
     bool finalAttempted_=false;
