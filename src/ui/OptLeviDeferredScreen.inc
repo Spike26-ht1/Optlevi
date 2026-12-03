@@ -13,18 +13,19 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
     static bool initialized=false;
     static std::string feedback;
     static std::shared_ptr<const optlevi::engine::shaderpack::Pack> chosenPack;
-    static bool preserveOnReturn=false;
+    static bool importing=false;
+    static bool showError=false;
     namespace importer=modmenu::android::shaderimport;
     const auto applied=backend::settings();
     auto epoch=modmenu::android::state().openedAtMs.load();
     if(!initialized||opened!=epoch){
-        if(!preserveOnReturn){pending=applied;chosenPack=backend::activePack();feedback.clear();}
+        pending=applied;chosenPack=backend::activePack();feedback.clear();importing=false;
         page=Page::Packs;opened=epoch;initialized=true;
     }
-    if(preserveOnReturn&&!importer::pickerOpen())preserveOnReturn=false;
     importer::Result imported;
-    if(importer::consumeResult(imported))feedback=imported.message;
-    const float u=ofu(display),left=24*u,right=display.x-24*u,footer=display.y-48*u;
+    if(importer::consumeResult(imported)){feedback=imported.message;if(!imported.success)showError=true;}
+    const float u=std::min(ofu(display),display.y/300.f);
+    const float panelW=std::min(display.x-32*u,640*u),left=(display.x-panelW)*.5f,right=left+panelW,footer=display.y-48*u;
     auto* dl=ImGui::GetWindowDrawList();
     ofVignette(dl,display);
     dl->AddRectFilled({0,0},display,ofc(0x101014,190));
@@ -58,38 +59,50 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
     if(currentPage==Page::Packs){
         if(btn(pending.enabled?"Shaders: Enabled":"Shaders: Disabled",left,top,w))pending.enabled=!pending.enabled;
         ImGui::SetCursorScreenPos({left,top+36*u});
-        ImGui::BeginChild("##pack_list",{w,std::max(40.f,bodyBottom-top-108*u)},true);
-        if(ImGui::Selectable("Deferred",pending.enabled&&!chosenPack,0,{0,36*u})){pending.enabled=true;chosenPack.reset();}
-        ImGui::TextDisabled("Built-in shader");
-        ImGui::Text("Active: %s",name(applied.mode()));
-        ImGui::Text("Selected profile: %s",name(pending.profile));
-        if(pending.encode()!=applied.encode())ImGui::TextDisabled("Unapplied changes");
-        for(auto const& pack:importer::packs()){
-            ImGui::PushID(pack->name.c_str());
-            ImGui::BeginDisabled(!pack->executable());
-            if(ImGui::Selectable(pack->name.c_str(),chosenPack==pack,0,{0,32*u})){
-                chosenPack=pack;pending.enabled=true;
+        ImGui::BeginChild("##pack_list",{w,std::max(40.f,bodyBottom-top-76*u)},true);
+        if(importing){
+            ImGui::TextWrapped("Select a ZIP from Downloads or the OptLevi imports folder.");
+            ImGui::TextWrapped("%s",importer::localDirectory().c_str());
+            if(importer::busy())ImGui::TextDisabled("Reading files...");
+            for(auto const& path:importer::localFiles()){
+                auto label=path.filename().string();
+                ImGui::PushID(path.string().c_str());
+                if(ImGui::Selectable(label.c_str(),false,0,{0,30*u})&&!importer::busy()){
+                    if(importer::importLocal(path)){importing=false;feedback.clear();}
+                    else{feedback="Unable to import selected file";showError=true;}
+                }
+                ImGui::PopID();
             }
-            ImGui::EndDisabled();
-            ImGui::TextWrapped("%s",pack->executable()?"Portable final-only ZIP":pack->reason.c_str());
-            ImGui::PopID();
+        }else{
+            auto packRow=[&](std::string label,bool selected){
+                ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign,ImVec2(.5f,.5f));
+                bool clicked=ImGui::Selectable(label.c_str(),selected,0,{0,32*u});
+                ImGui::PopStyleVar();return clicked;
+            };
+            if(packRow("Deferred",!chosenPack)){pending.enabled=true;chosenPack.reset();}
+            for(auto const& pack:importer::packs()){
+                ImGui::PushID(pack->name.c_str());
+                auto label=pack->name;
+                if(label.size()>4&&label.substr(label.size()-4)==".zip")label.resize(label.size()-4);
+                if(packRow(label,chosenPack==pack)){chosenPack=pack;pending.enabled=true;}
+                ImGui::PopID();
+            }
         }
-        if(importer::busy())ImGui::TextDisabled("Importing or indexing shader packs...");
-        if(!feedback.empty())ImGui::TextWrapped("%s",feedback.c_str());
-        auto activePack=backend::activePack();
-        if(activePack)ImGui::TextWrapped("Applied: %s",activePack->name.c_str());
-        if(chosenPack)ImGui::TextWrapped("Renderer: %s",backend::status().c_str());
-        if(!importer::available())ImGui::TextDisabled("Android picker not available on this launcher.");
         ImGui::EndChild();
-        ImGui::BeginDisabled(bool(chosenPack));
-        if(btn("Shader Pack Settings...",left,bodyBottom-64*u,w))page=Page::Settings;
-        ImGui::EndDisabled();
-        ImGui::BeginDisabled(importer::busy()||!importer::available());
-        if(btn("Import Shader Pack",left,bodyBottom-32*u,w*0.45f)){
-            preserveOnReturn=true;
-            if(!importer::openPicker()){preserveOnReturn=false;feedback="Document picker unavailable";}
+        float half=(w-gap)*.5f;
+        if(importing){
+            if(btn("Back",left,bodyBottom-32*u,half))importing=false;
+            ImGui::BeginDisabled(importer::busy());
+            if(btn("Refresh",left+half+gap,bodyBottom-32*u,half))importer::scanLocal();
+            ImGui::EndDisabled();
+        }else{
+            ImGui::BeginDisabled(importer::busy()||!importer::available());
+            if(btn("Import Shader Pack",left,bodyBottom-32*u,half)){importing=true;importer::scanLocal();}
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(bool(chosenPack));
+            if(btn("Shader Pack Settings...",left+half+gap,bodyBottom-32*u,half))page=Page::Settings;
+            ImGui::EndDisabled();
         }
-        ImGui::EndDisabled();
     }else{
         if(btn("Back",left,top,100*u))page=page==Page::Settings?Page::Packs:Page::Settings;
         ImGui::SetCursorScreenPos({left,top+36*u});
@@ -138,8 +151,20 @@ static void drawOptLeviDeferredScreen(ImVec2 display){
         ImGui::EndChild();
     }
     const float bw=(w-2*gap)/3;
-    if(btn("Cancel",left,footer,bw)){pending=applied;initialized=false;gOptDeferredVisible=false;}
-    if(btn("Apply",left+bw+gap,footer,bw)){backend::applyPack(pending,chosenPack);feedback="Settings applied; see renderer status for validation.";}
-    if(btn("Done",left+2*(bw+gap),footer,bw)){backend::applyPack(pending,chosenPack);initialized=false;gOptDeferredVisible=false;}
+    auto applyChoice=[&](){
+        if(pending.enabled&&chosenPack&&!chosenPack->executable()){
+            feedback=chosenPack->reason;showError=true;return false;
+        }
+        backend::applyPack(pending,chosenPack);return true;
+    };
+    if(btn("Cancel",left,footer,bw)){if(importing)importing=false;else{pending=applied;initialized=false;gOptDeferredVisible=false;}}
+    if(btn("Apply",left+bw+gap,footer,bw)&&!importing)applyChoice();
+    if(btn("Done",left+2*(bw+gap),footer,bw)&&!importing&&applyChoice()){initialized=false;gOptDeferredVisible=false;}
+    if(showError){ImGui::OpenPopup("Shader pack");showError=false;}
+    if(ImGui::BeginPopupModal("Shader pack",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+        ImGui::TextWrapped("%s",feedback.c_str());
+        if(ImGui::Button("OK"))ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
     ImGui::PopStyleColor(4);ImGui::PopStyleVar(2);
 }

@@ -28,6 +28,7 @@ std::atomic<bool> pickerActive{false},returnRequested{false};
 std::mutex workerMutex,catalogMutex;
 using Pack=optlevi::engine::shaderpack::Pack;
 std::vector<std::shared_ptr<const Pack>> catalog;
+std::vector<fs::path> candidates;
 void publish(std::shared_ptr<const Pack> p){
     std::lock_guard lock(catalogMutex);
     for(auto& old:catalog)if(old->name==p->name){old=std::move(p);return;}
@@ -88,7 +89,7 @@ bool isZip(fs::path const& file) {
 // Move the temporary file to a uniquely named staging file on the SAME
 // filesystem, then return immediately. A native worker copies it into
 // OptLevi/shaderpacks off the Android UI and game's GL render threads.
-static void importOnWorker(fs::path staging,std::string name) noexcept {
+static void importOnWorker(fs::path staging,std::string name,bool removeSource=true) noexcept {
     try {
         std::error_code ec;
         auto size=fs::file_size(staging,ec);
@@ -140,7 +141,7 @@ static void importOnWorker(fs::path staging,std::string name) noexcept {
         report(false,"Unexpected shader import error");
     }
     std::error_code ignored;
-    fs::remove(staging,ignored);
+    if(removeSource)fs::remove(staging,ignored);
     working.store(false);
 }
 
@@ -215,23 +216,11 @@ void JNICALL received(JNIEnv* env,jclass,jboolean success,jstring path,
 } // namespace
 
 bool install() {
-    JNIEnv* e=jni::env();
-    if(!e) return false;
-    if(e->PushLocalFrame(8)!=0)return false;
-    jclass cls=jni::appClass(e,"org.levimc.launcher.preloader.PreloaderInput");
-    if(!cls){jni::takeException(e);e->PopLocalFrame(nullptr);return false;}
-    JNINativeMethod method{
-        const_cast<char*>("nativeOnDocumentResult"),
-        const_cast<char*>("(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
-        reinterpret_cast<void*>(received)
-    };
-    bool ok=e->RegisterNatives(cls,&method,1)==JNI_OK;
-    if(auto err=jni::takeException(e);!err.empty()) {
-        modmenu::log::warn("OptLevi Android picker bridge: {}",err);
-        ok=false;
-    }
-    enabled.store(ok);
-    registered.store(ok);
+    // No Activity transition or JNI registration in the default import path.
+    // Leave launcher-owned document callback intact.
+    bool ok=true;
+    enabled.store(true);
+    registered.store(false);
     if(ok){
         std::lock_guard lock(workerMutex);
         if(!importWorker.joinable()){
@@ -252,8 +241,7 @@ bool install() {
             });}catch(...){working=false;}
         }
     }
-    e->PopLocalFrame(nullptr);
-    modmenu::log::info("OptLevi Android ACTION_OPEN_DOCUMENT import bridge {}",ok?"ready":"unavailable");
+    modmenu::log::info("OptLevi in-game ZIP importer ready");
     return ok;
 }
 
@@ -267,33 +255,58 @@ void uninstall() {
     if(importWorker.joinable())importWorker.join();
 }
 
-bool available(){return enabled.load()&&registered.load();}
+bool available(){return enabled.load();}
 bool busy(){return working.load()||pending.load()||pickerActive.load();}
 bool pickerOpen(){return pickerActive.load();}
 bool takeReturnRequest(){return returnRequested.exchange(false);}
 std::vector<std::shared_ptr<const Pack>> packs(){std::lock_guard lock(catalogMutex);return catalog;}
 
-bool openPicker() {
-    if(!available()||busy()||pending.exchange(true))return false;
-    pickerActive=true;
-    shaderdiagnostics::record("Picker","Opening Android document picker; no shader activation");
-    JNIEnv* e=jni::env();
-    if(!e||e->PushLocalFrame(8)!=0){pending=false;pickerActive=false;return false;}
-    jobject activity=jni::currentActivity(e);
-    jclass cls=activity?e->GetObjectClass(activity):nullptr;
-    jmethodID open=cls?e->GetMethodID(cls,"openPreloaderDocumentPicker",
-                                    "(Ljava/lang/String;)V"):nullptr;
-    bool ok=activity&&open;
-    if(ok){
-        jstring mime=e->NewStringUTF("application/zip");
-        e->CallVoidMethod(activity,open,mime);
-        if(!jni::takeException(e).empty())ok=false;
-    }else jni::takeException(e);
-    e->PopLocalFrame(nullptr);
-    if(!ok){pending=false;pickerActive=false;report(false,"LeviLauncher document picker not available");}
-    return ok;
+std::string localDirectory(){return (paths::selfDir()/"imports").string();}
+std::vector<fs::path> localFiles(){std::lock_guard lock(catalogMutex);return candidates;}
+void scanLocal(){
+    std::lock_guard lock(workerMutex);
+    if(!available()||busy())return;
+    if(importWorker.joinable())importWorker.join();
+    working=true;
+    try{importWorker=std::thread([]{
+        try{
+            std::vector<fs::path> list;
+            std::error_code ec;
+            auto local=paths::selfDir()/"imports";
+            fs::create_directories(local,ec);
+            for(auto const& root:{local,fs::path("/storage/emulated/0/Download")}){
+                ec.clear();unsigned visited=0;
+                for(fs::directory_iterator it(root,ec),end;!ec&&it!=end&&visited<2048&&list.size()<128;it.increment(ec),++visited){
+                    std::error_code err;
+                    if(it->is_symlink(err)||err||!it->is_regular_file(err)||err||!ends(it->path().filename().string(),".zip"))continue;
+                    std::ifstream f(it->path(),std::ios::binary);
+                    if(f)list.push_back(it->path());
+                }
+            }
+            std::sort(list.begin(),list.end());
+            {std::lock_guard l(catalogMutex);candidates=std::move(list);}
+        }catch(...){report(false,"Unable to scan import folders");}
+        working=false;
+    });}catch(...){working=false;report(false,"Unable to start file scan");}
 }
-
+bool importLocal(fs::path const& path){
+    std::lock_guard lock(workerMutex);
+    if(!available()||busy())return false;
+    {std::lock_guard l(catalogMutex);if(std::find(candidates.begin(),candidates.end(),path)==candidates.end())return false;}
+    auto name=safeName(path.filename().string());
+    if(name.empty()||!ends(name,".zip"))return false;
+    if(importWorker.joinable())importWorker.join();
+    working=true;
+    try{importWorker=std::thread([path,name]{
+        std::error_code ec;
+        if(fs::is_symlink(path,ec)||ec||!fs::is_regular_file(path,ec)||ec||!isZip(path)){
+            report(false,"Unreadable ZIP");working=false;return;
+        }
+        importOnWorker(path,name,false);
+    });}catch(...){working=false;return false;}
+    return true;
+}
+bool openPicker(){return false;} // External Activity launch disabled after device crash report.
 bool consumeResult(Result& result) {
     std::lock_guard lock(resultMutex);
     if(!hasResult)return false;
