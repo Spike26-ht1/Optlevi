@@ -223,7 +223,7 @@ void observeClear(GLbitfield mask){
             " celestial="+std::to_string(frame.light.celestial)+" ambiguous="+std::to_string(frame.light.ambiguous)+")",true);
     }
     if(frame.renderer.apply(frame.width,frame.height,config.mode(),error,&frame.coverage,config.shadowStrength(),&light,config.quality,config.fog,config.clouds,pack)){
-        if(config.mode()==Mode::JavaProbe&&pack)journal::record("JSE","Executed "+pack->name+" composite="+std::to_string(pack->composite.size())+" final=1",true);
+        if(config.mode()==Mode::JavaProbe&&pack)journal::record("JSE","Executed "+pack->name+" deferred/composite="+std::to_string(pack->composite.size())+" final=1",true);
         report("Deferred effects submitted: javaFinalProbe="+std::to_string(config.mode()==Mode::JavaProbe)+
             " directional="+std::to_string(light.valid&&deferred::shadowEnabled(config.mode())&&config.mode()!=Mode::Proof)+
             " scale="+std::to_string(config.quality==1?4:config.quality==2?1:2)+

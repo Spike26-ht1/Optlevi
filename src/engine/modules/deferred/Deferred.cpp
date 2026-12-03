@@ -96,7 +96,7 @@ void main(){
 )GLSL";
 struct State {
     GLint read=0,draw=0,readBuffer=0,program=0,vao=0,active=0,unpack=0,depthFunc=0;
-    GLint viewport[4]{},tex[4]{},sampler[4]{};
+    GLint viewport[4]{},tex[5]{},sampler[5]{};
     GLfloat range[2]{};
     GLboolean mask[4]{},depthMask=0;
     const std::array<GLenum,7> caps{GL_SCISSOR_TEST,GL_BLEND,GL_DEPTH_TEST,GL_CULL_FACE,GL_STENCIL_TEST,GL_RASTERIZER_DISCARD,GL_POLYGON_OFFSET_FILL};
@@ -109,7 +109,7 @@ struct State {
         glGetIntegerv(GL_VIEWPORT,viewport);glGetFloatv(GL_DEPTH_RANGE,range);
         glGetBooleanv(GL_COLOR_WRITEMASK,mask);glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask);
         for(unsigned i=0;i<caps.size();++i)enabled[i]=glIsEnabled(caps[i]);
-        for(unsigned i=0;i<4;++i){glActiveTexture(GL_TEXTURE0+i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex[i]);glGetIntegerv(GL_SAMPLER_BINDING,&sampler[i]);}
+        for(unsigned i=0;i<5;++i){glActiveTexture(GL_TEXTURE0+i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex[i]);glGetIntegerv(GL_SAMPLER_BINDING,&sampler[i]);}
         glActiveTexture(active);
     }
     ~State(){
@@ -118,7 +118,7 @@ struct State {
         glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);glDepthFunc(depthFunc);glDepthRangef(range[0],range[1]);
         glDepthMask(depthMask);glColorMask(mask[0],mask[1],mask[2],mask[3]);
         for(unsigned i=0;i<caps.size();++i){if(enabled[i])glEnable(caps[i]);else glDisable(caps[i]);}
-        for(unsigned i=0;i<4;++i){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,tex[i]);glBindSampler(i,sampler[i]);}
+        for(unsigned i=0;i<5;++i){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,tex[i]);glBindSampler(i,sampler[i]);}
         glActiveTexture(active);
     }
 };
@@ -254,7 +254,7 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
     if(active||conservative||(feedback&&!paused)){error="Native query/feedback active; skipped";return false;}
     State state;
     if(!prepare(w,h,stencilBits,error))return false;
-    bool mirrorNeeded=false;
+    bool mirrorNeeded=false, nativeEffectsNeeded=false;
     if(javaProbe){
         if(finalSource_!=pack){
             javaFinal_.release();for(auto& p:composites_)p->release();composites_.clear();
@@ -281,12 +281,14 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
         if(!javaFinal_.ready()){error=finalFailure_;return false;}
         if(!javaFinal_.validate(w,h,light,error))return false;
         for(auto const& p:composites_)if(!p->validate(w,h,light,error))return false;
-        mirrorNeeded=javaFinal_.needsMirror();
-        for(auto const& pass:composites_)mirrorNeeded|=pass->needsMirror();
+        mirrorNeeded=javaFinal_.needsMirror();nativeEffectsNeeded=javaFinal_.needsEffects();
+        for(auto const& pass:composites_){mirrorNeeded|=pass->needsMirror();nativeEffectsNeeded|=pass->needsEffects();}
+        if(nativeEffectsNeeded){fog=true;clouds=true;directional=light->valid;reduced=true;}
         if(mirrorNeeded&&!prepareMirror(w,h,error))return false;
         if(!composites_.empty()&&!preparePing(w,h,error))return false;
     }
-    if(reduced&&!prepareEffects((w+scale-1)/scale,(h+scale-1)/scale,error))return false;
+    // Imported effects use the full-resolution contract, native rendering retains its quality setting.
+    if(reduced&&!prepareEffects(nativeEffectsNeeded?w:(w+scale-1)/scale,nativeEffectsNeeded?h:(h+scale-1)/scale,error))return false;
     // Snapshot depth/color only once. External stages share the same
     // verified depth input; no CPU readback or glFinish is used.
     glDisable(GL_SCISSOR_TEST);
@@ -341,6 +343,7 @@ bool Renderer::apply(int w,int h,Mode mode,std::string& error,GLuint* coverage,f
         glDrawArrays(GL_TRIANGLES,0,3);
         if(glGetError()!=GL_NO_ERROR){error="Effect pass rejected";return false;}
     }
+    if(javaProbe){glActiveTexture(GL_TEXTURE4);glBindSampler(4,0);glBindTexture(GL_TEXTURE_2D,nativeEffectsNeeded?effects_:0);}
     // Read the previous color, write a different attachment. Seed the
     // destination so discard preserves the incoming scene. Native framebuffer
     // is untouched until all intermediate passes complete successfully.

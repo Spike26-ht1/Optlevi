@@ -193,3 +193,24 @@ make("OptLevi-JSE-Mirror-ABI.zip",[
  ("shaders/final.vsh",v),("shaders/final.fsh",present),
  ("shaders/deferred.vsh",v.replace("#version 330 core","#version 130")),("shaders/deferred.fsh",mirrorAbi),
  ("shaders/composite.vsh",v),("shaders/composite.fsh",mirrorCombine)])
+
+# Uses the native effect shader outputs without replacing them with a fake shadow map.
+nativeFx="""#version 330 core
+uniform sampler2D optleviNativeColor,optleviViewNormal,optleviNativeEffects;
+uniform vec3 fogColor;
+uniform float viewWidth,viewHeight;
+layout(location=0) out vec4 color;
+void main(){
+ vec2 uv=gl_FragCoord.xy/vec2(viewWidth,viewHeight);
+ vec4 fx=texture(optleviNativeEffects,uv),n=texture(optleviViewNormal,uv);
+ vec3 base=texture(optleviNativeColor,uv).rgb;
+ if(n.a>0.5){
+    base*=1.0-0.4*fx.r;
+    base=mix(base,fogColor,fx.g);
+ }
+ color=vec4(base*(1.0-fx.a)+vec3(0.90,0.92,0.96)*fx.b,1.0);
+}
+"""
+make("OptLevi-JSE-Native-Effects.zip",[
+ ("shaders/final.vsh",v),("shaders/final.fsh",present),
+ ("shaders/deferred.vsh",v),("shaders/deferred.fsh",nativeFx)])

@@ -103,6 +103,7 @@ jobs:
             build/import-test/OptLevi-JSE-Atmosphere.zip
             build/import-test/OptLevi-JSE-Terrain-Mirror.zip
             build/import-test/OptLevi-JSE-Mirror-ABI.zip
+            build/import-test/OptLevi-JSE-Native-Effects.zip
           if-no-files-found: error
 
   bsl-reference:

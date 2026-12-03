@@ -10,7 +10,7 @@ namespace optlevi::engine::shaderpack {
 // uniform is manufactured. This class does not own the framebuffer or
 // textures; the caller owns their lifetime and restores the GL state.
 class FinalPass {
-    enum class Kind { Color,Depth,MirrorNormal,NativeColor,Width,Height,Aspect,Projection,InverseProjection,View,InverseView,Camera,Fog,FrameTime,FrameTimeCounter,ObservedLight };
+    enum class Kind { Color,Depth,MirrorNormal,NativeColor,NativeEffects,Width,Height,Aspect,Projection,InverseProjection,View,InverseView,Camera,Fog,FrameTime,FrameTimeCounter,ObservedLight };
     struct Binding { GLint location;Kind kind; };
     GLuint program_=0;
     std::vector<Binding> bindings_;
@@ -37,6 +37,7 @@ public:
         static constexpr Supported supported[]={
             {"colortex0",GL_SAMPLER_2D,Kind::Color},{"depthtex0",GL_SAMPLER_2D,Kind::Depth},
             {"optleviViewNormal",GL_SAMPLER_2D,Kind::MirrorNormal},{"optleviNativeColor",GL_SAMPLER_2D,Kind::NativeColor},
+            {"optleviNativeEffects",GL_SAMPLER_2D,Kind::NativeEffects},
             {"viewWidth",GL_FLOAT,Kind::Width},{"viewHeight",GL_FLOAT,Kind::Height},
             {"aspectRatio",GL_FLOAT,Kind::Aspect},
             {"gbufferProjection",GL_FLOAT_MAT4,Kind::Projection},
@@ -65,6 +66,7 @@ public:
         }
         release();program_=p;bindings_=std::move(next);return true;
     }
+    bool needsEffects()const{for(auto b:bindings_)if(b.kind==Kind::NativeEffects)return true;return false;}
     bool needsMirror()const{for(auto b:bindings_)if(b.kind==Kind::MirrorNormal)return true;return false;}
     bool validate(int w,int h,world::FrameResources const* r,std::string& error)const{
         if(!program_||w<=0||h<=0){error="Invalid final program/target";return false;}
@@ -73,6 +75,9 @@ public:
             switch(b.kind){
                 case Kind::MirrorNormal:case Kind::Projection:case Kind::InverseProjection:case Kind::View:case Kind::InverseView:
                     if(!r||!r->cameraValid){error="Final requires current correlated matrices";return false;}break;
+                case Kind::NativeEffects:
+                    if(!r||!r->cameraValid||!r->fogValid||!r->timeValid||!r->absoluteCameraValid||r->dimension!=0||!r->worldGeneration){error="Native effects require verified Overworld camera, fog and clock";return false;}
+                    break;
                 case Kind::Camera:
                     if(!r||!r->absoluteCameraValid){error="Final requires verified absolute cameraPosition";return false;}
                     for(double x:r->cameraPosition)if(!std::isfinite(x)||std::abs(x)>30000.0){
@@ -99,6 +104,7 @@ public:
             case Kind::Depth:glUniform1i(b.location,1);break;
             case Kind::MirrorNormal:glUniform1i(b.location,2);break;
             case Kind::NativeColor:glUniform1i(b.location,3);break;
+            case Kind::NativeEffects:glUniform1i(b.location,4);break;
             case Kind::Width:glUniform1f(b.location,float(w));break;
             case Kind::Height:glUniform1f(b.location,float(h));break;
             case Kind::Aspect:glUniform1f(b.location,float(w)/float(h));break;

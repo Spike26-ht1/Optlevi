@@ -247,5 +247,13 @@ void main(){color=vec4(fract(cameraPosition),1);}
     glBindTexture(GL_TEXTURE_2D,0);glDeleteTextures(1,&previousTexture);glActiveTexture(GL_TEXTURE0);
     castScene();assert(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&absent,0,false,false,abi)&&image()==beforeImport);
     std::cout<<"JSE mirror ABI: real GLSL 130 deferred + composite; native color and normal; sky and state preserved; missing camera rejected\n";
+    auto nativeFx=pack::inspectZip(root/"OptLevi-JSE-Native-Effects.zip");assert(nativeFx->executable());
+    auto verified=extLight;verified.frameClockValid=true;verified.timeValid=true;verified.nativeTime=2.f;
+    verified.worldGeneration=1;verified.dimension=0;
+    castScene();assert(r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&verified,0,false,false,nativeFx));auto fxFrame=image();
+    assert(fxFrame!=beforeImport);
+    castScene();verified.absoluteCameraValid=false;
+    assert(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&verified,0,false,false,nativeFx)&&image()==beforeImport);
+    std::cout<<"JSE native effects: imported deferred consumed native normal, fog, directional occlusion and cloud output; missing world camera rejected\n";
     r.release();eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
 }
