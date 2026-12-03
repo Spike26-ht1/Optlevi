@@ -35,3 +35,95 @@ b=bytearray((out/"stored.zip").read_bytes())
 i=b.index(b"#version");b[i]=ord("!")
 (out/"crc.zip").write_bytes(b)
 (out/"broken.zip").write_bytes(b"PK\x03\x04broken")
+
+# Deliberately non-commutative passes: 0.5 * red, then add 0.2, then
+# rotate RGB in final. Tests compare actual GPU output against this order.
+lib="""vec3 shade(vec3 c){return vec3(c.r*0.5,c.g,c.b);}
+"""
+composite="""#version 330 core
+uniform sampler2D colortex0;
+uniform float viewWidth,viewHeight;
+layout(location=0) out vec4 color;
+#include "/lib/light.glsl"
+void main(){vec3 c=texture(colortex0,gl_FragCoord.xy/vec2(viewWidth,viewHeight)).rgb; color=vec4(shade(c),1.0);}
+"""
+composite2="""#version 330 core
+uniform sampler2D colortex0;
+uniform float viewWidth,viewHeight;
+layout(location=0) out vec4 color;
+void main(){vec3 c=texture(colortex0,gl_FragCoord.xy/vec2(viewWidth,viewHeight)).rgb; color=vec4(c+vec3(0.2,0.0,0.0),1.0);}
+"""
+graph=pair+[("shaders/composite.vsh",v),("shaders/composite.fsh",composite),
+            ("shaders/composite2.vsh",v),("shaders/composite2.fsh",composite2),("shaders/lib/light.glsl",lib)]
+make("OptLevi-JSE-Graph.zip",graph)
+make("cycle.zip",[(n,'#include "/lib/light.glsl"\n'+d if n.endswith("light.glsl") else d) for n,d in graph])
+make("graph-unsupported.zip",[(n,d.replace("colortex0","shadowtex0") if n.endswith("composite2.fsh") else d) for n,d in graph])
+make("dimension.zip",[("shaders/world0/"+n.split("/")[-1],d) for n,d in pair]+[("shaders/world0/gbuffers_terrain.vsh",v)])
+# Original experimental external lighting + depth shadow and cloud code.
+# It is not a BSL port; no material ID or shadow map is manufactured.
+light="""#version 330 core
+uniform sampler2D colortex0;
+uniform highp sampler2D depthtex0;
+uniform mat4 gbufferProjectionInverse,gbufferProjection;
+uniform vec3 optleviLightDirection,fogColor;
+uniform float viewWidth,viewHeight;
+layout(location=0) out vec4 color;
+vec3 view(vec2 uv,float z){
+ vec4 p=gbufferProjectionInverse*vec4(uv*2.0-1.0,z*2.0-1.0,1.0);return p.xyz/p.w;
+}
+void main(){
+ vec2 uv=gl_FragCoord.xy/vec2(viewWidth,viewHeight);
+ vec3 base=texture(colortex0,uv).rgb;
+ float depth=texture(depthtex0,uv).r;
+ if(depth>=1.0){color=vec4(base,1);return;}
+ vec3 p=view(uv,depth), L=normalize(optleviLightDirection);
+ float occlusion=0.0;
+ for(int i=1;i<=8;++i){
+   vec3 q=p+L*(0.2+float(i)*0.42);
+   if(q.z>=-0.05)break;
+   vec4 clip=gbufferProjection*vec4(q,1);
+   vec2 st=clip.xy/clip.w*0.5+0.5;
+   if(any(lessThan(st,vec2(0)))||any(greaterThan(st,vec2(1))))break;
+   float d=texture(depthtex0,st).r;
+   if(d<1.0){float delta=view(st,d).z-q.z;if(delta>0.05&&delta<0.65){occlusion=1.0;break;}}
+ }
+ vec3 shaded=base*(1.0-occlusion*0.28);
+ float fog=1.0-exp(-length(p)*0.011);
+ color=vec4(mix(shaded,fogColor,min(fog,0.55)),1);
+}
+"""
+cloud="""#version 330 core
+uniform sampler2D colortex0;
+uniform highp sampler2D depthtex0;
+uniform mat4 gbufferProjectionInverse,gbufferModelViewInverse;
+uniform vec3 cameraPosition;
+uniform float frameTimeCounter,viewWidth,viewHeight;
+layout(location=0) out vec4 color;
+float density(vec3 p){
+ vec2 q=p.xz*0.045+vec2(frameTimeCounter*0.07,0.0);
+ float pattern=sin(q.x)*sin(q.y)+0.36*sin(q.x*2.13+q.y*1.77);
+ return smoothstep(0.10,0.72,pattern)*smoothstep(128.0,134.0,p.y)*(1.0-smoothstep(146.0,152.0,p.y));
+}
+void main(){
+ vec2 uv=gl_FragCoord.xy/vec2(viewWidth,viewHeight);
+ vec3 base=texture(colortex0,uv).rgb;
+ float d=texture(depthtex0,uv).r;
+ vec4 p=gbufferProjectionInverse*vec4(uv*2.0-1.0,(d<1.0?d:0.98)*2.0-1.0,1);
+ vec3 pos=p.xyz/p.w, ray=normalize(mat3(gbufferModelViewInverse)*normalize(pos));
+ float lo=0.0,hi=d<1.0?min(length(pos),220.0):220.0;
+ if(abs(ray.y)>0.0001){float a=(128.0-cameraPosition.y)/ray.y,b=(152.0-cameraPosition.y)/ray.y;lo=max(lo,min(a,b));hi=min(hi,max(a,b));}
+ else if(cameraPosition.y<128.0||cameraPosition.y>152.0)hi=0.0;
+ float trans=1.0;
+ if(hi>lo){float stepLen=(hi-lo)/8.0;for(int i=0;i<8;++i)trans*=exp(-density(cameraPosition+ray*(lo+(float(i)+0.5)*stepLen))*stepLen*0.07);}
+ color=vec4(mix(vec3(0.84,0.89,0.97),base,trans),1);
+}
+"""
+present="""#version 330 core
+uniform sampler2D colortex0;
+uniform float viewWidth,viewHeight;
+layout(location=0) out vec4 color;
+void main(){color=texture(colortex0,gl_FragCoord.xy/vec2(viewWidth,viewHeight));}
+"""
+make("OptLevi-JSE-Atmosphere.zip",[("shaders/final.vsh",v),("shaders/final.fsh",present),
+    ("shaders/composite.vsh",v),("shaders/composite.fsh",light),
+    ("shaders/composite1.vsh",v),("shaders/composite1.fsh",cloud)])

@@ -196,5 +196,34 @@ void main(){color=vec4(fract(cameraPosition),1);}
     assert(r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&direct));
     castScene();assert(r.apply(64,64,Mode::Proof,error)&&image()!=beforeImport);
     std::cout<<"ZIP import: deflate and stored passed; five invalid/multipass fixtures rejected; imported GLSL changed native RGB; unsupported uniform preserved scene; switched back to Deferred\n";
+    auto graph=pack::inspectZip(root/"OptLevi-JSE-Graph.zip");
+    assert(graph->executable()&&graph->composite.size()==2&&graph->composite[0].name=="composite"&&graph->composite[1].name=="composite2");
+    assert(!pack::inspectZip(root/"cycle.zip")->executable());
+    auto dim=pack::inspectZip(root/"dimension.zip");
+    assert(!dim->executable()&&dim->inventory.find("geometry=1")!=std::string::npos);
+    castScene();auto initial=pixel(16,32);
+    if(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&direct,0,false,false,graph)){std::cerr<<error<<"\n";return 1;}
+    auto ordered=pixel(16,32);
+    // RGBA8 is quantized after every stage; allow one unit.
+    assert(std::abs(int(ordered[1])-int(std::lround(float(initial[0])*0.5f+51.f)))<=1);
+    assert(ordered[0]==initial[2]&&ordered[2]==initial[1]&&pixel(2,2)==sky);
+    auto badGraph=pack::inspectZip(root/"graph-unsupported.zip");assert(badGraph->executable());
+    castScene();assert(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&direct,0,false,false,badGraph)&&image()==beforeImport);
+    assert(error.find("composite2")!=std::string::npos&&error.find("shadowtex0")!=std::string::npos);
+    std::cout<<"JSE ordered composite: RGB "<<int(initial[0])<<","<<int(initial[1])<<","<<int(initial[2])
+        <<" -> "<<int(ordered[0])<<","<<int(ordered[1])<<","<<int(ordered[2])<<"; cyclic includes and dimension geometry rejected; failed second pass preserved native scene\n";
+    auto external=pack::inspectZip(root/"OptLevi-JSE-Atmosphere.zip");assert(external->executable());
+    auto extLight=lightFrame.light();extLight.valid=true;extLight.towardView=direct.towardView;
+    extLight.towardWorld=direct.towardWorld;extLight.fogValid=true;extLight.fogColor={.65f,.72f,.8f};
+    extLight.absoluteCameraValid=true;extLight.cameraPosition={0,140,0};
+    extLight.frameClockValid=true;extLight.frameTime=.016f;extLight.frameTimeCounter=2.f;
+    castScene();assert(r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&extLight,0,false,false,external));
+    auto externalFrame=image();assert(externalFrame!=beforeImport);
+    castScene();extLight.frameTimeCounter=100.f;
+    assert(r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&extLight,0,false,false,external));
+    assert(image()!=externalFrame);
+    castScene();extLight.frameClockValid=false;
+    assert(!r.apply(64,64,Mode::JavaProbe,error,nullptr,.16f,&extLight,0,false,false,external)&&image()==beforeImport);
+    std::cout<<"JSE external atmosphere: real imported lighting/occlusion/fog/cloud passes animated; missing frame clock rejected atomically\n";
     r.release();eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);eglDestroyContext(d,ctx);eglDestroySurface(d,surface);eglTerminate(d);
 }
