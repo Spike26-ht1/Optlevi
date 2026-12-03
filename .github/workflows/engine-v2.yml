@@ -1,4 +1,4 @@
-name: OptLevi engine v2 — Deferred milestone
+name: OptLevi JSE — native and Java shader execution
 on:
   push:
     branches: [feature/native-shader-engine-v2]
@@ -59,7 +59,7 @@ jobs:
             sleep 5
           done
           exit 1
-      - name: Stage OptLevi v2 with only the Deferred module
+      - name: Stage OptLevi JSE and native Deferred modules
         run: |
           python3 scripts/prepare-optlevi.py
           python3 scripts/prepare-levi-api.py
@@ -89,13 +89,39 @@ jobs:
           python3 scripts/package-optlevi.py --high-res-icon assets/optlevi-original-200.png
       - uses: actions/upload-artifact@v4
         with:
-          name: OptLevi-0.14.5-Deferred-arm64-v8a
-          path: build/OptLevi-0.14.5-Deferred-arm64-v8a.levipack
+          name: OptLevi-0.15.0-JSE-alpha1-arm64-v8a
+          path: build/OptLevi-0.15.0-JSE-alpha1-arm64-v8a.levipack
           if-no-files-found: error
-      - name: Create original portable test ZIP
+      - name: Create original portable test ZIPs
         run: python3 scripts/test-engine-v2-zip.py build/import-test
       - uses: actions/upload-artifact@v4
         with:
-          name: OptLevi-Import-Probe
-          path: build/import-test/OptLevi-Import-Probe.zip
+          name: OptLevi-JSE-Test-Packs
+          path: |
+            build/import-test/OptLevi-Import-Probe.zip
+            build/import-test/OptLevi-JSE-Graph.zip
+            build/import-test/OptLevi-JSE-Atmosphere.zip
           if-no-files-found: error
+
+  bsl-reference:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[device-test]')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install reference shader compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y glslang-tools zlib1g-dev
+      - name: Inspect and compile selected original BSL 10.1.8 stages
+        run: |
+          python3 scripts/jse-bsl-audit.py /tmp/bsl-reference.zip build/jse-bsl-audit.json
+          g++ -std=c++17 -Wall -Wextra tests/jse-bsl-catalog.cpp -lz -o /tmp/jse-bsl-catalog
+          /tmp/jse-bsl-catalog /tmp/bsl-reference.zip | tee build/jse-bsl-catalog.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: JSE-BSL-Reference-Audit
+          path: |
+            build/jse-bsl-audit.json
+            build/jse-bsl-catalog.txt
+          if-no-files-found: warn

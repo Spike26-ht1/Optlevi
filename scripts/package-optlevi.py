@@ -19,7 +19,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "build/optlevi-arm64-v8a/OptLevi-0.1.0-arm64-v8a.levipack"
 UI = ROOT / "build/OptLevi-LeviAPI-0.14.5.mcpack"
-OUTPUT = ROOT / "build/OptLevi-0.14.5-Deferred-arm64-v8a.levipack"
+OUTPUT = ROOT / "build/OptLevi-0.15.0-JSE-alpha1-arm64-v8a.levipack"
 PREFIX = "OptLevi/resources/minecraft_resource_packs/LeviAPI/"
 ATLAS_HEADER = ROOT / "src/ui/OptLeviBedrockAtlas.inc"
 ATLAS_IN_PACK = "OptLevi/assets/ui/bedrock26_atlas.png"
@@ -55,7 +55,7 @@ def package(native=NATIVE, resource=UI, output=OUTPUT, reference=None, high_res_
     with ZipFile(native) as n, ZipFile(resource) as resource_zip, ZipFile(output, "w", ZIP_DEFLATED) as out:
         manifest = json.loads(n.read("OptLevi/manifest.json"))
         assert manifest["entry"] == "libOptLevi.so"
-        manifest["version"] = "0.14.5"
+        manifest["version"] = "0.15.0"
         manifest["icon"] = "icon.png"
         manifest["overwrite_folders"] = ["resources/minecraft_resource_packs"]
         # Keep actual override entries synchronized with the files stored in the ZIP.
